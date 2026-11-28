@@ -700,7 +700,8 @@
           aria-current={tab === key ? 'page' : undefined}
           onclick={() => navigate(key)}
           aria-label={label}
-          title={label}><Icon name={key} /><span
+          title={label}
+          ><Icon name={key} /><span
             >{key === 'analytics'
               ? 'Аналит.'
               : key === 'connections'
