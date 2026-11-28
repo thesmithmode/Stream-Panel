@@ -25,11 +25,11 @@ test(
       assert.deepEqual(await page.locator('.sidebar nav button').allTextContents(), [
         'Обзор',
         'Стримы',
-        'Аналитика',
+        'Аналит.',
         'Люди',
         'Донаты',
-        'Интеграции',
-        'Настройки',
+        'Интегр.',
+        'Настр.',
       ]);
       await navigate(page, 'Стримы');
       await page.locator('.stream-card').waitFor();
