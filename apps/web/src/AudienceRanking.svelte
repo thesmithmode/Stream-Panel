@@ -542,7 +542,7 @@
       width: auto;
     }
     th:nth-child(2) {
-      width: 106px;
+      width: 130px;
     }
     th:nth-child(3) {
       width: 62px;

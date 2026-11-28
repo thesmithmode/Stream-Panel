@@ -35,6 +35,7 @@ test('minutes rank includes silent participants and keeps estimates and missing 
 test('duration shares round to whole percentages and require a known stream duration', () => {
   assert.equal(durationPercent(54, 60), 90);
   assert.equal(durationPercent(5, 7), 71);
+  assert.equal(durationPercent(65, 10), 100);
   assert.equal(durationPercent(0, 60), 0);
   assert.equal(durationPercent(5, 0), null);
   assert.equal(durationPercent(Number.NaN, 60), null);
