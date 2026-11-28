@@ -106,6 +106,12 @@ export function durationLabel(minutes: number): string {
     : `${rounded} мин`;
 }
 
+/** Whole percentage of a known total stream duration; zero-length streams have no ratio. */
+export function durationPercent(minutes: number, totalMinutes: number): number | null {
+  if (!Number.isFinite(minutes) || minutes < 0 || !Number.isFinite(totalMinutes) || totalMinutes <= 0) return null;
+  return Math.min(100, Math.round((minutes / totalMinutes) * 100));
+}
+
 /** Add supplementary names to the stream list without mutating cached analytical facts. */
 export function withSupplementaryChat(
   people: RankPerson[],
