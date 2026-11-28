@@ -12,6 +12,7 @@
     rankTable,
     intervalRows,
     durationLabel,
+    durationPercent,
     platformNicknames,
     intervalSource,
   } from './audience-ranking';
@@ -24,6 +25,7 @@
     missingPresence = false,
     streamStart = 0,
     streamEnd = 0,
+    streamDurationMs = 0,
     onClassificationChange,
   }: {
     onClassificationChange?: () => Promise<void>;
@@ -33,6 +35,7 @@
     missingPresence?: boolean;
     streamStart?: number;
     streamEnd?: number;
+    streamDurationMs?: number;
   } = $props();
   const id = $props.id();
   let classificationProfile = '';
@@ -179,6 +182,11 @@
         >{#each ranked.slice(0, limit) as person (person.id)}
           {@const regionId = `${id}-intervals-${person.id}`}
           {@const hasIntervals = showIntervals && !!person.intervals?.length}
+          {@const minutes = presenceMinutes(person)}
+          {@const timeUnknown =
+            person.youtubeSecondary ||
+            (missingPresence && person.accounts?.some((a) => a.source === 'twitch') && minutes === 0)}
+          {@const percent = timeUnknown ? null : durationPercent(minutes, streamDurationMs / 60000)}
           <tr
             class="participant-row"
             class:expanded={expanded.has(person.id) && hasIntervals}
@@ -230,15 +238,15 @@
                   aria-expanded={expanded.has(person.id)}
                   aria-controls={expanded.has(person.id) ? regionId : undefined}
                   onclick={() => toggle(person.id)}
-                  ><strong>{durationLabel(presenceMinutes(person))}</strong><Icon name="arrow" size={14} /></button
+                  ><strong
+                    >{timeUnknown ? '—' : durationLabel(minutes)}{#if percent !== null}<span class="duration-share">
+                        {' '}({percent}%)</span
+                      >{/if}</strong
+                  ><Icon name="arrow" size={14} /></button
                 >{:else}<strong class="plain-duration"
-                  >{person.youtubeSecondary
-                    ? '—'
-                    : missingPresence &&
-                        person.accounts?.some((a) => a.source === 'twitch') &&
-                        presenceMinutes(person) === 0
-                      ? '—'
-                      : durationLabel(presenceMinutes(person))}</strong
+                  >{timeUnknown ? '—' : durationLabel(minutes)}{#if percent !== null}<span class="duration-share">
+                      {' '}({percent}%)</span
+                    >{/if}</strong
                 >{/if}</td
             >
             <td class="message-count">{person.messages ?? 0}</td>
@@ -428,6 +436,11 @@
     display: block;
     padding-block: 12px;
   }
+  .duration-share {
+    color: var(--muted);
+    font-size: 0.85em;
+    font-weight: 400;
+  }
   .expanded > td {
     border-bottom: 0;
   }
@@ -529,7 +542,7 @@
       width: auto;
     }
     th:nth-child(2) {
-      width: 106px;
+      width: 130px;
     }
     th:nth-child(3) {
       width: 62px;

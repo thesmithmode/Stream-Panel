@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { withSupplementaryChat } from './audience-ranking';
+  import { durationLabel, withSupplementaryChat } from './audience-ranking';
   import CurrentChatParticipants from './CurrentChatParticipants.svelte';
   import { dateTime } from './format';
   import { missingTwitchPresence } from './presence-quality';
@@ -75,6 +75,9 @@
   let supplemental = $state<any[]>([]);
   const participants = $derived(withSupplementaryChat(audienceData?.audience ?? [], supplemental));
   const live = $derived(session?.ended_at_ms === null);
+  const streamDurationMs = $derived(
+    session?.durationMs ?? (session ? (session.ended_at_ms ?? Date.now()) - session.started_at_ms : 0),
+  );
   type Clip = { id: string; positionSeconds: number; seconds: number; url: string | null };
   type ClipState = { activeStreamId: string | null; clips: Clip[] };
   let clipState = $state<ClipState>({ activeStreamId: null, clips: [] });
@@ -279,6 +282,7 @@
     >
   </section>{/if}
 <section class="stream-kpis" aria-label="Итоги эфира">
+  {#if session}<div><span>Длительность</span><strong>{durationLabel(streamDurationMs / 60000)}</strong></div>{/if}
   <div
     ><span>Средние зрители</span><strong
       ><span class="kpi-number">{viewers?.mean != null ? decimal(viewers.mean) : audienceBusy ? '…' : '—'}</span
@@ -381,6 +385,7 @@
         {missingPresence}
         streamStart={session?.started_at_ms ?? 0}
         streamEnd={session?.ended_at_ms ?? Date.now()}
+        {streamDurationMs}
       />
     {/if}
   {:else if activeTab === 'clips'}

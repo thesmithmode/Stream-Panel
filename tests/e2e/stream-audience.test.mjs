@@ -100,10 +100,13 @@ test(
       await goto(page, app.bootstrap());
       await page.getByRole('button', { name: 'Стримы', exact: true }).click();
       await page.locator(`[data-session-id="${first}"]`).locator('.stream-open').click();
+      const kpis = page.locator('.stream-kpis');
+      assert.equal(await kpis.locator('> div').first().locator('strong').textContent(), '10 мин');
+      assert.equal(await kpis.getByText('Длительность', { exact: true }).count(), 1);
       await page.getByRole('tab', { name: 'Участники', exact: true }).click();
       const rank = page.getByRole('region', { name: 'Рейтинг участников' });
       await rank.getByRole('button', { name: 'Silent Viewer', exact: true }).waitFor();
-      assert.equal(await rank.locator('tbody td:nth-child(2) strong').first().textContent(), '5 мин');
+      assert.equal(await rank.locator('tbody td:nth-child(2) strong').first().textContent(), '5 мин (50%)');
       assert.equal(
         await rank.locator('.account-details,.accounts').count(),
         0,
