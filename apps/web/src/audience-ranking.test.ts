@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { audienceRanking } from './audience-ranking.ts';
+import { audienceRanking, durationPercent } from './audience-ranking.ts';
 test('minutes rank includes silent participants and keeps estimates and missing observations separate', () => {
   const people = [
     { id: 'talker', name: 'Talker', messages: 20, observedMinutes: 3 },
@@ -30,6 +30,15 @@ test('minutes rank includes silent participants and keeps estimates and missing 
     ).map((p) => p.id),
     ['a', 'b'],
   );
+});
+
+test('duration shares round to whole percentages and require a known stream duration', () => {
+  assert.equal(durationPercent(54, 60), 90);
+  assert.equal(durationPercent(5, 7), 71);
+  assert.equal(durationPercent(65, 10), 100);
+  assert.equal(durationPercent(0, 60), 0);
+  assert.equal(durationPercent(5, 0), null);
+  assert.equal(durationPercent(Number.NaN, 60), null);
 });
 
 import { presenceMinutes, rankTable, intervalRows, durationLabel } from './audience-ranking.ts';
