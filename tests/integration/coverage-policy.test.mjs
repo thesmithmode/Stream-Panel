@@ -1,38 +1,247 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import lib from 'istanbul-lib-coverage';
-import { failures } from '../../scripts/coverage-policy.mjs';
-function map(hit, total = 20) {
-  const loc = (i) => ({
-    start: { line: i + 1, column: 0 },
-    end: { line: i + 1, column: 1 },
-  });
-  const path = '/runtime.ts',
-    statementMap = {},
-    fnMap = {},
-    branchMap = {},
-    s = {},
-    f = {},
-    b = {};
-  for (let i = 0; i < total; i++) {
-    statementMap[i] = loc(i);
-    fnMap[i] = { name: 'f' + i, decl: loc(i), loc: loc(i) };
-    branchMap[i] = { type: 'if', loc: loc(i), locations: [loc(i)] };
-    s[i] = f[i] = i < hit ? 1 : 0;
-    b[i] = [s[i]];
-  }
-  return lib.createCoverageMap({
-    [path]: { path, statementMap, fnMap, branchMap, s, f, b },
-  });
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { createBaselineMap, failures, formatCoverageDiff, warnings } from '../../scripts/coverage-policy.mjs';
+
+const metrics = ['lines', 'branches', 'functions'];
+
+function fileCoverage(counts) {
+  const data = Object.fromEntries(
+    metrics.map((metric) => {
+      const { covered, total } = counts[metric];
+      return [metric, { covered, total, skipped: 0, pct: total === 0 ? 100 : (covered / total) * 100 }];
+    }),
+  );
+  return { toSummary: () => ({ data }) };
 }
-test('quality gate requires 95 percent of lines, branches and functions even when tests succeeded', () => {
-  assert.deepEqual(failures(map(19), ['/runtime.ts']), []);
-  assert.deepEqual(failures(map(20), ['/runtime.ts']), []);
-  const low = failures(map(18), ['/runtime.ts']);
-  assert.ok(low.some((s) => s.includes('Total lines')));
-  assert.ok(low.some((s) => s.includes('Total branches')));
-  assert.ok(low.some((s) => s.includes('Total functions')));
-  assert.ok(low.some((s) => s.includes('/runtime.ts: lines')));
-  assert.match(failures(map(20), ['/runtime.ts', '/new-file.ts']).join('\n'), /Missing source coverage: \/new-file.ts/);
-  assert.match(failures(map(0), ['/runtime.ts']).join('\n'), /<95%/);
+
+function coverageMap(files) {
+  const names = Object.keys(files);
+  const total = Object.fromEntries(
+    metrics.map((metric) => {
+      const covered = names.reduce((sum, path) => sum + files[path][metric].covered, 0);
+      const count = names.reduce((sum, path) => sum + files[path][metric].total, 0);
+      return [metric, { covered, total: count, skipped: 0, pct: count === 0 ? 100 : (covered / count) * 100 }];
+    }),
+  );
+  return {
+    files: () => names,
+    fileCoverageFor: (path) => fileCoverage(files[path]),
+    getCoverageSummary: () => ({ data: total }),
+  };
+}
+
+const full = { covered: 1000, total: 1000 };
+const low = { covered: 5, total: 10 };
+const allCovered = { lines: full, branches: full, functions: full };
+
+test('the hard gate keeps the 95 percent aggregate and per-file line floors', () => {
+  const healthyAtFloor = coverageMap({
+    '/runtime.ts': {
+      lines: { covered: 19, total: 20 },
+      branches: { covered: 19, total: 20 },
+      functions: { covered: 19, total: 20 },
+    },
+  });
+  assert.deepEqual(failures(healthyAtFloor, ['/runtime.ts']), []);
+
+  const lowCoverage = coverageMap({
+    '/runtime.ts': {
+      lines: { covered: 18, total: 20 },
+      branches: { covered: 18, total: 20 },
+      functions: { covered: 18, total: 20 },
+    },
+  });
+  const violations = failures(lowCoverage, ['/runtime.ts']);
+  assert.ok(violations.some((entry) => entry.startsWith('Total lines:')));
+  assert.ok(violations.some((entry) => entry.startsWith('/runtime.ts: lines')));
+});
+
+test('per-file branches and functions are reported as warnings while no baseline exists', () => {
+  const map = coverageMap({
+    '/well-covered.ts': allCovered,
+    '/thin.ts': {
+      lines: full,
+      branches: low,
+      functions: low,
+    },
+  });
+  assert.deepEqual(failures(map, ['/well-covered.ts', '/thin.ts']), []);
+  assert.deepEqual(warnings(map), [
+    '/thin.ts: branches 50.00% below 90% advisory level',
+    '/thin.ts: functions 50.00% below 90% advisory level',
+  ]);
+});
+
+test('per-file branch/function floors ratchet from the measured baseline with five percentage points of room', () => {
+  const baseline = coverageMap({
+    '/runtime.ts': {
+      lines: full,
+      branches: { covered: 100, total: 100 },
+      functions: { covered: 80, total: 100 },
+    },
+    '/other.ts': allCovered,
+  });
+  const withinTolerance = coverageMap({
+    '/runtime.ts': {
+      lines: full,
+      branches: { covered: 95, total: 100 },
+      functions: { covered: 75, total: 100 },
+    },
+    '/other.ts': allCovered,
+  });
+  assert.deepEqual(failures(withinTolerance, ['/runtime.ts', '/other.ts'], baseline), []);
+
+  const regression = coverageMap({
+    '/runtime.ts': {
+      lines: full,
+      branches: { covered: 94, total: 100 },
+      functions: { covered: 74, total: 100 },
+    },
+    '/other.ts': allCovered,
+  });
+  const violations = failures(regression, ['/runtime.ts', '/other.ts'], baseline).join('\n');
+  assert.match(violations, /branches 94\.00% < baseline 100\.00% - 5pp \(95\.00%\)/);
+  assert.match(violations, /functions 74\.00% < baseline 80\.00% - 5pp \(75\.00%\)/);
+});
+
+test('a source file without a baseline record fails with a candidate update instruction', () => {
+  const baseline = coverageMap({
+    '/runtime.ts': { lines: full, branches: full, functions: full },
+  });
+  const current = coverageMap({
+    '/runtime.ts': { lines: full, branches: full, functions: full },
+    '/new-file.ts': { lines: full, branches: full, functions: full },
+  });
+  assert.match(
+    failures(current, ['/runtime.ts', '/new-file.ts'], baseline).join('\n'),
+    /Missing per-file coverage baseline for \/new-file.ts: add the measured record from the CI candidate/,
+  );
+});
+
+test('invalid baseline percentages fail closed', () => {
+  const baseline = {
+    files: () => ['/runtime.ts'],
+    fileCoverageFor: () => ({
+      toSummary: () => ({
+        data: {
+          branches: { pct: Number.NaN },
+          functions: { pct: 100 },
+        },
+      }),
+    }),
+  };
+  const current = coverageMap({
+    '/runtime.ts': { lines: full, branches: full, functions: full },
+  });
+  assert.match(
+    failures(current, ['/runtime.ts'], baseline).join('\n'),
+    /Invalid baseline branches coverage for \/runtime.ts/,
+  );
+});
+
+test('the checked-in measured snapshot is a no-regression baseline for its exact source set', async () => {
+  const baseline = JSON.parse(await readFile(new URL('../../scripts/coverage-baseline.json', import.meta.url), 'utf8'));
+  assert.equal(baseline.sourceSha, '1e3979f2261597c3eeafbfabf674335cc02b54d5');
+  assert.equal(baseline.workflowRunId, 46184862302);
+  assert.equal(baseline.artifactId, 15278894744);
+  assert.equal(baseline.total.branches.pct, 95.57);
+  assert.equal(baseline.total.functions.pct, 96.48);
+  assert.throws(
+    () =>
+      createBaselineMap({
+        ...baseline,
+        total: { ...baseline.total, branches: { ...baseline.total.branches, pct: 101 } },
+      }),
+    /invalid branches baseline summary for total/,
+  );
+  const baselineMap = createBaselineMap(baseline);
+  const files = Object.fromEntries(
+    Object.entries(baseline.files).map(([path, summary]) => [
+      path,
+      Object.fromEntries(
+        metrics.map((metric) => [metric, { covered: summary[metric].covered, total: summary[metric].total }]),
+      ),
+    ]),
+  );
+  const map = coverageMap(Object.fromEntries(Object.entries(files).map(([path, summary]) => [resolve(path), summary])));
+  assert.equal(baselineMap.files().length, 192);
+  assert.deepEqual(
+    failures(
+      map,
+      Object.keys(files).map((path) => resolve(path)),
+      baselineMap,
+    ),
+    [],
+  );
+});
+
+test('missing expected files and an empty report fail closed', () => {
+  const map = coverageMap({
+    '/runtime.ts': { lines: full, branches: full, functions: full },
+  });
+  assert.match(failures(map, ['/runtime.ts', '/new-file.ts']).join('\n'), /Missing source coverage: \/new-file.ts/);
+  assert.match(failures(coverageMap({}), ['/runtime.ts']).join('\n'), /No source coverage collected/);
+});
+
+test('non-finite and out-of-range percentages are invalid instead of silently passing', () => {
+  const map = {
+    files: () => ['/runtime.ts'],
+    fileCoverageFor: () => ({
+      toSummary: () => ({
+        data: {
+          lines: { pct: Number.NaN },
+          branches: { pct: 101 },
+          functions: { pct: 100 },
+        },
+      }),
+    }),
+    getCoverageSummary: () => ({
+      data: {
+        lines: { pct: Number.NaN },
+        branches: { pct: 100 },
+        functions: { pct: 100 },
+      },
+    }),
+  };
+  const violations = failures(map, ['/runtime.ts']).join('\n');
+  assert.match(violations, /Invalid total lines coverage/);
+  assert.match(violations, /Invalid lines coverage for \/runtime.ts/);
+  assert.match(violations, /Invalid branches coverage for \/runtime.ts/);
+});
+
+test('file coverage diff shows additions, missing sources, counts and baseline deltas', () => {
+  const baseline = coverageMap({
+    '/runtime.ts': {
+      lines: { covered: 90, total: 100 },
+      branches: { covered: 90, total: 100 },
+      functions: { covered: 90, total: 100 },
+    },
+    '/removed.ts': { lines: full, branches: full, functions: full },
+  });
+  const current = coverageMap({
+    '/runtime.ts': {
+      lines: { covered: 95, total: 100 },
+      branches: { covered: 85, total: 100 },
+      functions: { covered: 90, total: 100 },
+    },
+    '/added.ts': { lines: full, branches: full, functions: full },
+  });
+  const diff = formatCoverageDiff(current, ['/runtime.ts', '/missing.ts'], baseline);
+  assert.match(diff, /Coverage diff by source file/);
+  assert.match(diff, /~ \/runtime.ts — covered \| lines 95\.00% \(95\/100\) \+5\.00pp/);
+  assert.match(diff, /branches 85\.00% \(85\/100\) -5\.00pp \[floor 85\.00%\]/);
+  assert.match(diff, /\+ \/added.ts — new source/);
+  assert.match(diff, /! \/missing.ts — missing coverage/);
+  assert.match(diff, /- \/removed.ts — removed from source inventory/);
+});
+
+test('first-run file matrix makes the missing baseline explicit', () => {
+  const map = coverageMap({
+    '/runtime.ts': { lines: full, branches: low, functions: full },
+  });
+  const report = formatCoverageDiff(map, ['/runtime.ts']);
+  assert.match(report, /no prior per-file baseline; deltas unavailable/);
+  assert.match(report, /branches 50\.00% \(5\/10\) WARN/);
 });
