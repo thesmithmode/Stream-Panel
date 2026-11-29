@@ -7,6 +7,24 @@ import { randomBytes } from 'node:crypto';
 import { StreamStore } from '../../../packages/core/src/store.js';
 import { AccountStore } from '../src/auth.js';
 import { BackupService, sealBackup, openBackup, restoreBackup, restoreBackupFile } from '../src/backup.js';
+import {
+  openBackup as openBackupFormat,
+  sealBackup as sealBackupFormat,
+  validateSnapshot,
+} from '../src/backup-format.js';
+import {
+  restoreBackup as restoreBackupOperation,
+  restoreBackupFile as restoreBackupFileOperation,
+} from '../src/backup-restore.js';
+
+test('backup facade preserves format and restore exports', () => {
+  assert.equal(sealBackup, sealBackupFormat);
+  assert.equal(openBackup, openBackupFormat);
+  assert.equal(restoreBackup, restoreBackupOperation);
+  assert.equal(restoreBackupFile, restoreBackupFileOperation);
+  assert.equal(typeof validateSnapshot, 'function');
+});
+
 test('encrypted online backup restores both profiles and credentials, revokes sessions, rotates only owned objects', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-backup-')),
     key = randomBytes(32),
