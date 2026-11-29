@@ -133,9 +133,7 @@ try {
 const diff = formatCoverageDiff(map, expected, baseline);
 console.log(diff);
 if (!baseline)
-  console.warn(
-    'Per-file branch/function coverage is advisory until the measured baseline snapshot is restored.',
-  );
+  console.warn('Per-file branch/function coverage is advisory until the measured baseline snapshot is restored.');
 for (const warning of warnings(map, baseline)) console.warn(`Coverage warning: ${warning}`);
 console.log('Combined Node + browser coverage:', totalSummary);
 let coveredPaths = [];
@@ -161,10 +159,7 @@ try {
   inputErrors.push(`Invalid combined coverage data: ${error.message}`);
 }
 await writeFile('coverage/coverage-final.json', JSON.stringify(serializedCoverage));
-await writeFile(
-  'coverage/coverage-summary.json',
-  JSON.stringify({ total: totalSummary, ...perFile }, null, 2),
-);
+await writeFile('coverage/coverage-summary.json', JSON.stringify({ total: totalSummary, ...perFile }, null, 2));
 await writeFile('coverage/coverage-diff.txt', `${diff}\n`);
 const candidateFiles = Object.fromEntries(
   Object.entries(perFile).map(([path, summary]) => [
