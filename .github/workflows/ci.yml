@@ -84,6 +84,7 @@ jobs:
           name: coverage-${{ matrix.segment }}
           path: coverage/
           retention-days: 1
+          overwrite: true
   operations:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
