@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { failures, formatCoverageDiff, warnings } from '../../scripts/coverage-policy.mjs';
+import { resolve } from 'node:path';
+import { createBaselineMap, failures, formatCoverageDiff, warnings } from '../../scripts/coverage-policy.mjs';
 
 const metrics = ['lines', 'branches', 'functions'];
 
@@ -147,6 +148,15 @@ test('the checked-in measured snapshot is a no-regression baseline for its exact
   assert.equal(baseline.artifactId, 15278894744);
   assert.equal(baseline.total.branches.pct, 95.57);
   assert.equal(baseline.total.functions.pct, 96.48);
+  assert.throws(
+    () =>
+      createBaselineMap({
+        ...baseline,
+        total: { ...baseline.total, branches: { ...baseline.total.branches, pct: 101 } },
+      }),
+    /invalid branches baseline summary for total/,
+  );
+  const baselineMap = createBaselineMap(baseline);
   const files = Object.fromEntries(
     Object.entries(baseline.files).map(([path, summary]) => [
       path,
@@ -155,8 +165,16 @@ test('the checked-in measured snapshot is a no-regression baseline for its exact
       ),
     ]),
   );
-  const map = coverageMap(files);
-  assert.deepEqual(failures(map, Object.keys(files), map), []);
+  const map = coverageMap(Object.fromEntries(Object.entries(files).map(([path, summary]) => [resolve(path), summary])));
+  assert.equal(baselineMap.files().length, 192);
+  assert.deepEqual(
+    failures(
+      map,
+      Object.keys(files).map((path) => resolve(path)),
+      baselineMap,
+    ),
+    [],
+  );
 });
 
 test('missing expected files and an empty report fail closed', () => {
