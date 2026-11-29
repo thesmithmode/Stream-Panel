@@ -53,7 +53,7 @@
       'Подключите канал этого профиля',
   );
   async function secondaryLogin() {
-    const result = await api('youtube/connect', {
+    const result = await api<{ url: string }>('youtube/connect', {
       account: 'secondary',
       clientId: secondaryClient,
       clientSecret: secondarySecret,
@@ -63,7 +63,7 @@
     message = 'Выберите второй канал в Google.';
   }
   async function youtubeLogin() {
-    const result = await api('youtube/connect', {
+    const result = await api<{ url: string }>('youtube/connect', {
       clientId: youtubeClient || status.config.youtubeClientId,
       clientSecret: youtubeSecret,
     });
@@ -96,7 +96,7 @@
     message = 'Подтвердите вход по ссылке ниже.';
   }
   async function donation() {
-    const result = await api('donationalerts/connect', {
+    const result = await api<{ url?: string }>('donationalerts/connect', {
       clientId: daClient || status.config.daClientId,
       clientSecret: daSecret,
       accessToken: daToken,
