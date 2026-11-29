@@ -74,16 +74,14 @@ export function failures(map, expected, baseline = null) {
   const result = [];
   const covered = new Set(paths);
   const baselineCovered = baselinePaths === null ? null : new Set(baselinePaths);
-  for (const path of new Set(expected))
-    if (!covered.has(path)) result.push(`Missing source coverage: ${path}`);
+  for (const path of new Set(expected)) if (!covered.has(path)) result.push(`Missing source coverage: ${path}`);
   if (paths.length === 0) result.push('No source coverage collected');
 
   const total = totalSummaryFor(map);
   for (const metric of metrics) {
     const pct = pctFor(total, metric);
     if (pct === null) result.push(`Invalid total ${metric} coverage: expected a finite percentage`);
-    else if (pct < totalThreshold)
-      result.push(`Total ${metric}: ${displayPct(pct)} <${totalThreshold}%`);
+    else if (pct < totalThreshold) result.push(`Total ${metric}: ${displayPct(pct)} <${totalThreshold}%`);
   }
 
   for (const path of paths) {
@@ -121,18 +119,14 @@ export function warnings(map, baseline = null) {
   for (const path of paths) {
     const summary = summaryFor(map, path);
     if (baselineCovered && !baselineCovered.has(path)) {
-      result.push(
-        `${path}: no baseline entry yet; CI candidate report contains the measured branch/function metrics`,
-      );
+      result.push(`${path}: no baseline entry yet; CI candidate report contains the measured branch/function metrics`);
       continue;
     }
     if (baseline === null) {
       for (const metric of ['branches', 'functions']) {
         const pct = pctFor(summary, metric);
         if (pct !== null && pct < fileMetricWarningThreshold)
-          result.push(
-            `${path}: ${metric} ${displayPct(pct)} below ${fileMetricWarningThreshold}% advisory level`,
-          );
+          result.push(`${path}: ${metric} ${displayPct(pct)} below ${fileMetricWarningThreshold}% advisory level`);
       }
     }
   }
@@ -148,7 +142,7 @@ export function formatCoverageDiff(map, expected, baseline = null) {
   const paths = pathsFor(map);
   if (!paths) return 'Invalid coverage map: files() did not return source paths';
   const expectedPaths = Array.isArray(expected) ? expected : [];
-  const baselinePaths = baseline ? pathsFor(baseline) ?? [] : [];
+  const baselinePaths = baseline ? (pathsFor(baseline) ?? []) : [];
   const currentSet = new Set(paths);
   const expectedSet = new Set(expectedPaths);
   const baselineSet = new Set(baselinePaths);
@@ -158,12 +152,8 @@ export function formatCoverageDiff(map, expected, baseline = null) {
   const rows = allPaths.map((path) => {
     const currentSummary = currentSet.has(path) ? summaryFor(map, path) : null;
     const baselineSummary = baselineSet.has(path) ? summaryFor(baseline, path) : null;
-    const current = Object.fromEntries(
-      metrics.map((metric) => [metric, pctFor(currentSummary, metric)]),
-    );
-    const previous = Object.fromEntries(
-      metrics.map((metric) => [metric, pctFor(baselineSummary, metric)]),
-    );
+    const current = Object.fromEntries(metrics.map((metric) => [metric, pctFor(currentSummary, metric)]));
+    const previous = Object.fromEntries(metrics.map((metric) => [metric, pctFor(baselineSummary, metric)]));
     const marker = !currentSet.has(path)
       ? expectedSet.has(path)
         ? '!'
@@ -191,11 +181,7 @@ export function formatCoverageDiff(map, expected, baseline = null) {
             ? null
             : Math.max(0, baselinePct - fileMetricRegressionTolerance);
         const mark =
-          hasBaseline &&
-          ['branches', 'functions'].includes(metric) &&
-          pct !== null &&
-          floor !== null &&
-          pct < floor
+          hasBaseline && ['branches', 'functions'].includes(metric) && pct !== null && floor !== null && pct < floor
             ? ` FAIL (<${displayPct(floor)})`
             : hasBaseline && !baselineSet.has(path) && pct !== null
               ? ' NO BASELINE'

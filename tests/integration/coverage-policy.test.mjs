@@ -141,9 +141,7 @@ test('invalid baseline percentages fail closed', () => {
 });
 
 test('the checked-in measured snapshot is a no-regression baseline for its exact source set', async () => {
-  const baseline = JSON.parse(
-    await readFile(new URL('../../scripts/coverage-baseline.json', import.meta.url), 'utf8'),
-  );
+  const baseline = JSON.parse(await readFile(new URL('../../scripts/coverage-baseline.json', import.meta.url), 'utf8'));
   assert.equal(baseline.sourceSha, '1e3979f2261597c3eeafbfabf674335cc02b54d5');
   assert.equal(baseline.workflowRunId, 46184862302);
   assert.equal(baseline.artifactId, 15278894744);
