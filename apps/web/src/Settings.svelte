@@ -27,7 +27,7 @@
     error = '';
     message = '';
     try {
-      const result = await api('backup', {});
+      const result = await api<{ filename: string; cloudError?: string }>('backup', {});
       message = result.cloudError
         ? 'Локальная копия сохранена. Облачная загрузка не удалась.'
         : `Резервная копия: ${result.filename}`;

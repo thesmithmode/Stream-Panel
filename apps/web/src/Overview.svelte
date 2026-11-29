@@ -72,7 +72,7 @@
       /* Preferences are optional. */
     }
   }
-  let supplemental = $state<any[]>([]);
+  let supplemental = $state<Array<{ id: string; name: string; accountName: string; messages: number }>>([]);
   const participants = $derived(withSupplementaryChat(audienceData?.audience ?? [], supplemental));
   const live = $derived(session?.ended_at_ms === null);
   const streamDurationMs = $derived(
@@ -244,7 +244,11 @@
     void summary;
     if (!current || activeTab !== 'people' || document.hidden || !navigator.onLine) return;
     const controller = new AbortController();
-    void api<any[]>(`sessions/${encodeURIComponent(current)}/supplementary-chat`, undefined, controller.signal)
+    void api<Array<{ id: string; name: string; accountName: string; messages: number }>>(
+      `sessions/${encodeURIComponent(current)}/supplementary-chat`,
+      undefined,
+      controller.signal,
+    )
       .then((extra) => {
         if (!controller.signal.aborted) supplemental = extra;
       })
