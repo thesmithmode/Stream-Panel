@@ -70,9 +70,14 @@
       try {
         const q = new URLSearchParams({ session: id });
         if (cutoff !== undefined) q.set('to', String(cutoff));
-        const result = await api(`insights?${q}`, undefined, controller.signal);
+        const result = await api<{
+          comparisonToMs?: number;
+          preparing?: boolean;
+          insights?: InsightCard[];
+        }>(`insights?${q}`, undefined, controller.signal);
         if (controller.signal.aborted) return;
-        if (Number.isSafeInteger(result.comparisonToMs)) cutoff = result.comparisonToMs;
+        if (typeof result.comparisonToMs === 'number' && Number.isSafeInteger(result.comparisonToMs))
+          cutoff = result.comparisonToMs;
         if (result.preparing) {
           timer = setTimeout(() => void load(), 250);
           return;

@@ -7,7 +7,7 @@ export function clearScreenData() {
   entries.clear();
   bytes = 0;
 }
-export function screenData<T = any>(path: string, domain: string, signal?: AbortSignal, force = false): Promise<T> {
+export function screenData<T = unknown>(path: string, domain: string, signal?: AbortSignal, force = false): Promise<T> {
   const epoch = generation,
     profile = getProfile(),
     revision = getDataRevision(profile),

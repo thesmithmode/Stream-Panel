@@ -63,7 +63,7 @@ export async function importBackup(file: File, key: string) {
 }
 const validators = new Map<string, { etag: string; value: unknown; bytes: number }>();
 let validatorBytes = 0;
-export async function api<T = any>(
+export async function api<T = unknown>(
   path: string,
   body?: unknown,
   signal?: AbortSignal,
