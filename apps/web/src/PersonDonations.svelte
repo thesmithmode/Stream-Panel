@@ -41,7 +41,7 @@
       page = offset;
     loading = true;
     try {
-      const result = await api(
+      const result = await api<{ items: Donation[]; total: number }>(
         `donations?person=${encodeURIComponent(personId)}&offset=${page}&limit=10&includeDeleted=true`,
       );
       if (ticket !== generation) return;

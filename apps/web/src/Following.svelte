@@ -41,7 +41,7 @@
       const personId =
         follower.personId ??
         (
-          await api('followers/person', {
+          await api<{ personId: string }>('followers/person', {
             source: follower.source,
             account: follower.account,
             externalId: follower.externalId,
