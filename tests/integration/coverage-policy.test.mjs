@@ -143,11 +143,11 @@ test('invalid baseline percentages fail closed', () => {
 
 test('the checked-in measured snapshot is a no-regression baseline for its exact source set', async () => {
   const baseline = JSON.parse(await readFile(new URL('../../scripts/coverage-baseline.json', import.meta.url), 'utf8'));
-  assert.equal(baseline.sourceSha, '1e3979f2261597c3eeafbfabf674335cc02b54d5');
-  assert.equal(baseline.workflowRunId, 46184862302);
-  assert.equal(baseline.artifactId, 15278894744);
-  assert.equal(baseline.total.branches.pct, 95.57);
-  assert.equal(baseline.total.functions.pct, 96.48);
+  assert.equal(baseline.sourceSha, 'b32c6ba47ddf51d1eb4d20384a3eaf745858fbda');
+  assert.equal(baseline.workflowRunId, 46248401823);
+  assert.equal(baseline.artifactId, 15304328882);
+  assert.equal(baseline.total.branches.pct, 95.58);
+  assert.equal(baseline.total.functions.pct, 96.34);
   assert.throws(
     () =>
       createBaselineMap({
@@ -166,7 +166,7 @@ test('the checked-in measured snapshot is a no-regression baseline for its exact
     ]),
   );
   const map = coverageMap(Object.fromEntries(Object.entries(files).map(([path, summary]) => [resolve(path), summary])));
-  assert.equal(baselineMap.files().length, 192);
+  assert.equal(baselineMap.files().length, 197);
   assert.deepEqual(
     failures(
       map,
