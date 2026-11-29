@@ -163,4 +163,6 @@ jobs:
           path: |
             coverage/coverage-final.json
             coverage/coverage-summary.json
+            coverage/coverage-diff.txt
+            coverage/coverage-baseline-candidate.json
           retention-days: 1
