@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 export const metrics = ['lines', 'branches', 'functions'];
 
 // Keep the established aggregate and per-file line gates. Per-file
@@ -7,6 +9,57 @@ export const totalThreshold = 95;
 export const fileLinesThreshold = 95;
 export const fileMetricWarningThreshold = 90;
 export const fileMetricRegressionTolerance = 5;
+
+function validateBaselineSummary(summary, label) {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary))
+    throw new Error(`invalid baseline summary for ${label}`);
+  for (const metric of metrics) {
+    const value = summary[metric];
+    if (
+      !value ||
+      !Number.isFinite(value.covered) ||
+      !Number.isFinite(value.total) ||
+      !Number.isFinite(value.pct) ||
+      value.pct < 0 ||
+      value.pct > 100
+    )
+      throw new Error(`invalid ${metric} baseline summary for ${label}`);
+  }
+}
+
+/** Convert and validate the checked-in percentage snapshot into a coverage-map interface. */
+export function createBaselineMap(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))
+    throw new Error('expected a snapshot object');
+  if (
+    typeof snapshot.sourceSha !== 'string' ||
+    !snapshot.sourceSha ||
+    !snapshot.total ||
+    typeof snapshot.total !== 'object' ||
+    Array.isArray(snapshot.total) ||
+    !snapshot.files ||
+    typeof snapshot.files !== 'object' ||
+    Array.isArray(snapshot.files)
+  )
+    throw new Error('expected sourceSha, total metrics and a per-file files object');
+
+  validateBaselineSummary(snapshot.total, 'total');
+  const entries = Object.entries(snapshot.files);
+  for (const [path, summary] of entries) {
+    if (!path) throw new Error('invalid empty source path in baseline');
+    validateBaselineSummary(summary, path);
+  }
+
+  const files = Object.fromEntries(entries.map(([path, summary]) => [resolve(path), summary]));
+  return {
+    sourceSha: snapshot.sourceSha,
+    files: () => Object.keys(files),
+    fileCoverageFor: (path) => {
+      if (!files[path]) throw new Error(`baseline entry not found for ${path}`);
+      return { toSummary: () => ({ data: files[path] }) };
+    },
+  };
+}
 
 function summaryFor(map, path) {
   try {

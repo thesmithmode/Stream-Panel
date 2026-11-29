@@ -1,7 +1,7 @@
 import lib from 'istanbul-lib-coverage';
 import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
 import { resolve, join, relative } from 'node:path';
-import { failures, formatCoverageDiff, metrics, warnings } from './coverage-policy.mjs';
+import { createBaselineMap, failures, formatCoverageDiff, warnings } from './coverage-policy.mjs';
 const expected = [];
 async function inventory(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -61,51 +61,6 @@ try {
 } catch (error) {
   inputErrors.push(error.message);
 }
-function baselineMap(snapshot) {
-  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))
-    throw new Error('expected a snapshot object');
-  if (
-    typeof snapshot.sourceSha !== 'string' ||
-    !snapshot.sourceSha ||
-    !snapshot.total ||
-    typeof snapshot.total !== 'object' ||
-    !snapshot.files ||
-    typeof snapshot.files !== 'object' ||
-    Array.isArray(snapshot.total) ||
-    Array.isArray(snapshot.files)
-  )
-    throw new Error('expected sourceSha, total metrics and a per-file files object');
-  const validateSummary = (summary, label) => {
-    for (const metric of metrics) {
-      const value = summary?.[metric];
-      if (
-        !value ||
-        !Number.isFinite(value.covered) ||
-        !Number.isFinite(value.total) ||
-        !Number.isFinite(value.pct) ||
-        value.pct < 0 ||
-        value.pct > 100
-      )
-        throw new Error(`invalid ${metric} baseline summary for ${label}`);
-    }
-  };
-  for (const metric of metrics) validateSummary({ [metric]: snapshot.total[metric] }, 'total');
-  const entries = Object.entries(snapshot.files);
-  for (const [path, summary] of entries) {
-    if (!path) throw new Error('invalid empty source path in baseline');
-    validateSummary(summary, path);
-  }
-  const files = Object.fromEntries(entries.map(([path, summary]) => [resolve(path), summary]));
-  return {
-    sourceSha: snapshot.sourceSha,
-    files: () => Object.keys(files),
-    fileCoverageFor: (path) => {
-      if (!files[path]) throw new Error(`baseline entry not found for ${path}`);
-      return { toSummary: () => ({ data: files[path] }) };
-    },
-  };
-}
-
 let baseline = null;
 const baselinePath = process.env.STREAM_PANEL_COVERAGE_BASELINE
   ? resolve(process.env.STREAM_PANEL_COVERAGE_BASELINE)
@@ -113,7 +68,7 @@ const baselinePath = process.env.STREAM_PANEL_COVERAGE_BASELINE
 try {
   try {
     const snapshot = JSON.parse(await readFile(baselinePath, 'utf8'));
-    baseline = baselineMap(snapshot);
+    baseline = createBaselineMap(snapshot);
   } catch (error) {
     const label = baselinePath instanceof URL ? baselinePath.pathname : baselinePath;
     throw new Error(`Invalid per-file coverage baseline ${label}: ${error.message}`);
