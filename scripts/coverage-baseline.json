@@ -1,26 +1,26 @@
 {
-  "sourceSha": "1e3979f2261597c3eeafbfabf674335cc02b54d5",
-  "capturedAt": "2026-11-28T20:15:00Z",
-  "workflowRunId": 46184862302,
-  "artifactId": 15278894744,
+  "sourceSha": "b32c6ba47ddf51d1eb4d20384a3eaf745858fbda",
+  "capturedAt": "2026-11-29T09:45:27Z",
+  "workflowRunId": 46248401823,
+  "artifactId": 15304328882,
   "total": {
     "lines": {
-      "total": 38371,
-      "covered": 38145,
+      "total": 38551,
+      "covered": 38325,
       "skipped": 0,
       "pct": 99.41
     },
     "branches": {
-      "total": 16209,
-      "covered": 15491,
+      "total": 16211,
+      "covered": 15495,
       "skipped": 0,
-      "pct": 95.57
+      "pct": 95.58
     },
     "functions": {
-      "total": 1935,
-      "covered": 1867,
+      "total": 1944,
+      "covered": 1873,
       "skipped": 0,
-      "pct": 96.48
+      "pct": 96.34
     }
   },
   "files": {
@@ -3860,6 +3860,106 @@
       "functions": {
         "total": 0,
         "covered": 0,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/backup-format.ts": {
+      "lines": {
+        "total": 42,
+        "covered": 42,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 20,
+        "covered": 20,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/backup-restore.ts": {
+      "lines": {
+        "total": 124,
+        "covered": 124,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 38,
+        "covered": 36,
+        "skipped": 0,
+        "pct": 94.73
+      },
+      "functions": {
+        "total": 2,
+        "covered": 2,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/twitch-events.ts": {
+      "lines": {
+        "total": 90,
+        "covered": 90,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 53,
+        "covered": 53,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/twitch-followers.ts": {
+      "lines": {
+        "total": 85,
+        "covered": 85,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 45,
+        "covered": 45,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/youtube-broadcasts.ts": {
+      "lines": {
+        "total": 168,
+        "covered": 166,
+        "skipped": 0,
+        "pct": 98.8
+      },
+      "branches": {
+        "total": 104,
+        "covered": 102,
+        "skipped": 0,
+        "pct": 98.07
+      },
+      "functions": {
+        "total": 10,
+        "covered": 10,
         "skipped": 0,
         "pct": 100
       }
