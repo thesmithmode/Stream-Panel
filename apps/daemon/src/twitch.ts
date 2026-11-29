@@ -1,4 +1,3 @@
-import { subscriberInterval } from './subscriber-cadence.js';
 import { ChatterHealth } from './chatter-health.js';
 import WebSocket from 'ws';
 import type { ConfigurationPort, Tokens } from './config.js';
@@ -17,7 +16,7 @@ type TwitchStore = StorePort<
   | 'updateChatterNames'
 >;
 import { collectChatters, type ChattersPage } from '../../../packages/core/src/chatters.js';
-import type { EventInput } from '../../../packages/core/src/domain.js';
+import { collectTwitchFollowers } from './twitch-followers.js';
 
 import {
   object,
@@ -27,95 +26,10 @@ import {
   type SocketFactory,
 } from './provider-values.js';
 export { object, string, type ConnectionStatus, type SocketFactory } from './provider-values.js';
-
-export function messageText(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value && typeof value === 'object' && !Array.isArray(value))
-    return string((value as Record<string, unknown>).text);
-  return '';
-}
+import { isDefinitiveTwitchAuthFailure, normalizeTwitch } from './twitch-events.js';
+export { isDefinitiveTwitchAuthFailure, messageText, normalizeTwitch } from './twitch-events.js';
 const baseScopes = ['user:read:chat', 'moderator:read:chatters', 'moderator:read:followers'];
 const optionalScopes = ['channel:read:subscriptions', 'bits:read'];
-
-export function normalizeTwitch(envelope: unknown, accountId: string): EventInput | null {
-  const root = object(envelope),
-    metadata = object(root.metadata),
-    payload = object(root.payload);
-  if (metadata.message_type !== 'notification') return null;
-  const event = object(payload.event),
-    subscription = object(payload.subscription),
-    type = string(subscription.type);
-  const mappings: Record<string, string> = {
-    'channel.chat.message': 'chat.message',
-    'channel.cheer': 'bits',
-    'channel.follow': 'follow',
-    'channel.update': 'channel.update',
-    'channel.subscribe': 'subscription',
-    'channel.subscription.gift': 'subscription.gift',
-    'channel.subscription.message': 'subscription.message',
-    'channel.raid': 'raid',
-    'stream.online': 'stream.online',
-    'stream.offline': 'stream.offline',
-    'channel.chat.message_delete': 'chat.message_delete',
-    'channel.chat.clear': 'chat.clear',
-    'channel.chat.clear_user_messages': 'chat.clear_user_messages',
-  };
-  const mapped = mappings[type];
-  if (!mapped) return null;
-  const userId = string(event.chatter_user_id) || string(event.user_id) || string(event.from_broadcaster_user_id);
-  const label = string(event.chatter_user_name) || string(event.user_name) || string(event.from_broadcaster_user_name);
-  const time = string(event.followed_at) || string(event.started_at) || string(metadata.message_timestamp);
-  const at = Date.parse(time);
-  if (!Number.isFinite(at)) throw new Error('INVALID_PROVIDER_TIME');
-  const chat = mapped === 'chat.message';
-  const id = chat ? string(event.message_id) : string(metadata.message_id);
-  if (!id) throw new Error('MISSING_PROVIDER_EVENT_ID');
-  return {
-    source: 'twitch',
-    accountId,
-    externalId: id,
-    type: mapped,
-    actor:
-      userId && !event.is_anonymous && (!mapped.startsWith('chat.') || chat)
-        ? { externalId: userId, displayName: label || userId }
-        : null,
-    occurredAtMs: at,
-    receivedAtMs: Date.now(),
-    sourceTime: time,
-    timeQuality: 'provider',
-    transport: 'eventsub',
-    payload: {
-      raw: root,
-      text: messageText(event.message) || string(event.user_input),
-      reward: event.reward ?? null,
-      actorName: label,
-      originChannelId: string(event.source_broadcaster_user_id) || accountId,
-      bits: event.bits ?? null,
-      subscriptionType: type,
-      ...(mapped === 'channel.update'
-        ? {
-            categoryId: string(event.category_id),
-            categoryName: string(event.category_name),
-            title: string(event.title),
-          }
-        : {}),
-      targetMessageId: string(event.message_id),
-      targetUserId: string(event.target_user_id),
-      timeBasis: event.followed_at || event.started_at ? 'event' : 'publication',
-    },
-  };
-}
-
-/** Clear tokens only on definitive OAuth failure (400/401 or invalid_grant). */
-export function isDefinitiveTwitchAuthFailure(status: number, body: Record<string, unknown>): boolean {
-  if (status === 400 || status === 401) return true;
-  const error = string(body.error).toLowerCase();
-  if (error === 'invalid_grant' || error === 'unauthorized' || error === 'invalid_token') return true;
-  const message = string(body.message).toLowerCase();
-  return (
-    message.includes('invalid refresh token') || message.includes('invalid_grant') || message.includes('unauthorized')
-  );
-}
 
 export class TwitchConnection implements ProviderConnection {
   status: ConnectionStatus = {
@@ -556,59 +470,17 @@ export class TwitchConnection implements ProviderConnection {
     }
   }
   private async collectFollowers(account: string, current: () => boolean, at: number) {
-    if (!this.token?.scopes.includes('moderator:read:followers')) {
-      this.status.capabilities.followers =
-        'Для проверки подписок нужен повторный вход в Twitch с разрешением читать подписчиков';
-      return;
-    }
-    if (this.lastFollowersPollAt !== null && at - this.lastFollowersPollAt < subscriberInterval(this.platformLive))
-      return;
-    try {
-      const followers: { id: string; name: string; followedAtMs: number | null; raw: unknown }[] = [],
-        seen = new Set<string>();
-      let cursor = '',
-        complete = false,
-        total: number | null = null;
-      for (let page = 0; page < 25; page++) {
-        const result = object(
-          await this.api(
-            `channels/followers?${new URLSearchParams({ broadcaster_id: account, first: '100', ...(cursor ? { after: cursor } : {}) })}`,
-          ),
-        );
-        if (!current()) return;
-        if (!Array.isArray(result.data)) throw new Error('INVALID_FOLLOWERS');
-        if (Number.isSafeInteger(result.total) && Number(result.total) >= 0) total = Number(result.total);
-        for (const raw of result.data) {
-          const f = object(raw),
-            id = string(f.user_id);
-          if (!id) throw new Error('INVALID_FOLLOWERS');
-          const date = Date.parse(string(f.followed_at));
-          followers.push({
-            id,
-            name: string(f.user_name) || string(f.user_login) || id,
-            followedAtMs: Number.isFinite(date) && date >= 0 ? date : null,
-            raw,
-          });
-        }
-        cursor = string(object(result.pagination).cursor);
-        if (!cursor) {
-          complete = true;
-          break;
-        }
-        if (seen.has(cursor)) throw new Error('FOLLOWERS_PAGINATION_LOOP');
-        seen.add(cursor);
-      }
-      if (!current()) return;
-      await this.db.call('followingSnapshot', 'twitch', account, followers, complete, at, total);
-      if (!current()) return;
-      this.lastFollowersPollAt = at;
-      this.status.lastFollowersAt = at;
-      this.status.capabilities.followers = complete
-        ? 'Подписки проверены'
-        : 'Получена часть подписок; отсутствие не считается отпиской';
-    } catch {
-      if (current()) this.status.capabilities.followers = 'Не удалось проверить подписки; чат продолжает собираться';
-    }
+    this.lastFollowersPollAt = await collectTwitchFollowers({
+      account,
+      api: (path) => this.api(path),
+      at,
+      current,
+      db: this.db,
+      lastPollAt: this.lastFollowersPollAt,
+      platformLive: this.platformLive,
+      status: this.status,
+      token: this.token,
+    });
   }
   private async reconcile(): Promise<void> {
     if (this.stopped) return;
