@@ -162,7 +162,9 @@ test(
         Date.now(),
       );
       await reload(page);
-      await page.getByRole('radio', { name: 'Человек', exact: true }).waitFor();
+      await page.waitForFunction(
+        () => document.querySelector('.classification [data-kind="human"]')?.getAttribute('aria-checked') === 'true',
+      );
       assert.equal(
         await page.getByRole('radio', { name: 'Человек', exact: true }).getAttribute('aria-checked'),
         'true',
