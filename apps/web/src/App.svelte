@@ -31,6 +31,17 @@
   import People from './People.svelte';
   import { api, setCsrf, getProfile, setProfile, type Profile, type Session, type Summary } from './api';
 
+  type AuthUser = {
+    profile: Profile;
+    accountProfile: Profile;
+    username: string;
+    displayName: string;
+    allowedProfiles: Profile[];
+    canManageBackups: boolean;
+    canViewCredentials: boolean;
+  };
+  type AuthStatus = { csrf: string; profile: Profile | null; user?: AuthUser | null };
+
   let retryInitialization = () => {};
   let autoRefresh = $state(true),
     refreshSeconds = $state(60);
@@ -58,7 +69,7 @@
     busy = $state(false);
   let username = $state(''),
     password = $state(''),
-    user = $state<any>(null);
+    user = $state<AuthUser | null>(null);
   let profile = $state<Profile>(getProfile());
   const allowedProfiles = $derived<readonly Profile[]>(user?.allowedProfiles ?? PROFILES);
   $effect(() => {
@@ -190,7 +201,7 @@
     busy = true;
     error = '';
     try {
-      const result = await api<any>('auth/login', { username, password });
+      const result = await api<{ csrf: string; user: AuthUser }>('auth/login', { username, password });
       password = '';
       epoch++;
       setCsrf(result.csrf);
@@ -248,7 +259,7 @@
     ['connections', 'Интеграции'],
     ['settings', 'Настройки'],
   ] as const;
-  async function refresh(fresh = false, initialStatus?: any) {
+  async function refresh(fresh = false, initialStatus?: AuthStatus) {
     const current = epoch;
     if (refreshTask?.epoch === current) {
       if (!fresh) return refreshTask.task;
@@ -295,7 +306,12 @@
                 if (sessionPage) q.set('offset', String(sessionPage * 100));
                 if (calendar) q.set('day', calendarDay);
                 const target = key === 'sessions' && q.size ? `sessions?${q}` : path;
-                const result = await screenData(target, historyDomain, controller.signal, fresh).catch(() => null);
+                const result = await screenData<Session[] | CalendarDay[]>(
+                  target,
+                  historyDomain,
+                  controller.signal,
+                  fresh,
+                ).catch(() => null);
                 return [key, result];
               }
               return [
@@ -559,7 +575,7 @@
         const key = new URLSearchParams(location.hash.slice(1)).get('key');
         if (key) {
           try {
-            const response = await api('bootstrap', { key });
+            const response = await api<{ csrf: string }>('bootstrap', { key });
             setCsrf(response.csrf);
           } catch (bootstrapError) {
             try {
@@ -572,9 +588,13 @@
         }
         // Establish account permissions before using a persisted or URL-selected profile.
         // Older standalone collectors may lack this route; retain their status flow.
-        let initialStatus: any;
+        let initialStatus: AuthStatus | undefined;
         try {
-          const identity = await api<any>('auth/me?status=1');
+          const identity = await api<{
+            csrf?: string;
+            user: AuthUser | null;
+            status?: AuthStatus;
+          }>('auth/me?status=1');
           user = identity.user;
           restoreRoute();
           if (identity.status?.profile === profile) initialStatus = identity.status;
@@ -582,7 +602,7 @@
           if ((e as Error).message !== 'NOT_FOUND' && (e as Error).message !== 'HTTP_404') throw e;
         }
         const authProfile = profile,
-          auth = initialStatus ?? (await api<any>('status'));
+          auth = initialStatus ?? (await api<AuthStatus>('status'));
         setCsrf(auth.csrf);
         user = auth.user ?? user;
         restoreRoute();

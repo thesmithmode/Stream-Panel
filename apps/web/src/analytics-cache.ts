@@ -2,6 +2,7 @@ import { clearScreenData } from './screen-data';
 import { api, getDataRevision, getServerRevision } from './api';
 import { analyticsReport, useReport, type SharedReport } from './analytics-load';
 import { clearSubscriberCache } from './subscriber-cache';
+import type { StreamStore } from '../../../packages/core/src/store';
 // Shared across mounts. A profile is always part of the key and the request header.
 const snapshots = new Map<string, any>();
 const reports = new Map<
@@ -135,7 +136,7 @@ export function loadAnalytics(
     let preview = onStreamPreview && q.has('session') && !cachedAnalytics(profile, q);
     const result = await analyticsReport(async (signal) => {
       if (preview) request.set('streamPreview', '1');
-      const value = await api<any>(`analytics?${request}`, undefined, signal, profile);
+      const value = await api<ReturnType<StreamStore['analytics']>>(`analytics?${request}`, undefined, signal, profile);
       if (preview) {
         preview = false;
         request.delete('streamPreview');

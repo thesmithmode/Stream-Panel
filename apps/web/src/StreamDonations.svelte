@@ -48,7 +48,7 @@
     const ticket = ++generation;
     loading = true;
     try {
-      const result = await screenData(
+      const result = await screenData<{ items: Donation[]; total: number; statisticsCount?: number }>(
         `donations?${showAll ? '' : `session=${encodeURIComponent(sessionId!)}&`}offset=${offset}&limit=10`,
         'donations',
         undefined,
@@ -78,7 +78,7 @@
   });
   onMount(() => {
     let alive = true;
-    void api('status')
+    void api<{ donationalerts: { state: string } }>('status')
       .then((status) => {
         if (alive) connection = status.donationalerts.state;
       })

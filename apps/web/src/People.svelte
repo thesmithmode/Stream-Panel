@@ -22,6 +22,14 @@
   import AccountFollowStatus from './AccountFollowStatus.svelte';
   import type { FollowState } from '../../../packages/core/src/following';
   import PersonMetadata from './PersonMetadata.svelte';
+  type MembershipRecord = {
+    id: string;
+    source_person_id: string;
+    target_person_id: string;
+    created_at_ms: number;
+    undone_at_ms: number | null;
+  };
+  type MembershipAudit = MembershipRecord & { kind: 'merge' | 'split' };
   let {
     includeBots = false,
     section = '',
@@ -59,7 +67,7 @@
     target = $state(''),
     selectedIdentities = $state<string[]>([]),
     splitName = $state(''),
-    merges = $state<any[]>([]),
+    merges = $state<MembershipAudit[]>([]),
     candidates = $state<string[]>([]),
     busy = $state(false),
     sortBy = $state<'default' | 'messages' | 'donations' | 'observed_minutes'>(savedDirectory?.sort ?? 'default'),
@@ -359,10 +367,13 @@
     }
   }
   async function loadAudit() {
-    const [joined, separated] = await Promise.all([api<any[]>('merges'), api<any[]>('splits')]);
+    const [joined, separated] = await Promise.all([
+      api<MembershipRecord[]>('merges'),
+      api<MembershipRecord[]>('splits'),
+    ]);
     merges = [
-      ...joined.map((row) => ({ ...row, kind: 'merge' })),
-      ...separated.map((row) => ({ ...row, kind: 'split' })),
+      ...joined.map((row) => ({ ...row, kind: 'merge' as const })),
+      ...separated.map((row) => ({ ...row, kind: 'split' as const })),
     ].sort((a, b) => b.created_at_ms - a.created_at_ms);
   }
   async function operation(action: () => Promise<void>) {
@@ -638,7 +649,7 @@
                       ))
                     )
                       return;
-                    const result = await api('persons/split', {
+                    const result = await api<{ id: string }>('persons/split', {
                       identityIds: selectedIdentities,
                       name: splitName,
                       revision: detail.revision,

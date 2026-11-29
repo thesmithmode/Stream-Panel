@@ -1,12 +1,14 @@
 <script lang="ts">
   import Help from './Help.svelte';
-  import { api, getProfile } from './api';
+  import { api, getProfile, type Person } from './api';
   import { onDestroy } from 'svelte';
   import { confirmAction } from './confirmation.svelte';
   let { personId, onChange }: { personId: string; onChange: () => Promise<void> } = $props();
+  type Binding = { key: string; name: string; at: number };
+  type Nickname = { key: string; name: string; accounts: number };
   let name = $state(''),
-    bindings = $state<any[]>([]),
-    nicknames = $state<any[]>([]),
+    bindings = $state<Binding[]>([]),
+    nicknames = $state<Nickname[]>([]),
     revision = $state(0),
     busy = $state(false),
     error = $state(''),
@@ -19,9 +21,9 @@
     const id = personId,
       token = ++generation;
     const [person, links, names] = await Promise.all([
-      api(`persons/${id}?events=false`),
-      api(`persons/${id}/donor-bindings`),
-      api('donor-nicknames'),
+      api<Person>(`persons/${id}?events=false`),
+      api<Binding[]>(`persons/${id}/donor-bindings`),
+      api<Nickname[]>('donor-nicknames'),
     ]);
     if (token !== generation || id !== personId || getProfile() !== profile) return;
     revision = person.revision;
@@ -51,7 +53,7 @@
     error = '';
     message = '';
     try {
-      bindings = await api(`persons/${id}/donor-bindings`, { name: nickname, revision: version });
+      bindings = await api<Binding[]>(`persons/${id}/donor-bindings`, { name: nickname, revision: version });
       name = '';
       await load();
       await onChange();
