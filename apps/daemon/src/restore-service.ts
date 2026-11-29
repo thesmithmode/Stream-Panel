@@ -5,7 +5,8 @@ import { pipeline } from 'node:stream/promises';
 import { BACKUP_STREAM_MAX_SIZE } from './backup-stream.js';
 import { copyFile, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { restoreBackupFile, validateSnapshot } from './backup.js';
+import { restoreBackupFile } from './backup-restore.js';
+import { validateSnapshot } from './backup-format.js';
 import { Configuration } from './config.js';
 import { AccountStore, profiles } from './auth.js';
 
