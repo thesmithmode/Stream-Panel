@@ -17,9 +17,12 @@ test('profile versions persist; operational writes and identical payloads do not
     a.youtubeSnapshot('yt', 'cursor:followers', true, 1000);
     assert.deepEqual(a.changes().versions, initial);
     a.followingSnapshot('twitch', 'owner', [], true, 2000, null);
-    const followed = a.changes().versions.follows;
+    const followed = a.changes().versions.follows,
+      internal = a.cacheRevisions().cacheFollowing!;
     a.followingSnapshot('twitch', 'owner', [], true, 3000, null);
     assert.equal(a.changes().versions.follows, followed, 'a new check of the same payload does not dirty analytics');
+    assert.ok(a.cacheRevisions().cacheFollowing! > internal, 'the follower history itself has another observation');
+    assert.equal(a.changes().versions.cacheFollowing, undefined, 'internal revisions stay outside the UI contract');
     const result = a.ingest({
       source: 'donationalerts',
       accountId: 'owner',

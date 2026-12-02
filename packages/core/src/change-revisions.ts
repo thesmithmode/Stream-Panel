@@ -125,7 +125,8 @@ const scopedCacheTracked: readonly Spec[] = [
   ['stream_samples', 'cacheStreamMetadata', 'session_id,observed_at_ms,category_id,category_name,title,twitch_viewers'],
 ];
 export const scopedCacheRevisionSchema = `
-INSERT OR IGNORE INTO ui_revisions(domain) VALUES('cacheTimeline'),('cacheFollowing'),('cacheDonationLinks'),('cacheStreamMetadata');
+CREATE TABLE IF NOT EXISTS analytics_cache_revisions(domain TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+INSERT OR IGNORE INTO analytics_cache_revisions(domain) VALUES('cacheTimeline'),('cacheFollowing'),('cacheDonationLinks'),('cacheStreamMetadata');
 ${scopedCacheTracked
   .flatMap(([table, domain, columns, guard]) =>
     ['INSERT', 'UPDATE', 'DELETE'].map((operation) => {
@@ -142,7 +143,7 @@ ${scopedCacheTracked
         .filter(Boolean)
         .map((x) => `(${x})`)
         .join(' AND ');
-      return `CREATE TRIGGER IF NOT EXISTS ui_${domain}_${table}_${operation.toLowerCase()} AFTER ${operation} ON ${table} ${when ? 'WHEN ' + when : ''} BEGIN UPDATE ui_revisions SET revision=revision+1 WHERE domain='${domain}'; END;`;
+      return `CREATE TRIGGER IF NOT EXISTS ui_${domain}_${table}_${operation.toLowerCase()} AFTER ${operation} ON ${table} ${when ? 'WHEN ' + when : ''} BEGIN UPDATE analytics_cache_revisions SET revision=revision+1 WHERE domain='${domain}'; END;`;
     }),
   )
   .join('\n')}
