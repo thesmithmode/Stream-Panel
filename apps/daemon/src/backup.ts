@@ -10,6 +10,7 @@ import { BACKUP_STREAM_MAX_SIZE, sealBackupFile, openBackupFile } from './backup
 import { join, resolve } from 'node:path';
 import { PROFILES } from '../../../packages/core/src/profiles.js';
 import { BACKUP_BLOB_MAX_SIZE, openBackup, sealBackup, validateSnapshot } from './backup-format.js';
+import { compactBackupSnapshot } from './backup-compaction.js';
 export { openBackup, sealBackup, validateSnapshot };
 export { restoreBackup, restoreBackupFile } from './backup-restore.js';
 
@@ -438,6 +439,8 @@ export class BackupService {
       } finally {
         db.close();
       }
+      // Only a private snapshot is compacted; the live database is never modified.
+      await compactBackupSnapshot(snapshot);
       const check = new Database(snapshot, { readonly: true });
       let signature: string;
       try {

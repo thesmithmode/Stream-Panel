@@ -1,4 +1,8 @@
-import { messageHumanPeopleSql, twitchMessageFilterFor, youtubeMessageFilterFor } from './message-filters.js';
+import {
+  messageHumanPeopleSql,
+  twitchMessageFilterFor,
+  youtubeMessageFilterFor,
+} from './message-filters.js';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { assertTimestamp } from './domain.js';
@@ -280,7 +284,10 @@ export class StreamSessions {
           ? 'SELECT session_id,observed_at_ms,twitch_viewers,youtube_viewers FROM stream_samples WHERE session_id IN(SELECT value FROM json_each(?)) ORDER BY observed_at_ms'
           : `WITH bot_members AS MATERIALIZED (
       SELECT p.session_id,p.started_at_ms,p.completed_at_ms,i.person_id FROM identities i
-      JOIN presence_members m ON m.identity_id=i.id JOIN presence_polls p ON p.id=m.poll_id
+      JOIN presence_identity_keys ik ON ik.identity_id=i.id
+      JOIN presence_members_compact m ON m.identity_key=ik.key
+      JOIN presence_poll_keys pk ON pk.key=m.poll_key
+      JOIN presence_polls p ON p.id=pk.poll_id
       WHERE i.person_id IN(SELECT value FROM json_each(?)) AND p.status='complete' AND p.session_id IN(SELECT value FROM json_each(?))
     ) SELECT s.session_id,s.observed_at_ms,CASE WHEN s.twitch_viewers IS NULL THEN NULL ELSE max(0,s.twitch_viewers-count(DISTINCT b.person_id)) END twitch_viewers,s.youtube_viewers
       FROM stream_samples s LEFT JOIN bot_members b ON b.session_id=s.session_id AND b.started_at_ms<(cast(s.observed_at_ms/60000 AS INTEGER)+1)*60000 AND b.completed_at_ms>=cast(s.observed_at_ms/60000 AS INTEGER)*60000

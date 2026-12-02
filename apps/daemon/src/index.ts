@@ -146,7 +146,7 @@ const heartbeatTimer = setInterval(() => {
 const stopAnalyticsWarming = startAnalyticsWarmer(
   () => hosted.runtimes.values(),
   () => !closing && collectorsStarted,
-  () => console.error('Historical analytics preparation failed'),
+  (operation, code) => console.error('Historical analytics preparation failed', operation, code),
 );
 const stopDonationFx = startDonationFx(
   () => hosted.runtimes.values(),

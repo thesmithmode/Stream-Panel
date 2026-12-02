@@ -8,8 +8,17 @@ type Runtime = {
     onChange?: (listener: () => void) => () => void;
   };
 };
+type WarmStatus = { state: 'idle' | 'live' | 'preparing' | 'ready' | 'error'; readyAt: number; errors: number };
+const status = new WeakMap<object, WarmStatus>();
+export function analyticsWarmStatus(db: object): WarmStatus {
+  return status.get(db) ?? { state: 'idle', readyAt: 0, errors: 0 };
+}
 /** Serial background catch-up: bounded SQLite chunks, then idle checks once a minute. */
-export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled: () => boolean, onError: () => void) {
+export function startAnalyticsWarmer(
+  runtimes: () => Iterable<Runtime>,
+  enabled: () => boolean,
+  onError: (operation: string, code: string) => void,
+) {
   const versions = new WeakMap<object, string>();
   const windows = new WeakMap<object, { signature: string; toMs: number; index: number }>();
   let stopped = false,
@@ -47,6 +56,7 @@ export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled:
           preparing = true;
           continue;
         }
+        let operation = 'changes';
         try {
           const cfg = runtime.configuration.value;
           const change = await runtime.db.call('changes');
@@ -57,6 +67,7 @@ export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled:
           if (change.activeStream != null) {
             versions.delete(runtime.db);
             windows.delete(runtime.db);
+            status.set(runtime.db, { ...analyticsWarmStatus(runtime.db), state: 'live' });
             continue;
           }
           const rules = analyticsCalculationSettings(cfg.analyticsSettings),
@@ -84,12 +95,15 @@ export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled:
             ownerId: cfg.twitch?.userId ?? '',
             youtubeAccount: cfg.youtube?.userId ?? cfg.youtubeAccountId ?? '',
           };
+          status.set(runtime.db, { ...analyticsWarmStatus(runtime.db), state: 'preparing' });
+          operation = 'advanceAnalytics';
           const queued = await runtime.db.call('advanceAnalytics', options);
           if (stopped) break;
           if (queued.pending) {
             preparing = true;
             continue;
           }
+          operation = 'warmAnalytics';
           const result =
             windows.get(runtime.db)?.signature === signature
               ? { preparing: false }
@@ -110,6 +124,7 @@ export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled:
                 continue;
               }
               const days = [7, 30][job.index]!;
+              operation = 'analytics';
               const report = await runtime.db.call('analytics', {
                 ...options,
                 fromMs: job.toMs - days * 86400000,
@@ -124,11 +139,17 @@ export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled:
             }
             if (job.index === 2) {
               versions.set(runtime.db, signature);
+              status.set(runtime.db, { ...analyticsWarmStatus(runtime.db), state: 'ready', readyAt: Date.now() });
               windows.delete(runtime.db);
             } else preparing = true;
           }
-        } catch {
-          if (!stopped) onError();
+        } catch (error) {
+          if (!stopped) {
+            const prior = analyticsWarmStatus(runtime.db);
+            status.set(runtime.db, { ...prior, state: 'error', errors: prior.errors + 1 });
+            const message = error instanceof Error ? error.message : '';
+            onError(operation, /^[A-Z][A-Z_0-9]{0,63}$/.test(message) ? message : 'ANALYTICS_ERROR');
+          }
         }
       }
     running = false;

@@ -74,7 +74,8 @@
       ></article
     >
   {/each}
-  {#if !busy && !error && !configured}<p class="small muted">Резервное копирование не настроено</p>{:else if !busy && !error && !files.length}<p class="small muted">Сохранённых файлов пока нет</p>{/if}
+  {#if !busy && !error && !configured}<p class="small muted">Резервное копирование не настроено</p
+    >{:else if !busy && !error && !files.length}<p class="small muted">Сохранённых файлов пока нет</p>{/if}
   <BackupRestore available={status.restoreAvailable ?? false} />
 </div>
 
