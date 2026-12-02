@@ -174,6 +174,7 @@ export async function createHostedApplication(
           backup: { ...(backup?.status ?? { state: 'disabled' }), restoreAvailable: !!backup && !!onRestore },
           memory: process.memoryUsage(),
           resources: process.resourceUsage(),
+          workers: Object.fromEntries([...runtimes].map(([name, runtime]) => [name, runtime.db.resourceStatus()])),
           warmed: Object.fromEntries([...runtimes].map(([name, runtime]) => [name, analyticsWarmStatus(runtime.db)])),
         }
       : {}),
