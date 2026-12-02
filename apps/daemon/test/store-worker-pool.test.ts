@@ -254,3 +254,63 @@ test('classification sync invalidates peer profile caches immediately and preser
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('calendar, donor ledger, notes and follower history survive unrelated live writes but refresh relevant changes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-scoped-cache-')),
+    path = join(dir, 'data.sqlite'),
+    a = new StoreClient(path, 'ruslan'),
+    b = new StoreClient(path, 'ruslan');
+  try {
+    await Promise.all([a.ready, b.ready]);
+    const at = Date.now() - 600000;
+    const id = String(await a.call('startSession', 'owner', 'scope', at, 'platform', at));
+    const person = String((await a.call('createPerson', 'Viewer')).id);
+    await a.call('createPersonNote', person, 'first', at);
+    await a.call('followingSnapshot', 'twitch', 'owner', [], true, at, 0);
+    const from = at - 60000,
+      to = at + 120000;
+    const read = async () => ({
+      calendar: await a.call('sessionCalendar', from, to),
+      notes: await a.call('personNotes', person),
+      donations: await a.call('donations'),
+      following: await a.call('followerChanges', from, to),
+    });
+    const first = await read();
+    const counts = () =>
+      ['sessionCalendar', 'personNotes', 'donations', 'followerChanges'].map(
+        (method) => a.queueStatus().operations[method]!.calls,
+      );
+    const before = counts();
+    await b.call('streamSample', id, at + 1000, 'game', 'Game', 'Live', 12);
+    assert.deepEqual(await read(), first);
+    assert.deepEqual(counts(), before, 'viewer samples cannot evict other screens');
+    await b.call('followingSnapshot', 'twitch', 'owner', [], true, at + 2000, 0);
+    const followed = await read();
+    assert.ok(followed.following.polls.length > first.following.polls.length);
+    assert.deepEqual(counts(), [before[0], before[1], before[2], before[3]! + 1]);
+    await b.call('createPersonNote', person, 'second', at + 3000);
+    assert.equal((await a.call('personNotes', person)).length, 2);
+    assert.equal(a.queueStatus().operations.personNotes!.calls, before[1]! + 1);
+    await b.call(
+      'createDonation',
+      {
+        personId: person,
+        amount: '10',
+        currency: 'RUB',
+        occurredAtMs: at + 4000,
+        message: '',
+        sourceName: 'Cash',
+      },
+      at + 4000,
+    );
+    assert.equal((await a.call('donations')).total, 1);
+    const calendarCalls = a.queueStatus().operations.sessionCalendar!.calls;
+    await a.call('sessionCalendar', from, to);
+    assert.equal(a.queueStatus().operations.sessionCalendar!.calls, calendarCalls);
+    await b.call('startSession', 'owner', 'another', at + 60000, 'manual', at + 60000);
+    assert.equal((await a.call('sessionCalendar', from, to))[0]!.count, 2);
+  } finally {
+    await Promise.all([a.stop(), b.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
