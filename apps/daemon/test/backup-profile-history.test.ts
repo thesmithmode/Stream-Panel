@@ -169,7 +169,8 @@ test('lean archive removes disposable caches only and reconstructs the same anal
     path = join(dir, 'data.sqlite'),
     key = randomBytes(32),
     at = Date.now() - 86400000;
-  const store = new StreamStore(path, 'ruslan');
+  const accounts = new AccountStore(path),
+    store = new StreamStore(path, 'ruslan');
   const backup = new BackupService(dir, { keyFile: join(dir, 'key') });
   let restored: StreamStore | undefined;
   try {
@@ -214,6 +215,7 @@ test('lean archive removes disposable caches only and reconstructs the same anal
     await backup.stop();
     restored?.close();
     store.close();
+    accounts.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

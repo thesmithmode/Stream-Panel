@@ -58,7 +58,7 @@
   <p class="small muted">Ежедневная копия в 04:00 МСК. Храним 7 дневных и 3 более старые недельные точки за 30 дней.</p>
   {#if status.pendingUploads}<p class="small notice"
       >Ожидают загрузки: {status.pendingUploads}.{#if status.nextRetryAt}
-        Следующая попытка: {date(status.nextRetryAt)}.{/if} Эти копии защищены от удаления.</p
+        Следующая попытка: {date(status.nextRetryAt)}.{/if} Копии сохраняются по правилам хранения.</p
     >{/if}
   {#if directory}<div>Каталог на сервере<code>{directory}</code></div>{/if}
   <button class="outline" disabled={busy} onclick={refresh}>Обновить список копий</button>

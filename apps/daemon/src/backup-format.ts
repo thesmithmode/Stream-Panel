@@ -71,7 +71,7 @@ function compact(path: string) {
             if (exists.get(table)) changed = db.prepare('DELETE FROM ' + table).run().changes > 0 || changed;
           }
       })();
-      if (changed) db.exec('VACUUM');
+      if (changed || Number(db.pragma('freelist_count', { simple: true })) > 256) db.exec('VACUUM');
     } catch {
       // Optimization must not prevent a verified backup, e.g. if VACUUM runs out of disk.
       console.warn('BACKUP_COMPACTION_SKIPPED');

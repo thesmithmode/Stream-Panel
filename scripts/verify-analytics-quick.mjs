@@ -20,16 +20,16 @@ try {
     const latest = db
       .prepare(`SELECT payload FROM p_${profile}_analytics_reports ORDER BY updated_at_ms DESC LIMIT 1`)
       .get();
-    let cacheReady = false;
+    let cachedReportValid = false;
     if (latest) {
       try {
         const report = JSON.parse(gunzipSync(latest.payload, { maxOutputLength: 16 * 1024 * 1024 }).toString());
-        cacheReady = !!report.summary && !report.preparing;
+        cachedReportValid = !!report.summary && !report.preparing;
       } catch {
         // Derived cache corruption is repaired by normal reads; never rebuild all history on deploy.
       }
     }
-    console.log(JSON.stringify({ analyticsQuick: true, profile, active, cacheReady }));
+    console.log(JSON.stringify({ analyticsQuick: true, profile, active, cachedReportValid }));
   }
 } finally {
   db.close();
