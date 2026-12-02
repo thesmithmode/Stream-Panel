@@ -5,7 +5,7 @@ import {
   cacheReadScope,
   cacheInvalidationScopes,
 } from './store-contract.js';
-import { readCacheKey } from './read-cache-key.js';
+import { readCacheKey, readCachePolicy } from './read-cache-key.js';
 import { StorageGuard } from './storage-guard.js';
 import { ReadCache, cachedReads, uncachedReads } from './read-cache.js';
 import type { Worker } from 'node:worker_threads';
@@ -217,23 +217,8 @@ export class StoreClient {
       return this.cache.read(
         readCacheKey(method, args),
         () => this.execute<T>(method, ...args),
-        [
-          'analytics',
-          'followerChanges',
-          'followingAnalytics',
-          'sessionCalendar',
-          'streamMetadata',
-          'personNotes',
-          'personMetadata',
-          'donorNicknames',
-          'donorBindings',
-          'donation',
-          'donations',
-          'donationAudit',
-        ].includes(method)
-          ? { ttlMs: 86400000, compressed: true }
-          : undefined,
-        cacheReadScope(method),
+        readCachePolicy(method, args),
+        cacheReadScope(method, args),
       );
     if (uncachedReads.has(method)) return this.execute<T>(method, ...args);
     if (method !== 'close') await this.storage.check();

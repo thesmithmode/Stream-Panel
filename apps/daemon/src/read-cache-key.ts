@@ -23,3 +23,41 @@ export function readCacheKey(method: string, args: unknown[], now = Date.now()):
   if (method === 'personsTop') key[4] = rolling(args[4]);
   return JSON.stringify([method, key]);
 }
+
+const day = 86400000;
+const fiveMinutes = 300000;
+const durableReads = new Set([
+  'followerChanges',
+  'sessionCalendar',
+  'subscriberHistory',
+  'streamMetadata',
+  'personNotes',
+  'personMetadata',
+  'donorNicknames',
+  'donorBindings',
+  'personOptions',
+  'candidatePersons',
+  'personBot',
+  'donation',
+  'donations',
+  'donationAudit',
+]);
+
+/** Retention is an upper bound, not a polling interval. Fact changes invalidate
+ * independently; implicit clock-dependent calculations still have short deadlines. */
+export function readCachePolicy(method: string, args: readonly unknown[], now = Date.now()) {
+  if (durableReads.has(method)) return { ttlMs: day, compressed: true };
+  if (method === 'personFollowing' || method === 'followingAnalytics')
+    return { ttlMs: fiveMinutes, compressed: true };
+  if (method === 'analytics' || method === 'clockAudience') {
+    const options = args[0] as { toMs?: number; rollingCore?: boolean } | undefined;
+    // Near-now requests move even without a write. Do not retain obsolete
+    // polling keys for a whole day; the persistent SQLite facts remain reusable.
+    const moving = options?.toMs !== undefined && options.toMs >= now - 60000;
+    return {
+      ttlMs: moving ? READ_CACHE_TTL_MS : options?.rollingCore ? fiveMinutes : day,
+      compressed: true,
+    };
+  }
+  return undefined;
+}
