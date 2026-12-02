@@ -17,8 +17,7 @@ function notifyChanges(id: string, peer: Entry, stamp: Record<string, number>) {
   if (domains.length) parentPort!.postMessage({ clientId: id, invalidate: true, domains });
 }
 function observeFacts(entry: Entry, stamp: Record<string, number>) {
-  for (const [id, peer] of stores)
-    if (peer.profile === entry.profile) notifyChanges(id, peer, stamp);
+  for (const [id, peer] of stores) if (peer.profile === entry.profile) notifyChanges(id, peer, stamp);
 }
 // Account groups are shared by all profiles of the file: after a write, apply them everywhere
 // and let clients of every changed profile observe it before their next cache hit.

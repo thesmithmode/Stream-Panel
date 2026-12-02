@@ -262,7 +262,7 @@ test('calendar, donor ledger, notes and follower history survive unrelated live 
     b = new StoreClient(path, 'ruslan');
   try {
     await Promise.all([a.ready, b.ready]);
-    const at = Date.now() - 600000;
+    const at = Date.UTC(2026, 9, 1, 12);
     const id = String(await a.call('startSession', 'owner', 'scope', at, 'platform', at));
     const person = String((await a.call('createPerson', 'Viewer')).id);
     await a.call('createPersonNote', person, 'first', at);
