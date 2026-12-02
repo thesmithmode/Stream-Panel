@@ -77,9 +77,9 @@ test('YouTube records fresh totals every five minutes live and once per three ho
     fail = false;
     live = false;
     at = base + 780000;
-    assert.equal(await connection.collectOnce(), 60000, 'confirm missing live broadcast promptly');
+    assert.equal(await connection.collectOnce(), 180000, 'confirm missing live broadcast after three minutes');
     assert.equal(countRequests, 2);
-    at += 60000;
+    at += 180000;
     assert.equal(await connection.collectOnce(), 900000, 'confirmed offline uses the ordinary discovery cadence');
     assert.equal(countRequests, 2);
     at = base + 600000 + 10800000 - 1;

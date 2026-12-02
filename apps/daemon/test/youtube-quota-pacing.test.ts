@@ -402,10 +402,21 @@ test('a chat read failing on a reused broadcast list confirms the broadcast befo
     gone.state.at += 60000;
     gone.state.chatError = 1;
     gone.state.live = [];
-    assert.equal(await gone.yt.collectOnce(), 60000, 'an ended chat triggers prompt rediscovery');
+    assert.equal(await gone.yt.collectOnce(), 180000, 'an ended primary chat triggers rediscovery in three minutes');
     assert.equal(gone.count('liveBroadcasts'), 2);
   } finally {
     await gone.yt.stop();
+  }
+  const secondary = fixture({ chatOnly: true });
+  try {
+    await secondary.yt.collectOnce();
+    secondary.state.at += 60000;
+    secondary.state.chatError = 1;
+    secondary.state.live = [];
+    assert.equal(await secondary.yt.collectOnce(), 900000, 'secondary collector retains its idle cadence');
+    assert.equal(secondary.count('liveBroadcasts'), 2);
+  } finally {
+    await secondary.yt.stop();
   }
   const listed = fixture();
   try {
