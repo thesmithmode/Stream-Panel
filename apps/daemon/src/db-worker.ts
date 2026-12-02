@@ -3,18 +3,22 @@ import { isStoreMethod, invalidatesCachedReads } from './store-contract.js';
 import { StreamStore } from '../../../packages/core/src/store.js';
 const initial = String(workerData.clientId ?? 'legacy'),
   path = String(workerData.path);
-type Entry = { store: StreamStore; profile: string | undefined; stamp: number };
+type Entry = { store: StreamStore; profile: string | undefined; stamp: Record<string, number> };
 function openStore(profile: string | undefined): Entry {
   const store = new StreamStore(path, profile);
-  return { store, profile, stamp: store.changeStamp() };
+  return { store, profile, stamp: store.cacheRevisions() };
 }
 const stores = new Map<string, Entry>([[initial, openStore(workerData.profile)]]);
-function observeFacts(entry: Entry, stamp: number) {
+function notifyChanges(id: string, peer: Entry, stamp: Record<string, number>) {
+  const domains = [...new Set([...Object.keys(peer.stamp), ...Object.keys(stamp)])].filter(
+    (domain) => peer.stamp[domain] !== stamp[domain],
+  );
+  peer.stamp = stamp;
+  if (domains.length) parentPort!.postMessage({ clientId: id, invalidate: true, domains });
+}
+function observeFacts(entry: Entry, stamp: Record<string, number>) {
   for (const [id, peer] of stores)
-    if (peer.profile === entry.profile && peer.stamp !== stamp) {
-      peer.stamp = stamp;
-      parentPort!.postMessage({ clientId: id, invalidate: true });
-    }
+    if (peer.profile === entry.profile) notifyChanges(id, peer, stamp);
 }
 // Account groups are shared by all profiles of the file: after a write, apply them everywhere
 // and let clients of every changed profile observe it before their next cache hit.
@@ -29,11 +33,8 @@ function shareIdentities(entry: Entry) {
   if (!touched.length) return;
   for (const [id, peer] of stores) {
     if (peer.profile === undefined || !touched.includes(peer.profile)) continue;
-    const stamp = peer.store.changeStamp();
-    if (peer.stamp !== stamp) {
-      peer.stamp = stamp;
-      parentPort!.postMessage({ clientId: id, invalidate: true });
-    }
+    const stamp = peer.store.cacheRevisions();
+    notifyChanges(id, peer, stamp);
   }
 }
 parentPort!.on(
@@ -73,7 +74,7 @@ parentPort!.on(
       parentPort!.postMessage({ clientId, id, started: true, method });
       const fn = (store as unknown as Record<string, (...args: unknown[]) => unknown>)[method]!;
       const started = performance.now();
-      const stamp = invalidatesCachedReads(method, args) || method === 'changes' ? store.changeStamp() : null;
+      const stamp = invalidatesCachedReads(method, args) || method === 'changes' ? store.cacheRevisions() : null;
       // Version checks also observe repairs committed through another connection.
       if (stamp !== null) observeFacts(entry, stamp);
       let result: unknown;
@@ -82,7 +83,7 @@ parentPort!.on(
       } finally {
         // Clients of the same profile must observe writes before their next cache hit.
         if (stamp !== null) {
-          observeFacts(entry, store.changeStamp());
+          observeFacts(entry, store.cacheRevisions());
           shareIdentities(entry);
         }
       }

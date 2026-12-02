@@ -235,6 +235,13 @@ export class StreamStore {
     return (this.db.prepare('SELECT coalesce(sum(revision),0) value FROM ui_revisions').get() as { value: number })
       .value;
   }
+  cacheRevisions(): Record<string, number> {
+    return Object.fromEntries(
+      (this.db.prepare('SELECT domain,revision FROM ui_revisions').all() as { domain: string; revision: number }[]).map(
+        (row) => [row.domain, row.revision],
+      ),
+    );
+  }
   streamMatchContext(sessionId: string) {
     const id = this.groups.root(sessionId);
     const row = this.reads
@@ -261,9 +268,7 @@ export class StreamStore {
   }
   changes(sessionId?: string) {
     const versions = Object.fromEntries(
-      (this.db.prepare('SELECT domain,revision FROM ui_revisions').all() as { domain: string; revision: number }[]).map(
-        (r) => [r.domain, r.revision],
-      ),
+      Object.entries(this.cacheRevisions()).filter(([domain]) => !domain.startsWith('cache')),
     );
     const active = this.reads
       .prepare(

@@ -1,4 +1,10 @@
-import { type StoreRequest, type StoreResult, isStoreMethod } from './store-contract.js';
+import {
+  type StoreRequest,
+  type StoreResult,
+  isStoreMethod,
+  cacheReadScope,
+  cacheInvalidationScopes,
+} from './store-contract.js';
 import { readCacheKey } from './read-cache-key.js';
 import { StorageGuard } from './storage-guard.js';
 import { ReadCache, cachedReads, uncachedReads } from './read-cache.js';
@@ -89,6 +95,7 @@ export class StoreClient {
         method?: string;
         error?: string;
         invalidate?: boolean;
+        domains?: string[];
         id: number;
         result?: unknown;
         executionMs?: number;
@@ -118,8 +125,9 @@ export class StoreClient {
           );
         if (message.started || message.clientId !== this.lease.clientId) return;
         if (message.invalidate) {
-          this.cache.invalidate();
-          this.analyticsClient?.cache.invalidate();
+          const scopes = cacheInvalidationScopes(message.domains);
+          this.cache.invalidate(scopes);
+          this.analyticsClient?.cache.invalidate(scopes);
           for (const listener of this.changeListeners) listener();
           return;
         }
@@ -209,9 +217,23 @@ export class StoreClient {
       return this.cache.read(
         readCacheKey(method, args),
         () => this.execute<T>(method, ...args),
-        ['analytics', 'followerChanges', 'followingAnalytics'].includes(method)
+        [
+          'analytics',
+          'followerChanges',
+          'followingAnalytics',
+          'sessionCalendar',
+          'streamMetadata',
+          'personNotes',
+          'personMetadata',
+          'donorNicknames',
+          'donorBindings',
+          'donation',
+          'donations',
+          'donationAudit',
+        ].includes(method)
           ? { ttlMs: 86400000, compressed: true }
           : undefined,
+        cacheReadScope(method),
       );
     if (uncachedReads.has(method)) return this.execute<T>(method, ...args);
     if (method !== 'close') await this.storage.check();

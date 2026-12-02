@@ -6,7 +6,7 @@ export const storeOperations = {
   saveExchangeRates: 'write',
   currentChat: 'read',
   supplementaryParticipants: 'read',
-  subscriberHistory: 'read',
+  subscriberHistory: 'cached',
   changes: 'read',
   youtubePublications: 'write',
   channelOverview: 'cached',
@@ -137,4 +137,57 @@ export function invalidatesCachedReads(method: StoreMethod, args: readonly unkno
     method !== 'close' &&
     !(method === 'collectionLifecycle' && args[0] === 'heartbeat')
   );
+}
+
+/** Keep a bounded shared cache, but invalidate independent families of reads separately.
+ * All other operations remain conservative: any factual change invalidates their results. */
+const scopedReads: Partial<Record<StoreMethod, string>> = {
+  personNotes: 'annotations',
+  personMetadata: 'annotations',
+  donorNicknames: 'annotations',
+  donorBindings: 'annotations',
+  donation: 'money',
+  donations: 'money',
+  donationAudit: 'money',
+  donationPeriodTotals: 'money',
+  personFollowing: 'following',
+  followerChanges: 'following',
+  followingAnalytics: 'following',
+  sessionCalendar: 'calendar',
+  subscriberHistory: 'subscribers',
+  streamMetadata: 'streamMetadata',
+};
+const cacheDependencies: Record<string, readonly string[]> = {
+  annotations: ['people', 'analyticsPresentation'],
+  money: ['donations', 'people', 'analyticsPresentation', 'cacheTimeline', 'cacheDonationLinks'],
+  following: ['follows', 'people', 'donations', 'analyticsPresentation', 'cacheTimeline', 'cacheFollowing'],
+  calendar: ['cacheTimeline'],
+  subscribers: ['subscribers', 'cacheTimeline'],
+  streamMetadata: ['cacheTimeline', 'cacheStreamMetadata'],
+};
+const knownCacheDomains = new Set([
+  'activity',
+  'analyticsActivity',
+  'analyticsPresentation',
+  'overviewAttendance',
+  'people',
+  'donations',
+  'follows',
+  'subscribers',
+  'cacheTimeline',
+  'cacheFollowing',
+  'cacheDonationLinks',
+  'cacheStreamMetadata',
+]);
+export function cacheReadScope(method: StoreMethod): string {
+  return scopedReads[method] ?? 'all';
+}
+export function cacheInvalidationScopes(domains: string[] | undefined): string[] | undefined {
+  if (!domains || domains.some((domain) => !knownCacheDomains.has(domain))) return undefined;
+  return [
+    'all',
+    ...Object.entries(cacheDependencies)
+      .filter(([, dependencies]) => domains.some((domain) => dependencies.includes(domain)))
+      .map(([scope]) => scope),
+  ];
 }

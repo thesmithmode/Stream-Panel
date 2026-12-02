@@ -93,3 +93,58 @@ ${tracked
 ${analyticsPresentationSchema}
 PRAGMA user_version=26;
 `;
+
+/** Internal cache dependencies: do not invalidate a historical calendar, follower
+ * history or donation ledger for every chat message and viewer sample. */
+const scopedCacheTracked: readonly Spec[] = [
+  ['sessions', 'cacheTimeline', 'id,started_at_ms,ended_at_ms,kind'],
+  ['session_groups', 'cacheTimeline', 'member_id,group_id'],
+  ['session_tombstones', 'cacheTimeline', 'session_id'],
+  ['platform_streams', 'cacheTimeline', 'session_id,started_at_ms,ended_at_ms,title,url'],
+  ['follower_checks', 'cacheFollowing', 'id,snapshot_id,observed_at_ms'],
+  ['subscriber_follows', 'cacheFollowing', 'account_id,external_id,followed_at_ms,name'],
+  [
+    'events',
+    'cacheFollowing',
+    'type,identity_id,occurred_at_ms,received_at_ms,source,account_id,payload_json',
+    (r) => `${r}.type='follow'`,
+  ],
+  [
+    'event_sessions',
+    'cacheDonationLinks',
+    'event_id,session_id',
+    (r) => `EXISTS(SELECT 1 FROM events WHERE id=${r}.event_id AND type='donation')`,
+  ],
+  [
+    'events',
+    'cacheDonationLinks',
+    'type,identity_id,source_time,received_at_ms,source,account_id,external_id',
+    (r) => `${r}.type='donation'`,
+  ],
+  ['donation_audit', 'cacheDonationLinks', 'event_id,revision,kind,before_json,after_json,created_at_ms'],
+  ['stream_samples', 'cacheStreamMetadata', 'session_id,observed_at_ms,category_id,category_name,title,twitch_viewers'],
+];
+export const scopedCacheRevisionSchema = `
+INSERT OR IGNORE INTO ui_revisions(domain) VALUES('cacheTimeline'),('cacheFollowing'),('cacheDonationLinks'),('cacheStreamMetadata');
+${scopedCacheTracked
+  .flatMap(([table, domain, columns, guard]) =>
+    ['INSERT', 'UPDATE', 'DELETE'].map((operation) => {
+      const row = operation === 'DELETE' ? 'OLD' : 'NEW';
+      const changed =
+        operation === 'UPDATE'
+          ? columns
+              .split(',')
+              .map((c) => `OLD.${c} IS NOT NEW.${c}`)
+              .join(' OR ')
+          : '';
+      const relevant = guard ? (operation === 'UPDATE' ? `(${guard('OLD')}) OR (${guard('NEW')})` : guard(row)) : '';
+      const when = [changed, relevant]
+        .filter(Boolean)
+        .map((x) => `(${x})`)
+        .join(' AND ');
+      return `CREATE TRIGGER IF NOT EXISTS ui_${domain}_${table}_${operation.toLowerCase()} AFTER ${operation} ON ${table} ${when ? 'WHEN ' + when : ''} BEGIN UPDATE ui_revisions SET revision=revision+1 WHERE domain='${domain}'; END;`;
+    }),
+  )
+  .join('\n')}
+PRAGMA user_version=39;
+`;
