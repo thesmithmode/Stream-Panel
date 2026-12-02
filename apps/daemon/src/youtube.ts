@@ -515,21 +515,18 @@ export class YouTubeConnection implements ProviderConnection {
         if (!fresh || !valid()) return null;
         if (fresh.some((item) => string(item.snippet?.liveChatId) === chat)) throw error;
         this.endedChatAttempts.add(chat);
-        ended = true;
+        if (!fresh.length) ended = true;
         continue;
       }
       if (!valid()) return null;
       const floor = await this.saveChat(tokens, chat, broadcast.id, response, valid);
       if (floor === null) return null;
-      if (response.offlineAt) {
-        this.broadcastDiscovery.clear();
-        ended = true;
-      }
+      if (response.offlineAt) this.broadcastDiscovery.clear();
       interval = Math.max(interval, floor);
     }
     for (const chat of this.chatPace.keys()) if (!chats.has(chat)) this.chatPace.delete(chat);
-    // Discovery may run earlier; chatDue still enforces the provider's chat floor.
-    return ended ? Math.min(interval, 60000) : interval;
+    // Only the primary collector needs prompt confirmation of an ended logical stream.
+    return ended ? (this.mode.chatOnly ? YOUTUBE_IDLE_DISCOVERY_MS : 180000) : interval;
   }
   async collectOnce(): Promise<number> {
     const generation = this.generation,
@@ -598,7 +595,7 @@ export class YouTubeConnection implements ProviderConnection {
       detail: broadcasts.length ? 'Чат активных эфиров собирается' : 'Канал подключён; активных эфиров нет',
     };
     // Confirm an absent broadcast promptly before entering the idle discovery cadence.
-    return Math.min(interval, pendingEnd ? 60000 : 3600000);
+    return Math.min(interval, pendingEnd && !broadcasts.length ? 180000 : 3600000);
   }
   /** Full channel metadata, read again every six hours. `null`: the connection changed meanwhile. */
   private async channelMetadata(
