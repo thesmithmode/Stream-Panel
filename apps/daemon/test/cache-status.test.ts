@@ -24,7 +24,7 @@ test('status and collector reads preserve valid cached analytics while mutations
     assert.equal((await db.call('youtubeData', 'owner')).snapshots['cursor:chat']!.data, 'next-page');
     assert.equal(await generation(), operational, 'maintenance must not discard ready reports');
     await db.call('youtubeSnapshot', 'owner', 'report', { rows: [[5]] }, Date.now());
-    assert.ok(await generation() > operational, 'actual report changes must invalidate cached responses');
+    assert.ok((await generation()) > operational, 'actual report changes must invalidate cached responses');
     const reportRevision = await generation();
     await db.call('youtubeMessages', 'owner', 'chat', [
       {
@@ -33,9 +33,9 @@ test('status and collector reads preserve valid cached analytics while mutations
         authorDetails: { channelId: 'viewer', displayName: 'Viewer' },
       },
     ]);
-    assert.ok(await generation() > reportRevision, 'real messages must invalidate cached metrics');
+    assert.ok((await generation()) > reportRevision, 'real messages must invalidate cached metrics');
     await db.call('createPerson', 'New');
-    assert.ok(await generation() > before);
+    assert.ok((await generation()) > before);
   } finally {
     await db.stop();
   }
