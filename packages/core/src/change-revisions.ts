@@ -149,3 +149,14 @@ ${scopedCacheTracked
   .join('\n')}
 PRAGMA user_version=39;
 `;
+
+// Existing people revisions track binding ownership, but a peer profile may
+// receive a new spelling or timestamp without changing that ownership.
+// Only metadata-only changes need this additional bump.
+export const donorBindingRevisionSchema = `
+CREATE TRIGGER IF NOT EXISTS analytics_donor_binding_metadata_update AFTER UPDATE ON donor_bindings
+WHEN (OLD.name IS NOT NEW.name OR OLD.updated_at_ms IS NOT NEW.updated_at_ms)
+ AND OLD.name_key IS NEW.name_key AND OLD.person_id IS NEW.person_id AND OLD.identity_id IS NEW.identity_id
+BEGIN UPDATE ui_revisions SET revision=revision+1 WHERE domain='people'; END;
+PRAGMA user_version=40;
+`;

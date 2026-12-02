@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StoreClient } from '../src/db.js';
+import { daDonorExternalId } from '../../../packages/core/src/domain.js';
 test('one SQLite worker isolates profile RPC replies and closing one client leaves its peer collecting', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-worker-pool-')),
     path = join(dir, 'data.sqlite'),
@@ -350,6 +351,46 @@ test('subscriber history and directory reuse stable data beyond thirty seconds a
     assert.equal(a.queueStatus().operations.personOptions!.calls, directoryCalls + 1);
   } finally {
     t.mock.timers.reset();
+    await Promise.all([a.stop(), b.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('donor nickname metadata invalidates a peer cache immediately without repeated reads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-binding-cache-')),
+    path = join(dir, 'data.sqlite'),
+    a = new StoreClient(path, 'ruslan'),
+    b = new StoreClient(path, 'gulnaz');
+  try {
+    await Promise.all([a.ready, b.ready]);
+    const at = Date.UTC(2026, 9, 29, 12);
+    const ingest = (client: StoreClient) =>
+      client.call('ingest', {
+        source: 'donationalerts',
+        accountId: 'owner',
+        externalId: 'tip',
+        type: 'donation',
+        actor: { externalId: daDonorExternalId('SharedNick'), displayName: 'SharedNick' },
+        occurredAtMs: at,
+        receivedAtMs: at,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'rest',
+        payload: { amountMinor: '100', currency: 'RUB' },
+      });
+    const x = (await ingest(a)).personId!,
+      y = (await ingest(b)).personId!;
+    await a.call('bindDonorNickname', x, 'SharedNick', (await a.call('personMetadata', x)).revision, at);
+    assert.deepEqual(await b.call('donorBindings', y), [{ key: 'sharednick', name: 'SharedNick', at }]);
+    const calls = b.queueStatus().operations.donorBindings!.calls;
+    await a.call('bindDonorNickname', x, 'SHAREDNICK', (await a.call('personMetadata', x)).revision, at + 60000);
+    assert.deepEqual(await b.call('donorBindings', y), [{ key: 'sharednick', name: 'SHAREDNICK', at: at + 60000 }]);
+    assert.equal(b.queueStatus().operations.donorBindings!.calls, calls + 1);
+    await a.call('changes');
+    await b.call('changes');
+    await b.call('donorBindings', y);
+    assert.equal(b.queueStatus().operations.donorBindings!.calls, calls + 1);
+  } finally {
     await Promise.all([a.stop(), b.stop()]);
     await rm(dir, { recursive: true, force: true });
   }
