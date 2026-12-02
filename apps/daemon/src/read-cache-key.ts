@@ -47,8 +47,7 @@ const durableReads = new Set([
  * independently; implicit clock-dependent calculations still have short deadlines. */
 export function readCachePolicy(method: string, args: readonly unknown[], now = Date.now()) {
   if (durableReads.has(method)) return { ttlMs: day, compressed: true };
-  if (method === 'personFollowing' || method === 'followingAnalytics')
-    return { ttlMs: fiveMinutes, compressed: true };
+  if (method === 'personFollowing' || method === 'followingAnalytics') return { ttlMs: fiveMinutes, compressed: true };
   if (method === 'analytics' || method === 'clockAudience') {
     const options = args[0] as { toMs?: number; rollingCore?: boolean } | undefined;
     // Near-now requests move even without a write. Do not retain obsolete
