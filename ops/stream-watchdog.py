@@ -16,7 +16,8 @@ OFF_STREAM_INTERVAL_MS = 6 * 3600000
 PANEL_ACTIVE_INTERVAL_MS = 15 * 60000
 PANEL_ACTIVE_WINDOW_MS = 20 * 60000  # Authenticated requests refresh sp_panel_activity at most once a minute.
 LIVE_WINDOW_MS = 12 * 3600000        # Older open rows are stale history, not a live stream.
-OBSERVATION_STALE_MS = 4 * 60000     # Live polls advance every 60 s.
+OBSERVATION_STALE_MS = 4 * 60000     # Twitch live polls advance every 60 s.
+YOUTUBE_OBSERVATION_STALE_MS = 10 * 60000  # YouTube discovery, pacing and offline confirmation.
 HEARTBEAT_STALE_MS = 2 * 60000       # Collector heartbeat advances every 30 s.
 STARTUP_GRACE_MS = 3 * 60000
 RESTART_COOLDOWN_MS = 15 * 60000     # Bounds restart loops when a provider itself is down.
@@ -56,7 +57,8 @@ def problems(snapshot, now, service_started_at):
         if heartbeat is None or not heartbeat['running'] or now - heartbeat['at'] > HEARTBEAT_STALE_MS:
             found.append(f'{profile}:heartbeat_stale')
         for stream in info['live']:
-            if now - stream['observedAt'] > OBSERVATION_STALE_MS:
+            threshold = YOUTUBE_OBSERVATION_STALE_MS if stream['platform'] == 'youtube' else OBSERVATION_STALE_MS
+            if now - stream['observedAt'] > threshold:
                 found.append(f"{profile}:{stream['platform']}_observation_stale")
     return found
 

@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readCacheKey } from '../src/read-cache-key.js';
+import { readCacheKey, readCachePolicy } from '../src/read-cache-key.js';
+import { cacheReadScope, cacheInvalidationScopes } from '../src/store-contract.js';
 const now = Date.parse('2026-10-15T08:00:00Z');
 test('moving analytics and People windows reuse polling keys but expire at the next interval', () => {
   const args = (at: number) => [{ fromMs: 0, toMs: at, source: 'all', sessionId: 'stream' }];
   assert.equal(readCacheKey('analytics', args(now), now), readCacheKey('analytics', args(now + 15000), now + 15000));
-  assert.notEqual(readCacheKey('analytics', args(now), now), readCacheKey('analytics', args(now + 30000), now + 30000));
+  assert.equal(readCacheKey('analytics', args(now), now), readCacheKey('analytics', args(now + 59000), now + 59000));
+  assert.notEqual(readCacheKey('analytics', args(now), now), readCacheKey('analytics', args(now + 60000), now + 60000));
   for (const days of [7, 30]) {
     const people = (at: number) => ['', [], at - days * 86400000];
     assert.equal(readCacheKey('persons', people(now), now), readCacheKey('persons', people(now + 15000), now + 15000));
@@ -30,4 +32,23 @@ test('historical endpoints, filters, searches and periods remain distinct', () =
     readCacheKey('persons', ['', [], now - 30 * 86400000], now),
   );
   assert.equal(readCacheKey('summary', ['stream'], now), readCacheKey('summary', ['stream'], now + 15000));
+});
+
+test('stable facts retain a day while implicit clock-driven reports retain bounded freshness', () => {
+  for (const method of ['subscriberHistory', 'personOptions', 'personBot', 'donations', 'sessionCalendar'])
+    assert.equal(readCachePolicy(method, [], now)?.ttlMs, 86400000);
+  assert.equal(readCachePolicy('analytics', [{ toMs: now }], now)?.ttlMs, 60000);
+  assert.equal(readCachePolicy('analytics', [{ toMs: now - 30000 }], now)?.ttlMs, 300000);
+  assert.equal(readCachePolicy('analytics', [{ toMs: now - 120000 }], now)?.ttlMs, 86400000);
+  assert.equal(readCachePolicy('analytics', [{ toMs: now - 120000, rollingCore: true }], now)?.ttlMs, 300000);
+  assert.equal(readCachePolicy('personFollowing', [], now)?.ttlMs, 300000);
+  assert.equal(readCachePolicy('followingAnalytics', [], now)?.ttlMs, 300000);
+  assert.equal(readCachePolicy('channelOverview', [], now), undefined);
+  assert.equal(readCachePolicy('donationPeriodTotals', [], now), undefined);
+  assert.equal(cacheReadScope('subscriberHistory', [{ streamsOnly: true }]), 'calendar');
+  assert.equal(cacheReadScope('subscriberHistory', [{}]), 'subscribers');
+  assert.ok(!cacheInvalidationScopes(['activity'])?.includes('directory'));
+  assert.ok(cacheInvalidationScopes(['people'])?.includes('directory'));
+  assert.ok(cacheInvalidationScopes(['donations'])?.includes('directory'));
+  assert.ok(!cacheInvalidationScopes(['subscribers'])?.includes('calendar'));
 });

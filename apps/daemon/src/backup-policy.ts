@@ -12,7 +12,9 @@ export function backupTimestamp(name: string): number | null {
   return Number.isFinite(at) ? at : null;
 }
 export function backupDue(last: number, now = Date.now()) {
-  return !last || now < last || now - last >= BACKUP_INTERVAL_MS;
+  // 04:00 Moscow = 01:00 UTC. Missing a scheduled window catches up on the next tick.
+  const slot = (at: number) => Math.floor((at - 3600000) / BACKUP_INTERVAL_MS);
+  return !last || now < last || slot(last) < slot(now);
 }
 /** Seven daily points including today, then three older weekly windows within 30 days. */
 export function retainedBackups(names: string[], now = Date.now(), preferred = ''): Set<string> {

@@ -1,6 +1,10 @@
 import { refreshData } from '../helpers/navigation.mjs';
 import { navigate, setFilter, openFilters, closeFilters, clockSettings } from '../helpers/navigation.mjs';
-import { clockActivitySeries, clockDonationSeries } from '../../dist/packages/core/src/clock-activity.js';
+import {
+  clockActivitySeries,
+  clockDonationSeries,
+  unpackClockActivity,
+} from '../../dist/packages/core/src/clock-activity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -239,7 +243,11 @@ for (const selectedProfile of ['ruslan', 'gulnaz'])
           }
           const timeResponse = waitReport({ panel: 'time' });
           await page.getByRole('tab', { name: 'Время', exact: true }).click();
-          analyticsData = { ...analyticsData, ...(await (await timeResponse).json()) };
+          const timeReport = await timeResponse;
+          assert.equal(new URL(timeReport.url()).searchParams.get('clockWire'), '1');
+          const timeData = await timeReport.json();
+          assert.ok(timeData.activityClock.length > 0 && timeData.activityClock.every(Array.isArray));
+          analyticsData = { ...analyticsData, ...timeData, activityClock: unpackClockActivity(timeData.activityClock) };
           await clockSettings(page);
           const activity = page.locator('.activity-clock');
           await activity.getByText('00:00', { exact: true }).waitFor();

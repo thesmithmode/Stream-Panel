@@ -1,4 +1,4 @@
-import { twitchMessageFilter, youtubeMessageFilter } from './message-filters.js';
+import { messageHumanSql, twitchMessageFilterFor, youtubeMessageFilterFor } from './message-filters.js';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { assertTimestamp } from './domain.js';
@@ -256,11 +256,14 @@ export class StreamSessions {
         sessionId ? 0 : offset,
       ) as Record<string, unknown>[];
     const ids = JSON.stringify(rows.map((row) => row.id));
+    const humanPeople = 'SELECT person_id FROM message_humans',
+      twitchFilter = twitchMessageFilterFor(humanPeople),
+      youtubeFilter = youtubeMessageFilterFor(humanPeople);
     const counts = this.reads
       .prepare(
-        `SELECT session_id,sum(n) AS n FROM (
-      SELECT es.session_id,count(*) AS n FROM event_sessions es INDEXED BY event_sessions_session CROSS JOIN events e ON e.id=es.event_id LEFT JOIN identities i ON i.id=e.identity_id WHERE ${twitchMessageFilter} AND es.session_id IN(SELECT value FROM json_each(?)) GROUP BY es.session_id
-      UNION ALL SELECT ps.session_id,count(DISTINCT m.account_id||':'||m.id) AS n FROM youtube_messages m JOIN youtube_identities y ON y.account_id=m.account_id AND y.external_id=m.author_id JOIN platform_streams ps ON ps.platform='youtube' AND ps.account_id=m.account_id AND ps.started_at_ms<=m.published_at_ms AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>m.published_at_ms) WHERE ps.session_id IN(SELECT value FROM json_each(?)) AND ${youtubeMessageFilter} GROUP BY ps.session_id
+        `WITH message_humans AS MATERIALIZED (${messageHumanSql}) SELECT session_id,sum(n) AS n FROM (
+      SELECT es.session_id,count(*) AS n FROM event_sessions es INDEXED BY event_sessions_session CROSS JOIN events e ON e.id=es.event_id LEFT JOIN identities i ON i.id=e.identity_id WHERE ${twitchFilter} AND es.session_id IN(SELECT value FROM json_each(?)) GROUP BY es.session_id
+      UNION ALL SELECT ps.session_id,count(DISTINCT m.account_id||':'||m.id) AS n FROM youtube_messages m JOIN youtube_identities y ON y.account_id=m.account_id AND y.external_id=m.author_id JOIN platform_streams ps ON ps.platform='youtube' AND ps.account_id=m.account_id AND ps.started_at_ms<=m.published_at_ms AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>m.published_at_ms) WHERE ps.session_id IN(SELECT value FROM json_each(?)) AND ${youtubeFilter} GROUP BY ps.session_id
     ) GROUP BY session_id`,
       )
       .all(botJson, ids, ids, botJson) as { session_id: string; n: number }[];
@@ -280,7 +283,10 @@ export class StreamSessions {
           ? 'SELECT session_id,observed_at_ms,twitch_viewers,youtube_viewers FROM stream_samples WHERE session_id IN(SELECT value FROM json_each(?)) ORDER BY observed_at_ms'
           : `WITH bot_members AS MATERIALIZED (
       SELECT p.session_id,p.started_at_ms,p.completed_at_ms,i.person_id FROM identities i
-      JOIN presence_members m ON m.identity_id=i.id JOIN presence_polls p ON p.id=m.poll_id
+      JOIN presence_identity_keys ik ON ik.identity_id=i.id
+      JOIN presence_members_compact m ON m.identity_key=ik.key
+      JOIN presence_poll_keys pk ON pk.key=m.poll_key
+      JOIN presence_polls p ON p.id=pk.poll_id
       WHERE i.person_id IN(SELECT value FROM json_each(?)) AND p.status='complete' AND p.session_id IN(SELECT value FROM json_each(?))
     ) SELECT s.session_id,s.observed_at_ms,CASE WHEN s.twitch_viewers IS NULL THEN NULL ELSE max(0,s.twitch_viewers-count(DISTINCT b.person_id)) END twitch_viewers,s.youtube_viewers
       FROM stream_samples s LEFT JOIN bot_members b ON b.session_id=s.session_id AND b.started_at_ms<(cast(s.observed_at_ms/60000 AS INTEGER)+1)*60000 AND b.completed_at_ms>=cast(s.observed_at_ms/60000 AS INTEGER)*60000
@@ -390,7 +396,12 @@ export class StreamSessions {
       .all(sessionId) as Record<string, unknown>[];
   }
 
-  platformMissing(platform: 'twitch' | 'youtube', accountId: string, presentIds: string[], observedAtMs: number): void {
+  platformMissing(
+    platform: 'twitch' | 'youtube',
+    accountId: string,
+    presentIds: string[],
+    observedAtMs: number,
+  ): boolean {
     if (
       (platform !== 'twitch' && platform !== 'youtube') ||
       typeof accountId !== 'string' ||
@@ -404,7 +415,7 @@ export class StreamSessions {
       throw new Error('INVALID_PLATFORM_MISSING');
     assertTimestamp(observedAtMs);
     const present = new Set(presentIds);
-    this.db
+    return this.db
       .transaction(() => {
         const open = this.db
           .prepare(
@@ -422,8 +433,13 @@ export class StreamSessions {
           first_missing_at_ms: number | null;
         }[];
         const affected = new Set<string>();
+        let pending = false;
         for (const link of open) {
-          if (present.has(link.external_id) || observedAtMs <= link.last_observed_at_ms) continue;
+          if (present.has(link.external_id)) continue;
+          if (observedAtMs <= link.last_observed_at_ms) {
+            pending = true;
+            continue;
+          }
           const firstMissingAtMs = link.first_missing_at_ms ?? observedAtMs;
           const checks = link.offline_checks + 1;
           this.db
@@ -444,7 +460,7 @@ export class StreamSessions {
               )
               .run(firstMissingAtMs, platform, accountId, link.external_id);
             affected.add(link.session_id);
-          }
+          } else pending = true;
         }
         for (const sessionId of affected) {
           const state = this.db
@@ -459,6 +475,7 @@ export class StreamSessions {
           if (state.open_links === 0 && state.ended_at_ms !== null)
             this.endSessionInTransaction(sessionId, state.ended_at_ms, 'estimated');
         }
+        return pending;
       })
       .immediate();
   }

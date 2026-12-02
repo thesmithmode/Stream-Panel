@@ -1,7 +1,7 @@
 name: Quality gate
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 concurrency:
@@ -25,7 +25,12 @@ jobs:
       - name: Lint
         run: pnpm lint
       - name: Formatting
-        run: pnpm format:check
+        run: |
+          if ! pnpm format:check; then
+            pnpm exec prettier --write . >/dev/null
+            git diff -- .
+            exit 1
+          fi
       - run: pnpm build
       - name: Archive exact build for tests and release
         run: |

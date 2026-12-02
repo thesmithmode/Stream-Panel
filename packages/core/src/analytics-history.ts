@@ -314,7 +314,7 @@ export class AnalyticsHistory {
   private sessions(options: AnalyticsOptions): Session[] {
     return this.statement(
       `SELECT s.id,s.started_at_ms,s.ended_at_ms,coalesce((SELECT sum(v.activity+v.money) FROM analytics_fact_versions v WHERE v.session_id=s.id OR v.session_id IN(SELECT member_id FROM session_groups WHERE group_id=s.id)),0) AS revision,(SELECT json_group_array(member_id) FROM session_groups WHERE group_id=s.id) members FROM sessions s
-   WHERE NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id) AND s.started_at_ms<? AND coalesce(s.ended_at_ms,?)>? ${options.sessionId ? 'AND s.id=?' : ''} ORDER BY s.started_at_ms,s.id`,
+   WHERE NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id) AND s.started_at_ms<? AND coalesce(s.ended_at_ms,?)>? ${options.sessionId ? 'AND s.id=?' : ''} ${options.membershipOnly ? 'AND s.ended_at_ms IS NOT NULL' : ''} ORDER BY s.started_at_ms,s.id`,
     ).all(options.toMs, options.toMs, options.fromMs, ...(options.sessionId ? [options.sessionId] : [])) as Session[];
   }
   private key(options: AnalyticsOptions, session: Session): string {
@@ -781,11 +781,19 @@ export class AnalyticsHistory {
   ): { preparing: false; options: AnalyticsOptions } | (Report & { preparing: true }) {
     if (!options.rollingCore) return { preparing: false, options };
     validateAnalyticsOptions(options);
-    // A minute-stable clock shares the existing incremental report cache across
-    // panels and periods. The roster always uses both platforms and all categories.
-    const toMs = Math.floor(Date.now() / 60000) * 60000;
+    // Automatic membership is a completed-stream statistic. While a stream is
+    // open, keep the same historical window; live attendance and viewer counts
+    // still follow the normal on-demand path. Corrections to completed streams
+    // and manual classifications must still become visible immediately.
+    const now = Math.floor(Date.now() / 60000) * 60000;
+    const active = this.statement(
+      'SELECT max(s.started_at_ms) AS at FROM sessions s WHERE ended_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)',
+    ).get() as { at: number | null };
+    const windowMs = (options.coreWindowDays ?? 90) * 86400000;
+    const frozen = active.at !== null && active.at >= now - windowMs;
+    const toMs = frozen ? Math.max(1, Math.min(now, Math.floor(active.at! / 60000) * 60000)) : now;
     const basis: AnalyticsOptions = {
-      fromMs: toMs - (options.coreWindowDays ?? 90) * 86400000,
+      fromMs: Math.max(0, toMs - windowMs),
       toMs,
       source: 'all',
       category: '',
@@ -800,13 +808,21 @@ export class AnalyticsHistory {
       ownerId: options.ownerId ?? '',
       youtubeAccount: options.youtubeAccount ?? '',
     };
-    const membershipKey = JSON.stringify([
-      basis,
-      this.statement(
-        "SELECT domain,revision FROM ui_revisions WHERE domain IN('analyticsActivity','people','donations','follows','analyticsPresentation') ORDER BY domain",
-      ).all(),
-      this.statement('SELECT revision FROM analytics_global_revision').get(),
-    ]);
+    // Retain a fixed-size key even when the completed-stream window contains
+    // thousands of sessions. The membership budget must not hide large keys.
+    const membershipKey = createHash('sha256')
+      .update(
+        JSON.stringify([
+          basis,
+          frozen
+            ? [this.sessions(basis), this.annotationsRevision()]
+            : this.statement(
+                "SELECT domain,revision FROM ui_revisions WHERE domain IN('analyticsActivity','people','donations','follows','analyticsPresentation') ORDER BY domain",
+              ).all(),
+          this.statement('SELECT revision FROM analytics_global_revision').get(),
+        ]),
+      )
+      .digest('hex');
     const retained = this.memberships.get(membershipKey);
     if (retained)
       return { preparing: false, options: { ...options, rollingCore: undefined, corePeople: retained.people } };
@@ -840,6 +856,8 @@ export class AnalyticsHistory {
   cachedStreamPreview(options: AnalyticsOptions): Report | undefined {
     if (!options.streamPreview || !options.sessionId || options.panel) return;
     const { streamPreview: _preview, ...query } = options;
+    const core = this.rollingMembership(query, true);
+    if (!core.preparing) return this.sessionReport(core.options, true);
     const report = this.sessionReport({ ...query, rollingCore: undefined, corePeople: [] }, true);
     return report && { ...report, preparing: true, streamPreview: true };
   }

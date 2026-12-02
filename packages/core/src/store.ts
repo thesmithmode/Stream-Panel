@@ -235,6 +235,20 @@ export class StreamStore {
     return (this.db.prepare('SELECT coalesce(sum(revision),0) value FROM ui_revisions').get() as { value: number })
       .value;
   }
+  cacheRevisions(): Record<string, number> {
+    return Object.fromEntries(
+      (
+        this.db
+          .prepare(
+            'SELECT domain,revision FROM ui_revisions UNION ALL SELECT domain,revision FROM analytics_cache_revisions',
+          )
+          .all() as {
+          domain: string;
+          revision: number;
+        }[]
+      ).map((row) => [row.domain, row.revision]),
+    );
+  }
   streamMatchContext(sessionId: string) {
     const id = this.groups.root(sessionId);
     const row = this.reads
@@ -1046,7 +1060,7 @@ export class StreamStore {
     if (sessionId) this.sessionRow(sessionId);
     return personFollowing(this.reads, personId, sessionId);
   }
-  followerChanges(fromMs: number, toMs: number, excluded: readonly string[] | false = []) {
+  followerChanges(fromMs: number, toMs: number, excluded: readonly string[] | false = [], includePolls = true) {
     if (
       !Number.isSafeInteger(fromMs) ||
       !Number.isSafeInteger(toMs) ||
@@ -1055,12 +1069,12 @@ export class StreamStore {
       toMs > 8640000000000000
     )
       throw Error('INVALID_PERIOD');
-    return followingAnalytics(this.reads, '', { fromMs, toMs }, excluded);
+    return followingAnalytics(this.reads, '', { fromMs, toMs }, excluded, includePolls);
   }
-  followingAnalytics(sessionId: string, excluded: readonly string[] | false = []) {
+  followingAnalytics(sessionId: string, excluded: readonly string[] | false = [], includePolls = true) {
     sessionId = this.groups.root(sessionId);
     this.sessionRow(sessionId);
-    return followingAnalytics(this.reads, sessionId, undefined, excluded);
+    return followingAnalytics(this.reads, sessionId, undefined, excluded, includePolls);
   }
   streamMetadata(sessionId: string) {
     sessionId = this.groups.root(sessionId);

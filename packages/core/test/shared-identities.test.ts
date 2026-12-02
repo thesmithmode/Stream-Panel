@@ -298,6 +298,13 @@ test('a nickname binding moves the nickname in every profile and the losing grou
       ).person_id,
       bOther,
     );
+    const before = b.changes().versions.people!;
+    a.bindDonorNickname(aOther, 'SHAREDNICK', a.personRevision(aOther), at + minute);
+    assert.deepEqual(b.donorBindings(bOther), [{ key: 'sharednick', name: 'SHAREDNICK', at: at + minute }]);
+    assert.ok(b.changes().versions.people! > before, 'metadata-only peer update advances the revision');
+    const unchanged = b.changes().versions.people;
+    raw(b).prepare('UPDATE donor_bindings SET name=name,updated_at_ms=updated_at_ms').run();
+    assert.equal(b.changes().versions.people, unchanged, 'identical values do not invalidate');
     assert.equal(da(b, 'sharednick'), bOther);
   } finally {
     a.close();

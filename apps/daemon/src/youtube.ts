@@ -525,7 +525,8 @@ export class YouTubeConnection implements ProviderConnection {
       interval = Math.max(interval, floor);
     }
     for (const chat of this.chatPace.keys()) if (!chats.has(chat)) this.chatPace.delete(chat);
-    return ended ? YOUTUBE_IDLE_DISCOVERY_MS : interval;
+    // Only the primary collector needs prompt confirmation of an ended logical stream.
+    return ended ? (this.mode.chatOnly ? YOUTUBE_IDLE_DISCOVERY_MS : 180000) : interval;
   }
   async collectOnce(): Promise<number> {
     const generation = this.generation,
@@ -568,7 +569,10 @@ export class YouTubeConnection implements ProviderConnection {
     const observedAt = await this.saveDiscovery(tokens, snapshots, channelSnapshot, metadata.refreshed, live, valid);
     if (observedAt === null) return 300000;
     if (!(await this.recordViewers(tokens, live, videoIds, observedAt, valid))) return 300000;
-    await this.db.call('platformMissing', 'youtube', tokens.userId, videoIds, observedAt);
+    // Only a freshly discovered active list proves absence. Per-minute checks of
+    // the remaining cached IDs cannot independently confirm a missing broadcast.
+    const pendingEnd =
+      !reused && (await this.db.call('platformMissing', 'youtube', tokens.userId, videoIds, observedAt));
     if (!valid()) return 300000;
     const interval = await this.collectChats(tokens, broadcasts, snapshots, valid, reused);
     if (interval === null || !valid()) return 300000;
@@ -593,7 +597,8 @@ export class YouTubeConnection implements ProviderConnection {
       account: tokens.userId,
       detail: broadcasts.length ? 'Чат активных эфиров собирается' : 'Канал подключён; активных эфиров нет',
     };
-    return Math.min(interval, 3600000);
+    // Confirm an absent broadcast promptly before entering the idle discovery cadence.
+    return Math.min(interval, pendingEnd && !broadcasts.length ? 180000 : 3600000);
   }
   /** Full channel metadata, read again every six hours. `null`: the connection changed meanwhile. */
   private async channelMetadata(
