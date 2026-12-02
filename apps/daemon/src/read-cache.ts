@@ -5,7 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createClient } from 'redis';
 const redisClient = (url: string) =>
   createClient({ url, disableOfflineQueue: true, socket: { connectTimeout: 300, reconnectStrategy: false } });
-export const READ_CACHE_TTL_MS = 30000;
+// The shortest automatic UI refresh and live viewer polling interval is one minute.
+export const READ_CACHE_TTL_MS = 60000;
 /** Cached results survive polling between writes; domain writes invalidate versioned keys.
  * Derived data only. SQLite remains authoritative; a Redis outage never blocks collection. */
 export class ReadCache {

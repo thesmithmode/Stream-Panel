@@ -128,7 +128,7 @@ test('Redis cache handles hits, corrupt values, deadlines and bounded local evic
     t.mock.timers.tick(15000);
     for (let n = 0; n < 129; n++) await cache.read(`evict-${n}`, async () => n);
     assert.equal(await cache.read('key', async () => ++loads), 1, 'Redis serves an evicted local entry');
-    t.mock.timers.tick(15001);
+    t.mock.timers.tick(READ_CACHE_TTL_MS - 15000 + 1);
     assert.equal(
       await cache.read('key', async () => ++loads),
       2,

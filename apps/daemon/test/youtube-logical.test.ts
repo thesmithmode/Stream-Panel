@@ -21,19 +21,22 @@ test('YouTube discovery coalesces concurrent streams and closes only the absent 
   const base = Date.parse('2026-10-07T12:00:00Z');
   let now = base + 60000;
   let broadcasts = [startA, startB];
+  let discoveryReads = 0;
   const config = {
     value: { youtube: { access: 'access', refresh: 'refresh', userId: 'channel', scopes, expiresAt: now + 3600000 } },
     save: async () => {},
   } as unknown as Configuration;
   const request: typeof fetch = async (input) => {
     const url = new URL(String(input));
-    if (url.pathname.endsWith('/liveBroadcasts'))
+    if (url.pathname.endsWith('/liveBroadcasts')) {
+      discoveryReads++;
       return Response.json({
         items: broadcasts.map((id, index) => ({
           id,
           snippet: { channelId: 'channel', title: `Stream ${index}`, liveChatId: '' },
         })),
       });
+    }
     if (url.pathname.endsWith('/videos'))
       return Response.json({
         items: url.searchParams
@@ -41,6 +44,7 @@ test('YouTube discovery coalesces concurrent streams and closes only the absent 
           .split(',')
           .map((id) => ({
             id,
+            snippet: { liveBroadcastContent: broadcasts.includes(id) ? 'live' : 'none' },
             liveStreamingDetails: {
               actualStartTime: new Date(base).toISOString(),
               concurrentViewers: id === startA ? '12' : '7',
@@ -75,8 +79,15 @@ test('YouTube discovery coalesces concurrent streams and closes only the absent 
     broadcasts = [startB];
     now += 60000;
     await yt.collectOnce();
+    const firstDiscovery = discoveryReads;
     now += 60000;
     await yt.collectOnce();
+    assert.equal(discoveryReads, firstDiscovery, 'normal viewer collection reuses the active list');
+    links = await (db.call('platformStreams', sessionId) as Promise<any[]>);
+    assert.equal(links.find((link) => link.external_id === startA)!.ended_at_ms, null);
+    now += YOUTUBE_LIVE_DISCOVERY_MS - 60000;
+    await yt.collectOnce();
+    assert.equal(discoveryReads, firstDiscovery + 1);
 
     links = await (db.call('platformStreams', sessionId) as Promise<any[]>);
     const absent = links.find((link) => link.external_id === startA)!;
