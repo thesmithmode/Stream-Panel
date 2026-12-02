@@ -390,7 +390,7 @@ export class StreamSessions {
       .all(sessionId) as Record<string, unknown>[];
   }
 
-  platformMissing(platform: 'twitch' | 'youtube', accountId: string, presentIds: string[], observedAtMs: number): void {
+  platformMissing(platform: 'twitch' | 'youtube', accountId: string, presentIds: string[], observedAtMs: number): boolean {
     if (
       (platform !== 'twitch' && platform !== 'youtube') ||
       typeof accountId !== 'string' ||
@@ -404,7 +404,7 @@ export class StreamSessions {
       throw new Error('INVALID_PLATFORM_MISSING');
     assertTimestamp(observedAtMs);
     const present = new Set(presentIds);
-    this.db
+    return this.db
       .transaction(() => {
         const open = this.db
           .prepare(
@@ -422,8 +422,13 @@ export class StreamSessions {
           first_missing_at_ms: number | null;
         }[];
         const affected = new Set<string>();
+        let pending = false;
         for (const link of open) {
-          if (present.has(link.external_id) || observedAtMs <= link.last_observed_at_ms) continue;
+          if (present.has(link.external_id)) continue;
+          if (observedAtMs <= link.last_observed_at_ms) {
+            pending = true;
+            continue;
+          }
           const firstMissingAtMs = link.first_missing_at_ms ?? observedAtMs;
           const checks = link.offline_checks + 1;
           this.db
@@ -444,7 +449,7 @@ export class StreamSessions {
               )
               .run(firstMissingAtMs, platform, accountId, link.external_id);
             affected.add(link.session_id);
-          }
+          } else pending = true;
         }
         for (const sessionId of affected) {
           const state = this.db
@@ -459,6 +464,7 @@ export class StreamSessions {
           if (state.open_links === 0 && state.ended_at_ms !== null)
             this.endSessionInTransaction(sessionId, state.ended_at_ms, 'estimated');
         }
+        return pending;
       })
       .immediate();
   }
