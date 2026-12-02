@@ -189,7 +189,10 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
         });
       }
       if (panel === 'time' && string(q.clockWire) === '1' && 'activityClock' in result && !result.preparing)
-        return conditionalResponse(request, reply, { ...result, activityClock: packClockActivity(result.activityClock) });
+        return conditionalResponse(request, reply, {
+          ...result,
+          activityClock: packClockActivity(result.activityClock),
+        });
       return conditionalResponse(request, reply, result);
     });
   app.get('/api/v1/sessions/match', async (request, reply) => {

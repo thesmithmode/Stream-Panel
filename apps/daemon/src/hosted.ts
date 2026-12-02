@@ -1,4 +1,5 @@
 import { registerAnalyticsCompression } from './analytics-compression.js';
+import { analyticsWarmStatus } from './analytics-warmer.js';
 import { prepareChatStorage } from './chat-cleanup.js';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -172,6 +173,8 @@ export async function createHostedApplication(
       ? {
           backup: { ...(backup?.status ?? { state: 'disabled' }), restoreAvailable: !!backup && !!onRestore },
           memory: process.memoryUsage(),
+          resources: process.resourceUsage(),
+          warmed: Object.fromEntries([...runtimes].map(([name, runtime]) => [name, analyticsWarmStatus(runtime.db)])),
         }
       : {}),
     user: publicUser(user, profile),

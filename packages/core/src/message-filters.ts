@@ -1,6 +1,5 @@
 /** Shared counting rules for stream cards and detailed summaries. One JSON binding per filter. */
-export const messageHumanPeopleSql =
-  'SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people';
+export const messageHumanPeopleSql = 'SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people';
 export const twitchMessageFilterFor = (humanPeople = messageHumanPeopleSql) => `e.type='chat.message'
  AND (json_extract(e.payload_json,'$.originChannelId') IS NULL OR json_extract(e.payload_json,'$.originChannelId')=e.account_id)
  AND (i.id IS NULL OR NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(${humanPeople}))))`;
