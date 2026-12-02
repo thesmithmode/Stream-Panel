@@ -4,6 +4,15 @@ import { StorageGuard } from './storage-guard.js';
 import { ReadCache, cachedReads, uncachedReads } from './read-cache.js';
 import type { Worker } from 'node:worker_threads';
 import { acquireStoreWorker } from './store-worker-pool.js';
+export type WorkerResourceSample = {
+  threadId: number;
+  sampledAt: number;
+  heapUsed: number;
+  heapTotal: number;
+  external: number;
+  arrayBuffers: number;
+  cpu: { user: number; system: number };
+};
 export class StoreClient {
   private worker: Worker;
   private analyticsClient: StoreClient | undefined;
@@ -18,6 +27,10 @@ export class StoreClient {
   }
   storageStatus() {
     return this.storage.status();
+  }
+  private workerResources: WorkerResourceSample | undefined;
+  resourceStatus() {
+    return { facts: this.workerResources ?? null, analytics: this.analyticsClient?.workerResources ?? null };
   }
   private readonly timings = new Map<string, { calls: number; maxQueueMs: number; maxExecutionMs: number }>();
   queueStatus(): {
@@ -92,7 +105,9 @@ export class StoreClient {
         id: number;
         result?: unknown;
         executionMs?: number;
+        resources?: WorkerResourceSample;
       }) => {
+        if (message.resources) this.workerResources = message.resources;
         this.lastProgress = performance.now();
         if (message.started) this.executing.set(`${message.clientId}:${message.id}`, String(message.method));
         else if (!message.ready && !message.invalidate) this.executing.delete(`${message.clientId}:${message.id}`);
@@ -176,10 +191,17 @@ export class StoreClient {
       method === 'cachedStreamPreview' &&
       readyAnalytics &&
       !readyAnalytics.dead &&
+      !readyAnalytics.stopping &&
+      readyAnalytics.executing.size === 0 &&
       readyAnalytics.queueStatus().pending === 0
     ) {
-      const report = await readyAnalytics.call(...request);
-      if (report !== undefined) return report;
+      try {
+        const report = await readyAnalytics.call(...request);
+        if (report !== undefined) return report;
+      } catch (error) {
+        // The optional preview optimization must not make collection unavailable.
+        if (!readyAnalytics.dead && !readyAnalytics.stopping) throw error;
+      }
     }
     if (
       this.lane === 'facts' &&
