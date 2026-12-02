@@ -20,7 +20,15 @@ test('audience response includes following before rendering and validates follow
     { value: { excludedBotLogins: ['bot'] } } as any,
   );
   try {
-    const path = '/api/v1/analytics?panel=audience&from=100&to=200';
+    const base = '/api/v1/analytics?panel=audience&from=100&to=200';
+    const legacy = await app.inject(base);
+    assert.deepEqual(legacy.json().following.polls, [{ at: 100 }]);
+    assert.deepEqual(
+      calls.find((row) => row[0] === 'followerChanges'),
+      ['followerChanges', 100, 200, ['bot'], true],
+    );
+    calls.length = 0;
+    const path = base + '&followingCompact=1';
     const first = await app.inject(path);
     assert.equal(first.statusCode, 200);
     assert.equal(first.json().following.newFollowers[0].name, 'Alice');

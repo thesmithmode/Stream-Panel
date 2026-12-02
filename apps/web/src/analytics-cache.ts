@@ -130,6 +130,7 @@ export function loadAnalytics(
     const request = new URLSearchParams(q);
     request.delete('_period');
     if (request.get('panel') === 'time') request.set('clockWire', '1');
+    if (request.get('panel') === 'audience') request.set('followingCompact', '1');
     const checkFilters = (value: any) => {
       if (value.filters && ['category', 'source', 'timezone'].some((field) => value.filters[field] !== q.get(field)))
         throw new Error('Сервер вернул данные для других фильтров. Повторите обновление.');
