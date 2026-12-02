@@ -239,7 +239,9 @@ export class StreamStore {
     return Object.fromEntries(
       (
         this.db
-          .prepare('SELECT domain,revision FROM ui_revisions UNION ALL SELECT domain,revision FROM analytics_cache_revisions')
+          .prepare(
+            'SELECT domain,revision FROM ui_revisions UNION ALL SELECT domain,revision FROM analytics_cache_revisions',
+          )
           .all() as {
           domain: string;
           revision: number;
