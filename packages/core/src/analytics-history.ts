@@ -808,15 +808,21 @@ export class AnalyticsHistory {
       ownerId: options.ownerId ?? '',
       youtubeAccount: options.youtubeAccount ?? '',
     };
-    const membershipKey = JSON.stringify([
-      basis,
-      frozen
-        ? [this.sessions(basis), this.annotationsRevision()]
-        : this.statement(
-            "SELECT domain,revision FROM ui_revisions WHERE domain IN('analyticsActivity','people','donations','follows','analyticsPresentation') ORDER BY domain",
-          ).all(),
-      this.statement('SELECT revision FROM analytics_global_revision').get(),
-    ]);
+    // Retain a fixed-size key even when the completed-stream window contains
+    // thousands of sessions. The membership budget must not hide large keys.
+    const membershipKey = createHash('sha256')
+      .update(
+        JSON.stringify([
+          basis,
+          frozen
+            ? [this.sessions(basis), this.annotationsRevision()]
+            : this.statement(
+                "SELECT domain,revision FROM ui_revisions WHERE domain IN('analyticsActivity','people','donations','follows','analyticsPresentation') ORDER BY domain",
+              ).all(),
+          this.statement('SELECT revision FROM analytics_global_revision').get(),
+        ]),
+      )
+      .digest('hex');
     const retained = this.memberships.get(membershipKey);
     if (retained)
       return { preparing: false, options: { ...options, rollingCore: undefined, corePeople: retained.people } };
