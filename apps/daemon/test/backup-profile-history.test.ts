@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -162,3 +163,57 @@ test(
     }
   },
 );
+
+test('lean archive removes disposable caches only and reconstructs the same analytics after restore', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-lean-backup-')),
+    path = join(dir, 'data.sqlite'),
+    key = randomBytes(32),
+    at = Date.now() - 86400000;
+  const store = new StreamStore(path, 'ruslan');
+  const backup = new BackupService(dir, { keyFile: join(dir, 'key') });
+  let restored: StreamStore | undefined;
+  try {
+    await writeFile(join(dir, 'key'), key.toString('hex'));
+    const session = store.startSession('owner', 'stream', at, 'platform', at);
+    store.streamSample(session, at, 'game', 'Game', '', 7);
+    store.recordPoll(session, 'owner', {
+      startedAtMs: at,
+      completedAtMs: at + 60000,
+      status: 'complete',
+      userIds: ['viewer'],
+    });
+    store.endSession(session, at + 120000);
+    const query = { sessionId: session, fromMs: 0, toMs: at + 180000, timezone: 'UTC' };
+    const expected = store.analytics(query);
+    const raw = new Database(path);
+    try {
+      raw.prepare('INSERT INTO p_ruslan_analytics_fold_nodes VALUES(?,?,?)').run(
+        'disposable-fixture',
+        Buffer.alloc(1024 * 1024),
+        1024 * 1024,
+      );
+    } finally {
+      raw.close();
+    }
+    const { filename } = await backup.run();
+    await restoreBackupFile(join(dir, 'backups', filename), key, join(dir, 'restored'));
+    const original = new Database(path, { readonly: true }),
+      copy = new Database(join(dir, 'restored', 'data.sqlite'), { readonly: true });
+    try {
+      assert.ok(original.prepare("SELECT 1 FROM p_ruslan_analytics_fold_nodes WHERE key='disposable-fixture'").get());
+      assert.equal(copy.prepare('SELECT count(*) AS n FROM p_ruslan_analytics_fold_nodes').pluck().get(), 0);
+      assert.equal(copy.prepare('SELECT count(*) AS n FROM p_ruslan_analytics_reports').pluck().get(), 0);
+      assert.equal(copy.pragma('integrity_check', { simple: true }), 'ok');
+    } finally {
+      original.close();
+      copy.close();
+    }
+    restored = new StreamStore(join(dir, 'restored', 'data.sqlite'), 'ruslan');
+    assert.deepEqual(restored.analytics(query), expected);
+  } finally {
+    await backup.stop();
+    restored?.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -119,6 +119,9 @@ test('Gulnaz cannot forge a profile, reveal credentials or reach installation-wi
     assert.equal(ownerStatus.user.canManageBackups, true);
     assert.ok(ownerStatus.memory.rss > 0);
     assert.ok(ownerStatus.memory.heapUsed > 0);
+    assert.equal(ownerStatus.warmed.ruslan.state, 'idle');
+    assert.equal(ownerStatus.warmed.gulnaz.state, 'idle');
+    assert.equal(status.json().warmed, undefined);
     assert.equal(
       (await h.app.inject({ method: 'POST', url: '/api/v1/backup/key', headers: selected, payload: {} })).json().key,
       'ab'.repeat(32),

@@ -21,6 +21,7 @@ for (const path of [
   'scripts/verify-cache.mjs',
   'scripts/verify-donations.mjs',
   'scripts/verify-analytics.mjs',
+  'scripts/verify-analytics-quick.mjs',
   'scripts/repair-confirmed-person.mjs',
 ]) {
   await mkdir(target + '/' + path.split('/').slice(0, -1).join('/'), { recursive: true });
