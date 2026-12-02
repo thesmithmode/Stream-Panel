@@ -515,17 +515,21 @@ export class YouTubeConnection implements ProviderConnection {
         if (!fresh || !valid()) return null;
         if (fresh.some((item) => string(item.snippet?.liveChatId) === chat)) throw error;
         this.endedChatAttempts.add(chat);
-        if (!fresh.length) ended = true;
+        ended = true;
         continue;
       }
       if (!valid()) return null;
       const floor = await this.saveChat(tokens, chat, broadcast.id, response, valid);
       if (floor === null) return null;
-      if (response.offlineAt) this.broadcastDiscovery.clear();
+      if (response.offlineAt) {
+        this.broadcastDiscovery.clear();
+        ended = true;
+      }
       interval = Math.max(interval, floor);
     }
     for (const chat of this.chatPace.keys()) if (!chats.has(chat)) this.chatPace.delete(chat);
-    return ended ? YOUTUBE_IDLE_DISCOVERY_MS : interval;
+    // Discovery may run earlier; chatDue still enforces the provider's chat floor.
+    return ended ? Math.min(interval, 60000) : interval;
   }
   async collectOnce(): Promise<number> {
     const generation = this.generation,
@@ -568,7 +572,7 @@ export class YouTubeConnection implements ProviderConnection {
     const observedAt = await this.saveDiscovery(tokens, snapshots, channelSnapshot, metadata.refreshed, live, valid);
     if (observedAt === null) return 300000;
     if (!(await this.recordViewers(tokens, live, videoIds, observedAt, valid))) return 300000;
-    await this.db.call('platformMissing', 'youtube', tokens.userId, videoIds, observedAt);
+    const pendingEnd = await this.db.call('platformMissing', 'youtube', tokens.userId, videoIds, observedAt);
     if (!valid()) return 300000;
     const interval = await this.collectChats(tokens, broadcasts, snapshots, valid, reused);
     if (interval === null || !valid()) return 300000;
@@ -593,7 +597,8 @@ export class YouTubeConnection implements ProviderConnection {
       account: tokens.userId,
       detail: broadcasts.length ? 'Чат активных эфиров собирается' : 'Канал подключён; активных эфиров нет',
     };
-    return Math.min(interval, 3600000);
+    // Confirm an absent broadcast promptly before entering the idle discovery cadence.
+    return Math.min(interval, pendingEnd ? 60000 : 3600000);
   }
   /** Full channel metadata, read again every six hours. `null`: the connection changed meanwhile. */
   private async channelMetadata(

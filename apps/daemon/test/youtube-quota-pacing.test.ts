@@ -402,7 +402,7 @@ test('a chat read failing on a reused broadcast list confirms the broadcast befo
     gone.state.at += 60000;
     gone.state.chatError = 1;
     gone.state.live = [];
-    assert.equal(await gone.yt.collectOnce(), 900000, 'an ended chat is not an error');
+    assert.equal(await gone.yt.collectOnce(), 60000, 'an ended chat triggers prompt rediscovery');
     assert.equal(gone.count('liveBroadcasts'), 2);
   } finally {
     await gone.yt.stop();
