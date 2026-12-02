@@ -571,7 +571,8 @@ export class YouTubeConnection implements ProviderConnection {
     if (!(await this.recordViewers(tokens, live, videoIds, observedAt, valid))) return 300000;
     // Only a freshly discovered active list proves absence. Per-minute checks of
     // the remaining cached IDs cannot independently confirm a missing broadcast.
-    const pendingEnd = !reused && (await this.db.call('platformMissing', 'youtube', tokens.userId, videoIds, observedAt));
+    const pendingEnd =
+      !reused && (await this.db.call('platformMissing', 'youtube', tokens.userId, videoIds, observedAt));
     if (!valid()) return 300000;
     const interval = await this.collectChats(tokens, broadcasts, snapshots, valid, reused);
     if (interval === null || !valid()) return 300000;
