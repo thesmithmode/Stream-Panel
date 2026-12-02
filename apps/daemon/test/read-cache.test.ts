@@ -338,3 +338,26 @@ test('large reports remain locally cached with compression and invalidate on wri
     cache.close();
   }
 });
+
+test('scoped invalidation retains unrelated entries and cannot resurrect an invalidated in-flight read', async () => {
+  const cache = new ReadCache('');
+  try {
+    let calls = 0;
+    const load = async () => ++calls;
+    assert.equal(await cache.read('key', load, undefined, 'calendar'), 1);
+    assert.equal(await cache.read('key', load, undefined, 'money'), 2);
+    let resolve!: (value: number) => void;
+    const old = cache.read('slow', () => new Promise<number>((r) => (resolve = r)), undefined, 'money');
+    cache.invalidate(['money']);
+    assert.equal(await cache.read('key', load, undefined, 'calendar'), 1);
+    assert.equal(await cache.read('key', load, undefined, 'money'), 3);
+    assert.equal(await cache.read('slow', async () => 4, undefined, 'money'), 4);
+    resolve(99);
+    assert.equal(await old, 99);
+    assert.equal(await cache.read('slow', async () => 5, undefined, 'money'), 4);
+    cache.invalidate();
+    assert.equal(await cache.read('key', load, undefined, 'calendar'), 4);
+  } finally {
+    cache.close();
+  }
+});
