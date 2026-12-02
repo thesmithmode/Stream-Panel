@@ -176,16 +176,19 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
           audiencePage: result.audiencePage,
         });
       if (request.routeOptions.url === '/api/v1/analytics' && panel === 'audience' && !result.preparing) {
+        const compact = string(q.followingCompact) === '1';
         const following = sessionId
-          ? await db.call('followingAnalytics', sessionId, botsFor(q), false)
-          : await db.call('followerChanges', result.filters.fromMs, result.filters.toMs, botsFor(q), false);
+          ? await db.call('followingAnalytics', sessionId, botsFor(q), !compact)
+          : await db.call('followerChanges', result.filters.fromMs, result.filters.toMs, botsFor(q), !compact);
         return conditionalResponse(request, reply, {
           ...result,
-          following: {
-            newFollowers: following.newFollowers,
-            unfollowers: following.unfollowers,
-            platforms: following.platforms,
-          },
+          following: compact
+            ? {
+                newFollowers: following.newFollowers,
+                unfollowers: following.unfollowers,
+                platforms: following.platforms,
+              }
+            : following,
         });
       }
       if (panel === 'time' && string(q.clockWire) === '1' && 'activityClock' in result && !result.preparing)
