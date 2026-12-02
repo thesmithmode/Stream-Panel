@@ -131,7 +131,8 @@ export class ReadCache {
         }
         if (!redisHit && this.redis?.isReady && serialized.byteLength <= 16_000_000) {
           // Reuse the native serialization; Redis retains large compressible reads of any cached operation.
-          const compressed = payload ?? (serialized.byteLength > 65536 ? gzipSync(serialized, { level: 1 }) : undefined);
+          const compressed =
+            payload ?? (serialized.byteLength > 65536 ? gzipSync(serialized, { level: 1 }) : undefined);
           const data = compressed && compressed.length < serialized.length ? compressed : serialized;
           const raw = JSON.stringify({
             until,
@@ -142,7 +143,7 @@ export class ReadCache {
             void this.redis.set(redisKey, raw, { PX: Math.max(1, until - Date.now()) }).catch(() => {});
         }
       }
-      return value;
+      return value as T;
     })();
     this.pending.set(cacheKey, task);
     try {
