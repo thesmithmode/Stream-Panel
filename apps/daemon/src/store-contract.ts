@@ -185,7 +185,7 @@ export function cacheReadScope(method: StoreMethod): string {
 export function cacheInvalidationScopes(domains: string[] | undefined): string[] | undefined {
   if (!domains || domains.some((domain) => !knownCacheDomains.has(domain))) return undefined;
   return [
-    'all',
+    ...(domains.some((domain) => domain !== 'cacheFollowing') ? ['all'] : []),
     ...Object.entries(cacheDependencies)
       .filter(([, dependencies]) => domains.some((domain) => dependencies.includes(domain)))
       .map(([scope]) => scope),

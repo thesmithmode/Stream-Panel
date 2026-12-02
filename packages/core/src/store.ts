@@ -237,9 +237,14 @@ export class StreamStore {
   }
   cacheRevisions(): Record<string, number> {
     return Object.fromEntries(
-      (this.db.prepare('SELECT domain,revision FROM ui_revisions').all() as { domain: string; revision: number }[]).map(
-        (row) => [row.domain, row.revision],
-      ),
+      (
+        this.db
+          .prepare('SELECT domain,revision FROM ui_revisions UNION ALL SELECT domain,revision FROM analytics_cache_revisions')
+          .all() as {
+          domain: string;
+          revision: number;
+        }[]
+      ).map((row) => [row.domain, row.revision]),
     );
   }
   streamMatchContext(sessionId: string) {
@@ -268,7 +273,9 @@ export class StreamStore {
   }
   changes(sessionId?: string) {
     const versions = Object.fromEntries(
-      Object.entries(this.cacheRevisions()).filter(([domain]) => !domain.startsWith('cache')),
+      (this.db.prepare('SELECT domain,revision FROM ui_revisions').all() as { domain: string; revision: number }[]).map(
+        (r) => [r.domain, r.revision],
+      ),
     );
     const active = this.reads
       .prepare(

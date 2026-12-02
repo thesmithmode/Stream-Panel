@@ -89,9 +89,9 @@ test('YouTube discovery coalesces concurrent streams and closes only the absent 
     );
     broadcasts = [];
     now += 60000;
-    assert.equal(await yt.collectOnce(), 60000, 'first missing poll must not enter idle discovery');
+    assert.equal(await yt.collectOnce(), 180000, 'first missing poll schedules three-minute confirmation');
     assert.equal((await db.call('changes')).activeStream, sessionId);
-    now += 60000;
+    now += 180000;
     assert.equal(await yt.collectOnce(), 900000, 'confirmed closure restores idle cadence');
     assert.equal((await db.call('changes')).activeStream, null);
   } finally {
