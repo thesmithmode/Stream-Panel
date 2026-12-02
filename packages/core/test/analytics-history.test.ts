@@ -70,6 +70,8 @@ test('rolling roster retains more than a page of people and manual overrides wit
       expected,
     );
     assert.equal(rosterReads, 0);
+    const final = read();
+    assert.deepEqual(s.cachedStreamPreview({ ...q, streamPreview: true }), final);
     s.setPersonMetadata(first, [], true, s.personRevision(first));
     assert.equal(read().audience.filter((p) => p.core).length, 121);
     assert.ok(rosterReads > 0);
@@ -1789,6 +1791,58 @@ test('cached reports count only streams with sufficient observed time for core',
       assert.equal(report.audience.find((p: any) => p.name === 'Exact')!.core, true);
       assert.equal(report.audience.find((p: any) => p.name === 'Short')!.attendanceRatio, 1);
     }
+  } finally {
+    s.close();
+  }
+});
+
+test('rolling core is calculated from completed streams and ignores unrelated live attendance until the stream ends', (t) => {
+  const now = Date.UTC(2026, 11, 2, 12);
+  t.mock.method(Date, 'now', () => now);
+  const s = new StreamStore(':memory:');
+  try {
+    let selected = '';
+    for (let i = 0; i < 11; i++) {
+      const at = now - (12 - i) * 86400000;
+      selected = s.startSession('owner', 'completed-' + i, at, 'platform', at);
+      s.recordPoll(selected, 'owner', {
+        startedAtMs: at,
+        completedAtMs: at + minute,
+        status: 'complete',
+        userIds: ['regular'],
+      });
+      s.endSession(selected, at + 2 * minute);
+    }
+    const at = now - 4 * minute;
+    const live = s.startSession('owner', 'live-roster', at, 'platform', at);
+    const q = { sessionId: selected, fromMs: 0, toMs: now, rollingCore: true, timezone: 'UTC' };
+    const read = () => {
+      for (let i = 0; i < 100; i++) {
+        const report = s.analytics(q);
+        if (!report.preparing) return report;
+      }
+      throw Error('roster never completed');
+    };
+    assert.equal(read().audience[0]?.core, false);
+    const history = (s as any).history;
+    const resolve = history.resolve.bind(history);
+    let rosterReads = 0;
+    history.resolve = (options: any, ...args: any[]) => {
+      if (options.membershipOnly) rosterReads++;
+      return resolve(options, ...args);
+    };
+    s.recordPoll(live, 'owner', {
+      startedAtMs: at,
+      completedAtMs: at + minute,
+      status: 'complete',
+      userIds: ['regular', 'new-live-viewer'],
+    });
+    s.streamSample(live, at + minute, 'game', 'Game', 'Live', 10);
+    assert.equal(read().audience[0]?.core, false);
+    assert.equal(rosterReads, 0);
+    s.endSession(live, at + 2 * minute);
+    assert.equal(read().audience[0]?.core, true);
+    assert.ok(rosterReads > 0);
   } finally {
     s.close();
   }

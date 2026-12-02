@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StoreClient } from '../src/db.js';
+import { daDonorExternalId } from '../../../packages/core/src/domain.js';
 test('one SQLite worker isolates profile RPC replies and closing one client leaves its peer collecting', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-worker-pool-')),
     path = join(dir, 'data.sqlite'),
@@ -249,6 +250,176 @@ test('classification sync invalidates peer profile caches immediately and preser
     const calls = a.queueStatus().operations.personBot!.calls;
     await a.call('personBot', String(x.id));
     assert.equal(a.queueStatus().operations.personBot!.calls, calls, 'stable shared state retains cache hits');
+  } finally {
+    await Promise.all([a.stop(), b.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('calendar, donor ledger, notes and follower history survive unrelated live writes but refresh relevant changes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-scoped-cache-')),
+    path = join(dir, 'data.sqlite'),
+    a = new StoreClient(path, 'ruslan'),
+    b = new StoreClient(path, 'ruslan');
+  try {
+    await Promise.all([a.ready, b.ready]);
+    const at = Date.UTC(2026, 9, 1, 12);
+    const id = String(await a.call('startSession', 'owner', 'scope', at, 'platform', at));
+    const person = String((await a.call('createPerson', 'Viewer')).id);
+    await a.call('createPersonNote', person, 'first', at);
+    await a.call('followingSnapshot', 'twitch', 'owner', [], true, at, 0);
+    const from = at - 60000,
+      to = at + 120000;
+    const read = async () => ({
+      calendar: await a.call('sessionCalendar', from, to),
+      notes: await a.call('personNotes', person),
+      donations: await a.call('donations'),
+      following: await a.call('followerChanges', from, to),
+    });
+    const first = await read();
+    const counts = () =>
+      ['sessionCalendar', 'personNotes', 'donations', 'followerChanges'].map(
+        (method) => a.queueStatus().operations[method]!.calls,
+      );
+    const before = counts();
+    await b.call('streamSample', id, at + 1000, 'game', 'Game', 'Live', 12);
+    assert.deepEqual(await read(), first);
+    assert.deepEqual(counts(), before, 'viewer samples cannot evict other screens');
+    await b.call('followingSnapshot', 'twitch', 'owner', [], true, at + 2000, 0);
+    const followed = await read();
+    assert.ok(followed.following.polls.length > first.following.polls.length);
+    assert.deepEqual(counts(), [before[0], before[1], before[2], before[3]! + 1]);
+    await b.call('createPersonNote', person, 'second', at + 3000);
+    assert.equal((await a.call('personNotes', person)).length, 2);
+    assert.equal(a.queueStatus().operations.personNotes!.calls, before[1]! + 1);
+    await b.call(
+      'createDonation',
+      {
+        personId: person,
+        amount: '10',
+        currency: 'RUB',
+        occurredAtMs: at + 4000,
+        message: '',
+        sourceName: 'Cash',
+      },
+      at + 4000,
+    );
+    assert.equal((await a.call('donations')).total, 1);
+    const calendarCalls = a.queueStatus().operations.sessionCalendar!.calls;
+    await a.call('sessionCalendar', from, to);
+    assert.equal(a.queueStatus().operations.sessionCalendar!.calls, calendarCalls);
+    await b.call('startSession', 'owner', 'another', at + 60000, 'manual', at + 60000);
+    assert.equal((await a.call('sessionCalendar', from, to))[0]!.count, 2);
+  } finally {
+    await Promise.all([a.stop(), b.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('subscriber history and directory reuse stable data beyond thirty seconds and invalidate only relevant facts', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-cache-retention-')),
+    path = join(dir, 'data.sqlite'),
+    a = new StoreClient(path, 'ruslan'),
+    b = new StoreClient(path, 'ruslan');
+  try {
+    await Promise.all([a.ready, b.ready]);
+    const at = Date.UTC(2026, 9, 1, 12);
+    const id = String(await a.call('startSession', 'owner', 'retention', at, 'platform', at));
+    await a.call('createPerson', 'Viewer');
+    await a.call('followingSnapshot', 'twitch', 'owner', [], true, at, 10);
+    const q = { source: 'twitch' as const, account: 'owner', from: at - 60000, to: at + 120000 };
+    const bands = { ...q, streamsOnly: true };
+    const before = await a.call('subscriberHistory', q);
+    const bandBefore = await a.call('subscriberHistory', bands);
+    const directory = await a.call('personOptions');
+    const historyCalls = a.queueStatus().operations.subscriberHistory!.calls;
+    const directoryCalls = a.queueStatus().operations.personOptions!.calls;
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    t.mock.timers.tick(300000);
+    await b.call('streamSample', id, at + 1000, 'game', 'Game', 'Live', 12);
+    assert.deepEqual(await a.call('subscriberHistory', q), before);
+    assert.deepEqual(await a.call('subscriberHistory', bands), bandBefore);
+    assert.deepEqual(await a.call('personOptions'), directory);
+    assert.equal(a.queueStatus().operations.subscriberHistory!.calls, historyCalls);
+    assert.equal(a.queueStatus().operations.personOptions!.calls, directoryCalls);
+    await b.call('followingSnapshot', 'twitch', 'owner', [], true, at + 2000, 11);
+    assert.equal((await a.call('subscriberHistory', q)).total, 11);
+    assert.deepEqual(await a.call('subscriberHistory', bands), bandBefore);
+    assert.equal(a.queueStatus().operations.subscriberHistory!.calls, historyCalls + 1);
+    await b.call('createPerson', 'Another viewer');
+    assert.equal((await a.call('personOptions')).total, directory.total + 1);
+    assert.equal(a.queueStatus().operations.personOptions!.calls, directoryCalls + 1);
+  } finally {
+    t.mock.timers.reset();
+    await Promise.all([a.stop(), b.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('donor nickname metadata invalidates a peer cache immediately without repeated reads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-binding-cache-')),
+    path = join(dir, 'data.sqlite'),
+    a = new StoreClient(path, 'ruslan'),
+    b = new StoreClient(path, 'gulnaz');
+  try {
+    await Promise.all([a.ready, b.ready]);
+    const at = Date.UTC(2026, 9, 29, 12);
+    const ingest = (client: StoreClient) =>
+      client.call('ingest', {
+        source: 'donationalerts',
+        accountId: 'owner',
+        externalId: 'tip',
+        type: 'donation',
+        actor: { externalId: daDonorExternalId('SharedNick'), displayName: 'SharedNick' },
+        occurredAtMs: at,
+        receivedAtMs: at,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'rest',
+        payload: { amountMinor: '100', currency: 'RUB' },
+      });
+    const viewer = async (client: StoreClient, id: string, name: string) =>
+      (
+        await client.call('ingest', {
+          source: 'twitch',
+          accountId: 'owner',
+          externalId: 'chat-' + id,
+          type: 'chat.message',
+          actor: { externalId: id, displayName: name },
+          occurredAtMs: at,
+          receivedAtMs: at,
+          sourceTime: null,
+          timeQuality: 'provider',
+          transport: 'eventsub',
+          payload: { text: 'hi' },
+        })
+      ).personId!;
+    // A nickname alone is not a shared identity group. Establish the same
+    // confirmed account links as the shared-identities regression fixture.
+    const first = await viewer(a, '400', 'owner_of_nick'),
+      donor = (await ingest(a)).personId!;
+    await a.call(
+      'merge',
+      donor,
+      first,
+      (await a.call('personMetadata', donor)).revision,
+      (await a.call('personMetadata', first)).revision,
+      at,
+    );
+    await viewer(b, '400', 'owner_of_nick');
+    await ingest(b);
+    const x = await viewer(a, '401', 'real_donor'),
+      y = await viewer(b, '401', 'real_donor');
+    await a.call('bindDonorNickname', x, 'SharedNick', (await a.call('personMetadata', x)).revision, at);
+    assert.deepEqual(await b.call('donorBindings', y), [{ key: 'sharednick', name: 'SharedNick', at }]);
+    const calls = b.queueStatus().operations.donorBindings!.calls;
+    await a.call('bindDonorNickname', x, 'SHAREDNICK', (await a.call('personMetadata', x)).revision, at + 60000);
+    assert.deepEqual(await b.call('donorBindings', y), [{ key: 'sharednick', name: 'SHAREDNICK', at: at + 60000 }]);
+    assert.equal(b.queueStatus().operations.donorBindings!.calls, calls + 1);
+    await a.call('changes');
+    await b.call('changes');
+    await b.call('donorBindings', y);
+    assert.equal(b.queueStatus().operations.donorBindings!.calls, calls + 1);
   } finally {
     await Promise.all([a.stop(), b.stop()]);
     await rm(dir, { recursive: true, force: true });

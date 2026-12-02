@@ -100,7 +100,7 @@ test('Redis cache handles hits, corrupt values, deadlines and bounded local evic
             mode === 'corrupt'
               ? 'invalid JSON'
               : mode === 'bad-gzip'
-                ? JSON.stringify({ until: Date.now() + 60000, encoding: 'gzip', payload: 'aW52YWxpZA==' })
+                ? JSON.stringify({ until: Date.now() + 60000, encoding: 'v8-gzip', payload: 'aW52YWxpZA==' })
                 : expires.get(parts[1]!)! > Date.now()
                   ? values.get(parts[1]!)
                   : undefined;
@@ -128,7 +128,7 @@ test('Redis cache handles hits, corrupt values, deadlines and bounded local evic
     t.mock.timers.tick(15000);
     for (let n = 0; n < 129; n++) await cache.read(`evict-${n}`, async () => n);
     assert.equal(await cache.read('key', async () => ++loads), 1, 'Redis serves an evicted local entry');
-    t.mock.timers.tick(15001);
+    t.mock.timers.tick(READ_CACHE_TTL_MS - 15000 + 1);
     assert.equal(
       await cache.read('key', async () => ++loads),
       2,
@@ -184,6 +184,25 @@ test('Redis cache handles hits, corrupt values, deadlines and bounded local evic
       policy,
     );
     assert.equal(analyticsLoads, 2);
+    // Native values and large ordinary reads must round-trip through Redis, not just the local cache.
+    const native = { amount: 100n, bytes: new Uint8Array([1, 2, 3]), missing: undefined };
+    const ordinary = 'a'.repeat(2_100_000);
+    await cache.read('native-redis', async () => native);
+    await cache.read('ordinary-large', async () => ordinary);
+    await tick();
+    for (let n = 0; n < 129; n++) await cache.read(`native-evict-${n}`, async () => n);
+    assert.deepEqual(
+      await cache.read('native-redis', async () => {
+        throw new Error('native Redis value was lost');
+      }),
+      native,
+    );
+    assert.equal(
+      await cache.read('ordinary-large', async () => {
+        throw new Error('large Redis value was lost');
+      }),
+      ordinary,
+    );
     mode = 'bad-gzip';
     assert.equal(await cache.read('bad-compression', async () => 11, policy), 11);
     mode = 'normal';
@@ -315,6 +334,29 @@ test('large reports remain locally cached with compression and invalidate on wri
     cache.invalidate();
     await cache.read('report', load, policy);
     assert.equal(loads, 2);
+  } finally {
+    cache.close();
+  }
+});
+
+test('scoped invalidation retains unrelated entries and cannot resurrect an invalidated in-flight read', async () => {
+  const cache = new ReadCache('');
+  try {
+    let calls = 0;
+    const load = async () => ++calls;
+    assert.equal(await cache.read('key', load, undefined, 'calendar'), 1);
+    assert.equal(await cache.read('key', load, undefined, 'money'), 2);
+    let resolve!: (value: number) => void;
+    const old = cache.read('slow', () => new Promise<number>((r) => (resolve = r)), undefined, 'money');
+    cache.invalidate(['money']);
+    assert.equal(await cache.read('key', load, undefined, 'calendar'), 1);
+    assert.equal(await cache.read('key', load, undefined, 'money'), 3);
+    assert.equal(await cache.read('slow', async () => 4, undefined, 'money'), 4);
+    resolve(99);
+    assert.equal(await old, 99);
+    assert.equal(await cache.read('slow', async () => 5, undefined, 'money'), 4);
+    cache.invalidate();
+    assert.equal(await cache.read('key', load, undefined, 'calendar'), 4);
   } finally {
     cache.close();
   }

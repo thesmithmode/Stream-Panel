@@ -169,7 +169,9 @@ export async function createHostedApplication(
   const statusView = (value: Record<string, unknown>, user: UserSession, profile: Profile) => ({
     ...value,
     ...(user.profile === 'ruslan'
-      ? { backup: { ...(backup?.status ?? { state: 'disabled' }), restoreAvailable: !!backup && !!onRestore } }
+      ? {
+          backup: { ...(backup?.status ?? { state: 'disabled' }), restoreAvailable: !!backup && !!onRestore },
+        }
       : {}),
     user: publicUser(user, profile),
   });
@@ -298,7 +300,7 @@ export async function createHostedApplication(
       if (queue) queue.waiting--;
     }
   };
-  const canReadBackups = (request: FastifyRequest, reply: FastifyReply) => {
+  const canReadBackups = (request: FastifyRequest, reply: FastifyReply, requireConfigured = true) => {
     const account = accounts.session(request.headers.cookie);
     if (!account) {
       reply.code(401).send({ error: 'LOGIN_REQUIRED' });
@@ -315,7 +317,7 @@ export async function createHostedApplication(
       reply.code(403).send({ error: 'INVALID_ORIGIN' });
       return false;
     }
-    if (!backup) {
+    if (!backup && requireConfigured) {
       reply.code(503).send({ error: 'BACKUP_NOT_CONFIGURED' });
       return false;
     }
@@ -370,8 +372,9 @@ export async function createHostedApplication(
     return reply;
   });
   app.get('/api/v1/backups', async (request, reply) => {
-    if (!canReadBackups(request, reply)) return;
-    return backup!.files();
+    if (!canReadBackups(request, reply, false)) return;
+    if (!backup) return { configured: false, directory: '', files: [] };
+    return backup.files();
   });
   app.get('/api/v1/backups/:filename', async (request, reply) => {
     if (!canReadBackups(request, reply)) return;

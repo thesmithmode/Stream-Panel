@@ -51,6 +51,14 @@ export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled:
           const cfg = runtime.configuration.value;
           const change = await runtime.db.call('changes');
           if (stopped) break;
+          // Live reports have their own on-demand path. Keep historical jobs durable
+          // and drain them when the logical stream closes, rather than rebuilding
+          // all history and moving windows for each incoming message or sample.
+          if (change.activeStream != null) {
+            versions.delete(runtime.db);
+            windows.delete(runtime.db);
+            continue;
+          }
           const rules = analyticsCalculationSettings(cfg.analyticsSettings),
             includeBots = analyticsSettings(cfg.analyticsSettings).includeBots;
           const signature = JSON.stringify([
@@ -62,7 +70,7 @@ export function startAnalyticsWarmer(runtimes: () => Iterable<Runtime>, enabled:
             includeBots,
             cfg.excludedBotLogins,
             cfg.twitch?.userId,
-            cfg.youtube?.userId,
+            cfg.youtube?.userId ?? cfg.youtubeAccountId,
           ]);
           // Following queries use the exact requested period. Speculative moving
           // windows would enqueue expensive reads even when the facts are unchanged.

@@ -55,6 +55,7 @@ test('per-platform follow status distinguishes unknown, complete negative, subsc
     assert.equal(analytics.newFollowers[0]!.personId, person);
     assert.equal(analytics.newFollowers[1]!.personId, null);
     assert.equal(analytics.polls.length, 3);
+    assert.deepEqual(s.followingAnalytics(id, [], false), { ...analytics, polls: [] });
     // YouTube hides private subscribers: absence never proves a negative.
     s.youtubeMessages('channel', 'chat', [
       {

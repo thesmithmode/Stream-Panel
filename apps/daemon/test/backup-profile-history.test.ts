@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { StreamStore } from '../../../packages/core/src/store.js';
 import { AccountStore } from '../src/auth.js';
 import { BackupService, restoreBackupFile } from '../src/backup.js';
+import { compactBackupSnapshot } from '../src/backup-format.js';
 
 test(
   'encrypted restore retains isolated person metadata, raw events and unfinished platform lifecycle',
@@ -162,3 +164,97 @@ test(
     }
   },
 );
+
+test('lean archive removes disposable caches only and reconstructs the same analytics after restore', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-lean-backup-')),
+    path = join(dir, 'data.sqlite'),
+    key = randomBytes(32),
+    at = Date.now() - 86400000;
+  const accounts = new AccountStore(path),
+    store = new StreamStore(path, 'ruslan');
+  const backup = new BackupService(dir, { keyFile: join(dir, 'key') });
+  let restored: StreamStore | undefined;
+  try {
+    await writeFile(join(dir, 'key'), key.toString('hex'));
+    const session = store.startSession('owner', 'stream', at, 'platform', at);
+    store.streamSample(session, at, 'game', 'Game', '', 7);
+    store.recordPoll(session, 'owner', {
+      startedAtMs: at,
+      completedAtMs: at + 60000,
+      status: 'complete',
+      userIds: ['viewer'],
+    });
+    store.endSession(session, at + 120000);
+    const query = { sessionId: session, fromMs: 0, toMs: at + 180000, timezone: 'UTC' };
+    const raw = new Database(path);
+    try {
+      const insert = raw.prepare('INSERT INTO p_ruslan_analytics_fold_nodes VALUES(?,?,?)');
+      insert.run('disposable-fixture', randomBytes(2 * 1024 * 1024), 2 * 1024 * 1024);
+      // A realistic source table with 100,000 durable observations, not generated report rows.
+      raw.exec(`WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<99999)
+        INSERT INTO p_ruslan_subscriber_counts(source,account_id,observed_at_ms,total)
+        SELECT 'twitch','owner',1700000000000+n*60000,100+n/10 FROM seq`);
+    } finally {
+      raw.close();
+    }
+    const expected = store.analytics(query);
+    const { filename } = await backup.run();
+    await restoreBackupFile(join(dir, 'backups', filename), key, join(dir, 'restored'));
+    const original = new Database(path, { readonly: true }),
+      copy = new Database(join(dir, 'restored', 'data.sqlite'), { readonly: true });
+    try {
+      assert.ok(original.prepare("SELECT 1 FROM p_ruslan_analytics_fold_nodes WHERE key='disposable-fixture'").get());
+      assert.equal(copy.prepare('SELECT count(*) AS n FROM p_ruslan_analytics_fold_nodes').pluck().get(), 0);
+      assert.equal(copy.prepare('SELECT count(*) AS n FROM p_ruslan_analytics_reports').pluck().get(), 0);
+      assert.equal(copy.pragma('integrity_check', { simple: true }), 'ok');
+      assert.deepEqual(copy.pragma('foreign_key_check'), []);
+      const digest = (db: Database.Database) => {
+        const hash = createHash('sha256');
+        let rows = 0;
+        for (const row of db
+          .prepare('SELECT * FROM p_ruslan_subscriber_counts ORDER BY source,account_id,observed_at_ms')
+          .iterate()) {
+          hash.update(JSON.stringify(row) + '\n');
+          rows++;
+        }
+        return { rows, digest: hash.digest('hex') };
+      };
+      assert.equal(digest(original).rows, 100000);
+      assert.deepEqual(digest(copy), digest(original));
+    } finally {
+      original.close();
+      copy.close();
+    }
+    restored = new StreamStore(join(dir, 'restored', 'data.sqlite'), 'ruslan');
+    assert.deepEqual(restored.analytics(query), expected);
+  } finally {
+    await backup.stop();
+    restored?.close();
+    store.close();
+    accounts.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('snapshot compaction is safe for empty caches, rejected deletion and invalid schema', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-compact-guard-')),
+    path = join(dir, 'copy.sqlite');
+  const db = new Database(path);
+  try {
+    db.exec("CREATE TABLE facts(id INTEGER PRIMARY KEY, text TEXT); INSERT INTO facts VALUES(1,'original')");
+    await compactBackupSnapshot(path);
+    assert.deepEqual(db.prepare('SELECT * FROM facts').all(), [{ id: 1, text: 'original' }]);
+    db.exec(`CREATE TABLE analytics_fold_nodes(key TEXT PRIMARY KEY, payload BLOB);
+      INSERT INTO analytics_fold_nodes VALUES('fixture',x'0102');
+      CREATE TRIGGER reject_cache_delete BEFORE DELETE ON analytics_fold_nodes
+        BEGIN SELECT RAISE(ABORT,'fixture prevents compaction'); END;`);
+    await compactBackupSnapshot(path);
+    assert.equal(db.prepare('SELECT count(*) FROM analytics_fold_nodes').pluck().get(), 1);
+    assert.deepEqual(db.prepare('SELECT * FROM facts').all(), [{ id: 1, text: 'original' }]);
+    db.pragma('user_version=9999');
+    await assert.rejects(compactBackupSnapshot(path), /UNSUPPORTED_SCHEMA_VERSION/);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

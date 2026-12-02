@@ -1,4 +1,5 @@
 import { rememberResponse } from './response-equality';
+import { unpackClockActivity, type PackedClockActivity } from '../../../packages/core/src/clock-activity';
 export { sameResponse, mergeResponseBlocks } from './response-equality';
 import { createProfileSelection } from './profile';
 
@@ -80,11 +81,23 @@ export async function api<T = unknown>(
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     ...(retained ? { conditional: { etag: retained.etag, value: retained.value as T } } : {}),
     onResponse: (response, value) => {
+      // Decode before storing validators so 304 and per-block reuse retain the domain shape.
+      let packedClock = false;
+      if (path.startsWith('analytics?') && value && typeof value === 'object' && 'activityClock' in value) {
+        const report = value as Record<string, unknown>;
+        if (Array.isArray(report.activityClock) && Array.isArray(report.activityClock[0])) {
+          report.activityClock = unpackClockActivity(report.activityClock as PackedClockActivity[]);
+          packedClock = true;
+        }
+      }
       const etag = response.headers.get('etag');
       if (!etag || body !== undefined) return;
       rememberResponse(value, etag, response.headers.get('x-stream-panel-blocks'));
       const reported = Number(response.headers.get('x-stream-panel-bytes'));
-      const bytes = reported > 0 && Number.isSafeInteger(reported) ? reported * 2 : JSON.stringify(value).length * 2;
+      const bytes =
+        reported > 0 && Number.isSafeInteger(reported)
+          ? reported * (packedClock ? 4 : 2)
+          : JSON.stringify(value).length * 2;
       if (bytes > 4 * 1024 * 1024) return;
       validatorBytes -= validators.get(conditionalKey)?.bytes ?? 0;
       validators.delete(conditionalKey);

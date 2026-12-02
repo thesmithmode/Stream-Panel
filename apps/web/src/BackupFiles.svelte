@@ -6,7 +6,8 @@
   let directory = $state(''),
     files = $state<File[]>([]),
     busy = $state(false),
-    error = $state('');
+    error = $state(''),
+    configured = $state(true);
   const channelLabel = (value: any) =>
     value?.state === 'success'
       ? 'Сохранена'
@@ -26,7 +27,8 @@
     busy = true;
     error = '';
     try {
-      const data = await api<{ directory: string; files: File[] }>('backups');
+      const data = await api<{ directory: string; files: File[]; configured?: boolean }>('backups');
+      configured = data.configured !== false;
       directory = data.directory;
       files = data.files;
     } catch (e) {
@@ -53,10 +55,10 @@
         >{/if}</div
     >
   </div>
-  <p class="small muted">Копия каждые 24 часа. Храним 7 дневных и 3 более старые недельные точки за 30 дней.</p>
+  <p class="small muted">Ежедневная копия в 04:00 МСК. Храним 7 дневных и 3 более старые недельные точки за 30 дней.</p>
   {#if status.pendingUploads}<p class="small notice"
       >Ожидают загрузки: {status.pendingUploads}.{#if status.nextRetryAt}
-        Следующая попытка: {date(status.nextRetryAt)}.{/if} Эти копии защищены от удаления.</p
+        Следующая попытка: {date(status.nextRetryAt)}.{/if} Копии сохраняются по правилам хранения.</p
     >{/if}
   {#if directory}<div>Каталог на сервере<code>{directory}</code></div>{/if}
   <button class="outline" disabled={busy} onclick={refresh}>Обновить список копий</button>
@@ -72,7 +74,9 @@
       ></article
     >
   {/each}
-  {#if !busy && !error && !files.length}<p class="small muted">Сохранённых файлов пока нет</p>{/if}
+  {#if !busy && !error && !files.length}<p class="small muted"
+      >{configured ? 'Сохранённых файлов пока нет' : 'Резервное копирование не настроено'}</p
+    >{/if}
   <BackupRestore available={status.restoreAvailable ?? false} />
 </div>
 

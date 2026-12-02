@@ -34,9 +34,13 @@ test('retention uses Moscow midnight, fills sparse older weeks, and preserves fu
   assert.deepEqual([...retained].sort(), [files[0], files[1], files[2], files[4], files[5], files[7]].sort());
   assert.equal(backupTimestamp('bad'), null);
 });
-test('scheduled backups are due after twenty-four hours, on first startup and after a backwards clock jump', () => {
+test('scheduled backups are due at 04:00 Moscow, on first startup and after a backwards clock jump', () => {
+  const boundary = Date.parse('2026-10-12T01:00:00Z');
   assert.equal(backupDue(0, now), true);
-  assert.equal(backupDue(now - 24 * 3600000 + 1, now), false);
+  assert.equal(backupDue(boundary, now), false);
+  assert.equal(backupDue(boundary - 1, now), true);
+  assert.equal(backupDue(boundary - 1, boundary - 1), false);
+  assert.equal(backupDue(boundary - 1, boundary), true);
   assert.equal(backupDue(now - 24 * 3600000, now), true);
   assert.equal(backupDue(now + 1, now), true);
 });

@@ -318,3 +318,56 @@ test('standard windows retain bounds across slices and finish before the revisio
     t.mock.timers.reset();
   }
 });
+
+test('live writes defer historical warming until the logical stream closes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let revision = 1,
+    activeStream: string | null = 'live',
+    listener: (() => void) | undefined;
+  const calls: string[] = [];
+  const runtime = {
+    configuration: { value: { excludedBotLogins: [] } },
+    db: {
+      onChange: (next: () => void) => {
+        listener = next;
+        return () => {};
+      },
+      call: async (method: string) => {
+        if (method === 'changes') return { ...changes(revision), activeStream };
+        calls.push(method);
+        return method === 'advanceAnalytics' ? { pending: 0 } : { preparing: false };
+      },
+    },
+  };
+  const stop = startAnalyticsWarmer(
+    () => [runtime] as any,
+    () => true,
+    () => {},
+  );
+  try {
+    await settle();
+    for (let i = 0; i < 10; i++) {
+      revision++;
+      listener!();
+      t.mock.timers.tick(250);
+      await settle();
+    }
+    assert.deepEqual(calls, []);
+    activeStream = null;
+    revision++;
+    listener!();
+    t.mock.timers.tick(250);
+    await settle();
+    t.mock.timers.tick(250);
+    await settle();
+    assert.equal(calls.filter((method) => method === 'warmAnalytics').length, 1);
+    assert.equal(calls.filter((method) => method === 'analytics').length, 2);
+    const count = calls.length;
+    t.mock.timers.tick(60000);
+    await settle();
+    assert.equal(calls.length, count);
+  } finally {
+    stop();
+    t.mock.timers.reset();
+  }
+});
