@@ -17,7 +17,8 @@ export class ReadCache {
   private redis: ReturnType<typeof redisClient> | undefined;
   private retryAt = 0;
   private closed = false;
-  constructor(private readonly url = process.env.STREAM_PANEL_REDIS_URL) {
+  // Production uses the bounded local cache; explicit URLs remain available for compatibility tests.
+  constructor(private readonly url = '') {
     this.connectRedis();
   }
   private disconnectRedis() {
