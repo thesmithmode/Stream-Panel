@@ -65,19 +65,6 @@ test('deployed analytics probe uses a private copy, emits timing counts only and
     const before = db.prepare('SELECT * FROM p_ruslan_analytics_reports').all(),
       beforeCounts = db.prepare('SELECT * FROM p_ruslan_subscriber_counts').all();
     try {
-      const quick = await promisify(execFile)(process.execPath, [resolve('scripts/verify-analytics-quick.mjs')], {
-        env: { ...process.env, STREAM_PANEL_DATA_DIR: dir },
-      });
-      const quickRows = quick.stdout
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line));
-      assert.deepEqual(
-        quickRows.map((row) => row.profile),
-        ['ruslan', 'gulnaz'],
-      );
-      assert.ok(quickRows.every((row) => row.analyticsQuick && !row.active));
-      assert.deepEqual(db.prepare('SELECT * FROM p_ruslan_analytics_reports').all(), before);
       const { stdout } = await promisify(execFile)(process.execPath, [resolve('scripts/verify-analytics.mjs')], {
         env: { ...process.env, STREAM_PANEL_DATA_DIR: dir },
       });

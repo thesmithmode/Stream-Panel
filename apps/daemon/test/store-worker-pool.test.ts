@@ -314,3 +314,43 @@ test('calendar, donor ledger, notes and follower history survive unrelated live 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('subscriber history and directory reuse stable data beyond thirty seconds and invalidate only relevant facts', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-cache-retention-')),
+    path = join(dir, 'data.sqlite'),
+    a = new StoreClient(path, 'ruslan'),
+    b = new StoreClient(path, 'ruslan');
+  try {
+    await Promise.all([a.ready, b.ready]);
+    const at = Date.UTC(2026, 9, 1, 12);
+    const id = String(await a.call('startSession', 'owner', 'retention', at, 'platform', at));
+    await a.call('createPerson', 'Viewer');
+    await a.call('followingSnapshot', 'twitch', 'owner', [], true, at, 10);
+    const q = { source: 'twitch' as const, account: 'owner', from: at - 60000, to: at + 120000 };
+    const bands = { ...q, streamsOnly: true };
+    const before = await a.call('subscriberHistory', q);
+    const bandBefore = await a.call('subscriberHistory', bands);
+    const directory = await a.call('personOptions');
+    const historyCalls = a.queueStatus().operations.subscriberHistory!.calls;
+    const directoryCalls = a.queueStatus().operations.personOptions!.calls;
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    t.mock.timers.tick(300000);
+    await b.call('streamSample', id, at + 1000, 'game', 'Game', 'Live', 12);
+    assert.deepEqual(await a.call('subscriberHistory', q), before);
+    assert.deepEqual(await a.call('subscriberHistory', bands), bandBefore);
+    assert.deepEqual(await a.call('personOptions'), directory);
+    assert.equal(a.queueStatus().operations.subscriberHistory!.calls, historyCalls);
+    assert.equal(a.queueStatus().operations.personOptions!.calls, directoryCalls);
+    await b.call('followingSnapshot', 'twitch', 'owner', [], true, at + 2000, 11);
+    assert.equal((await a.call('subscriberHistory', q)).total, 11);
+    assert.deepEqual(await a.call('subscriberHistory', bands), bandBefore);
+    assert.equal(a.queueStatus().operations.subscriberHistory!.calls, historyCalls + 1);
+    await b.call('createPerson', 'Another viewer');
+    assert.equal((await a.call('personOptions')).total, directory.total + 1);
+    assert.equal(a.queueStatus().operations.personOptions!.calls, directoryCalls + 1);
+  } finally {
+    t.mock.timers.reset();
+    await Promise.all([a.stop(), b.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});

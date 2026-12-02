@@ -146,6 +146,9 @@ const scopedReads: Partial<Record<StoreMethod, string>> = {
   personMetadata: 'annotations',
   donorNicknames: 'annotations',
   donorBindings: 'annotations',
+  personOptions: 'directory',
+  candidatePersons: 'directory',
+  personBot: 'directory',
   donation: 'money',
   donations: 'money',
   donationAudit: 'money',
@@ -159,6 +162,7 @@ const scopedReads: Partial<Record<StoreMethod, string>> = {
 };
 const cacheDependencies: Record<string, readonly string[]> = {
   annotations: ['people', 'analyticsPresentation'],
+  directory: ['people', 'donations', 'analyticsPresentation'],
   money: ['donations', 'people', 'analyticsPresentation', 'cacheTimeline', 'cacheDonationLinks'],
   following: ['follows', 'people', 'donations', 'analyticsPresentation', 'cacheTimeline', 'cacheFollowing'],
   calendar: ['cacheTimeline'],
@@ -179,7 +183,10 @@ const knownCacheDomains = new Set([
   'cacheDonationLinks',
   'cacheStreamMetadata',
 ]);
-export function cacheReadScope(method: StoreMethod): string {
+export function cacheReadScope(method: StoreMethod, args: readonly unknown[] = []): string {
+  // Subscriber chart stream bands contain no subscriber observations.
+  if (method === 'subscriberHistory' && (args[0] as { streamsOnly?: boolean } | undefined)?.streamsOnly === true)
+    return 'calendar';
   return scopedReads[method] ?? 'all';
 }
 export function cacheInvalidationScopes(domains: string[] | undefined): string[] | undefined {
