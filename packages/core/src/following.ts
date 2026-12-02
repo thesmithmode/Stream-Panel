@@ -209,6 +209,7 @@ export function followingAnalytics(
   id: string,
   range?: { fromMs: number; toMs: number },
   excluded: readonly string[] | false = [],
+  includePolls = true,
 ) {
   const stream = range
     ? { start: range.fromMs, end: range.toMs }
@@ -393,6 +394,6 @@ export function followingAnalytics(
     newFollowers,
     unfollowers: unfollowers.filter(visible).sort((a, b) => b.at - a.at),
     platforms,
-    polls: observations,
+    polls: includePolls ? observations : [],
   };
 }

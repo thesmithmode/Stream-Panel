@@ -70,6 +70,8 @@ test('rolling roster retains more than a page of people and manual overrides wit
       expected,
     );
     assert.equal(rosterReads, 0);
+    const final = read();
+    assert.deepEqual(s.cachedStreamPreview({ ...q, streamPreview: true }), final);
     s.setPersonMetadata(first, [], true, s.personRevision(first));
     assert.equal(read().audience.filter((p) => p.core).length, 121);
     assert.ok(rosterReads > 0);

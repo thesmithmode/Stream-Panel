@@ -1,4 +1,4 @@
-import { twitchMessageFilter, youtubeMessageFilter } from './message-filters.js';
+import { messageHumanPeopleSql, twitchMessageFilterFor, youtubeMessageFilterFor } from './message-filters.js';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { assertTimestamp } from './domain.js';
@@ -258,9 +258,9 @@ export class StreamSessions {
     const ids = JSON.stringify(rows.map((row) => row.id));
     const counts = this.reads
       .prepare(
-        `SELECT session_id,sum(n) AS n FROM (
-      SELECT es.session_id,count(*) AS n FROM event_sessions es INDEXED BY event_sessions_session CROSS JOIN events e ON e.id=es.event_id LEFT JOIN identities i ON i.id=e.identity_id WHERE ${twitchMessageFilter} AND es.session_id IN(SELECT value FROM json_each(?)) GROUP BY es.session_id
-      UNION ALL SELECT ps.session_id,count(DISTINCT m.account_id||':'||m.id) AS n FROM youtube_messages m JOIN youtube_identities y ON y.account_id=m.account_id AND y.external_id=m.author_id JOIN platform_streams ps ON ps.platform='youtube' AND ps.account_id=m.account_id AND ps.started_at_ms<=m.published_at_ms AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>m.published_at_ms) WHERE ps.session_id IN(SELECT value FROM json_each(?)) AND ${youtubeMessageFilter} GROUP BY ps.session_id
+        `WITH message_humans AS MATERIALIZED (${messageHumanPeopleSql}) SELECT session_id,sum(n) AS n FROM (
+      SELECT es.session_id,count(*) AS n FROM event_sessions es INDEXED BY event_sessions_session CROSS JOIN events e ON e.id=es.event_id LEFT JOIN identities i ON i.id=e.identity_id WHERE ${twitchMessageFilterFor('SELECT person_id FROM message_humans')} AND es.session_id IN(SELECT value FROM json_each(?)) GROUP BY es.session_id
+      UNION ALL SELECT ps.session_id,count(DISTINCT m.account_id||':'||m.id) AS n FROM youtube_messages m JOIN youtube_identities y ON y.account_id=m.account_id AND y.external_id=m.author_id JOIN platform_streams ps ON ps.platform='youtube' AND ps.account_id=m.account_id AND ps.started_at_ms<=m.published_at_ms AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>m.published_at_ms) WHERE ps.session_id IN(SELECT value FROM json_each(?)) AND ${youtubeMessageFilterFor('SELECT person_id FROM message_humans')} GROUP BY ps.session_id
     ) GROUP BY session_id`,
       )
       .all(botJson, ids, ids, botJson) as { session_id: string; n: number }[];

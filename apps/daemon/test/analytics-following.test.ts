@@ -12,7 +12,8 @@ test('audience response includes following before rendering and validates follow
       call: async (method: string, ...args: any[]) => {
         calls.push([method, ...args]);
         if (method === 'analytics') return { filters: { fromMs: 100, toMs: 200 }, audience: [] };
-        if (method === 'followerChanges') return { newFollowers: [{ name }], unfollowers: [], platforms: [] };
+        if (method === 'followerChanges')
+          return { newFollowers: [{ name }], unfollowers: [], platforms: [], polls: [{ at: 100 }] };
         throw Error(method);
       },
     } as any,
@@ -23,9 +24,10 @@ test('audience response includes following before rendering and validates follow
     const first = await app.inject(path);
     assert.equal(first.statusCode, 200);
     assert.equal(first.json().following.newFollowers[0].name, 'Alice');
+    assert.equal(first.json().following.polls, undefined);
     assert.deepEqual(
       calls.find((row) => row[0] === 'followerChanges'),
-      ['followerChanges', 100, 200, ['bot']],
+      ['followerChanges', 100, 200, ['bot'], false],
     );
     name = 'Bob';
     const next = await app.inject({ url: path, headers: { 'if-none-match': first.headers.etag! } });
