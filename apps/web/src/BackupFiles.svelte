@@ -6,7 +6,8 @@
   let directory = $state(''),
     files = $state<File[]>([]),
     busy = $state(false),
-    error = $state('');
+    error = $state(''),
+    configured = $state(true);
   const channelLabel = (value: any) =>
     value?.state === 'success'
       ? 'Сохранена'
@@ -26,7 +27,8 @@
     busy = true;
     error = '';
     try {
-      const data = await api<{ directory: string; files: File[] }>('backups');
+      const data = await api<{ directory: string; files: File[]; configured?: boolean }>('backups');
+      configured = data.configured !== false;
       directory = data.directory;
       files = data.files;
     } catch (e) {
@@ -72,7 +74,7 @@
       ></article
     >
   {/each}
-  {#if !busy && !error && !files.length}<p class="small muted">Сохранённых файлов пока нет</p>{/if}
+  {#if !busy && !error && !configured}<p class="small muted">Резервное копирование не настроено</p>{:else if !busy && !error && !files.length}<p class="small muted">Сохранённых файлов пока нет</p>{/if}
   <BackupRestore available={status.restoreAvailable ?? false} />
 </div>
 

@@ -88,6 +88,7 @@ test('Gulnaz cannot forge a profile, reveal credentials or reach installation-wi
     assert.equal(status.json().user.profile, 'gulnaz');
     assert.equal(status.json().user.canManageBackups, false);
     assert.equal(status.json().backup, undefined);
+    assert.equal(status.json().memory, undefined);
     assert.equal(
       (await h.app.inject({ method: 'POST', url: '/api/v1/twitch/disconnect', headers: member, payload: {} }))
         .statusCode,
@@ -116,6 +117,8 @@ test('Gulnaz cannot forge a profile, reveal credentials or reach installation-wi
     assert.equal(ownerStatus.user.profile, 'gulnaz');
     assert.equal(ownerStatus.user.accountProfile, 'ruslan');
     assert.equal(ownerStatus.user.canManageBackups, true);
+    assert.ok(ownerStatus.memory.rss > 0);
+    assert.ok(ownerStatus.memory.heapUsed > 0);
     assert.equal(
       (await h.app.inject({ method: 'POST', url: '/api/v1/backup/key', headers: selected, payload: {} })).json().key,
       'ab'.repeat(32),
