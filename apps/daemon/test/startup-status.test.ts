@@ -51,34 +51,8 @@ test('bundled startup status resolves permissions before reading a profile and m
           url: '/api/v1/status',
           headers: { ...headers, 'x-stream-panel-profile': profile },
         });
-        const {
-          database: bundledDatabase,
-          memory: bundledMemory,
-          resources: bundledResources,
-          workers: bundledWorkers,
-          ...bundledStatus
-        } = bundled.json().status;
-        const {
-          database: ordinaryDatabase,
-          memory: ordinaryMemory,
-          resources: ordinaryResources,
-          workers: ordinaryWorkers,
-          ...ordinaryStatus
-        } = status.json();
-        for (const [memory, resources, workers] of [
-          [bundledMemory, bundledResources, bundledWorkers],
-          [ordinaryMemory, ordinaryResources, ordinaryWorkers],
-        ]) {
-          if (account === 'ruslan') {
-            assert.ok(memory.rss > 0);
-            assert.ok(resources.userCPUTime >= 0);
-            assert.ok(workers[profile].facts.heapUsed > 0);
-          } else {
-            assert.equal(memory, undefined);
-            assert.equal(resources, undefined);
-            assert.equal(workers, undefined);
-          }
-        }
+        const { database: bundledDatabase, ...bundledStatus } = bundled.json().status;
+        const { database: ordinaryDatabase, ...ordinaryStatus } = status.json();
         assert.equal(bundledDatabase.pending, 0);
         assert.equal(ordinaryDatabase.pending, 0);
         assert.equal(typeof bundledDatabase.operations, 'object');

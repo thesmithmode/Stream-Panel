@@ -1,5 +1,4 @@
-import { parentPort, threadId, workerData } from 'node:worker_threads';
-import type { WorkerResourceSample } from './db.js';
+import { parentPort, workerData } from 'node:worker_threads';
 import { isStoreMethod, invalidatesCachedReads } from './store-contract.js';
 import { StreamStore } from '../../../packages/core/src/store.js';
 const initial = String(workerData.clientId ?? 'legacy'),
@@ -10,15 +9,6 @@ function openStore(profile: string | undefined): Entry {
   return { store, profile, stamp: store.changeStamp() };
 }
 const stores = new Map<string, Entry>([[initial, openStore(workerData.profile)]]);
-let resources: WorkerResourceSample | undefined;
-function resourceSample() {
-  const sampledAt = Date.now();
-  if (!resources || sampledAt - resources.sampledAt >= 60000) {
-    const { heapUsed, heapTotal, external, arrayBuffers } = process.memoryUsage();
-    resources = { threadId, sampledAt, heapUsed, heapTotal, external, arrayBuffers, cpu: process.threadCpuUsage() };
-  }
-  return resources;
-}
 function observeFacts(entry: Entry, stamp: number) {
   for (const [id, peer] of stores)
     if (peer.profile === entry.profile && peer.stamp !== stamp) {
@@ -68,7 +58,7 @@ parentPort!.on(
         const entry = openStore(profile);
         stores.set(clientId, entry);
         shareIdentities(entry);
-        parentPort!.postMessage({ clientId, ready: true, resources: resourceSample() });
+        parentPort!.postMessage({ clientId, ready: true });
       } catch (error) {
         parentPort!.postMessage({ clientId, ready: true, error: error instanceof Error ? error.message : 'DB_ERROR' });
       }
@@ -98,10 +88,10 @@ parentPort!.on(
       }
       const executionMs = performance.now() - started;
       if (method === 'close') stores.delete(clientId);
-      parentPort!.postMessage({ clientId, id, result, executionMs, resources: resourceSample() });
+      parentPort!.postMessage({ clientId, id, result, executionMs });
     } catch (error) {
       parentPort!.postMessage({ clientId, id, error: error instanceof Error ? error.message : 'DB_ERROR' });
     }
   },
 );
-parentPort!.postMessage({ clientId: initial, ready: true, resources: resourceSample() });
+parentPort!.postMessage({ clientId: initial, ready: true });
