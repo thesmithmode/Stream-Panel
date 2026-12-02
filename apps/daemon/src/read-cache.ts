@@ -11,6 +11,7 @@ export const READ_CACHE_TTL_MS = 30000;
 export class ReadCache {
   private readonly prefix = `sp:${randomUUID()}:`;
   private version = 0;
+  private readonly scopeVersions = new Map<string, number>();
   private pending = new Map<string, Promise<unknown>>();
   private local = new Map<string, { until: number; value?: unknown; payload?: Buffer; bytes: number }>();
   private localBytes = 0;
@@ -40,16 +41,37 @@ export class ReadCache {
       this.redis = undefined;
     }
   }
-  invalidate() {
-    this.version++;
-    this.local.clear();
-    this.localBytes = 0;
-    this.pending.clear();
+  invalidate(scopes?: readonly string[]) {
+    if (!scopes) {
+      this.version++;
+      this.scopeVersions.clear();
+      this.local.clear();
+      this.localBytes = 0;
+      this.pending.clear();
+      return;
+    }
+    for (const scope of scopes) {
+      const generation = this.scopeVersions.get(scope) ?? 0;
+      this.scopeVersions.set(scope, generation + 1);
+      const prefix = `${this.version}:${scope}:${generation}:`;
+      for (const [key, entry] of this.local)
+        if (key.startsWith(prefix)) {
+          this.local.delete(key);
+          this.localBytes -= entry.bytes;
+        }
+      for (const key of this.pending.keys()) if (key.startsWith(prefix)) this.pending.delete(key);
+    }
   }
-  async read<T>(key: string, load: () => Promise<T>, policy?: { ttlMs: number; compressed: boolean }): Promise<T> {
+  async read<T>(
+    key: string,
+    load: () => Promise<T>,
+    policy?: { ttlMs: number; compressed: boolean },
+    scope = 'all',
+  ): Promise<T> {
     this.connectRedis();
     const version = this.version,
-      cacheKey = `${version}:${key}`,
+      generation = this.scopeVersions.get(scope) ?? 0,
+      cacheKey = `${version}:${scope}:${generation}:${key}`,
       cached = this.local.get(cacheKey);
     if (cached && cached.until > Date.now()) {
       // Retain frequently opened screens instead of evicting them by insertion order.
@@ -108,7 +130,7 @@ export class ReadCache {
         until = Date.now() + (policy?.ttlMs ?? READ_CACHE_TTL_MS);
       }
       if (value && typeof value === 'object' && 'preparing' in value && value.preparing === true) return value;
-      if (version === this.version) {
+      if (version === this.version && generation === (this.scopeVersions.get(scope) ?? 0)) {
         const serialized = serialize(value);
         const payload =
           policy?.compressed && serialized.byteLength > 2_000_000 && serialized.byteLength <= 16_000_000

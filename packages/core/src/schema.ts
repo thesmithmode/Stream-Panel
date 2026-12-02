@@ -5,7 +5,7 @@ import { viewerAdjustmentSchema } from './viewer-adjustment.js';
 import { donationFxSchema } from './donation-fx.js';
 import { overviewRevisionSchema } from './overview-revision.js';
 import { analyticsRevisionSchema } from './analytics-revisions.js';
-import { changeRevisionSchema } from './change-revisions.js';
+import { changeRevisionSchema, scopedCacheRevisionSchema } from './change-revisions.js';
 import { sharedIdentitySchema } from './shared-identity-schema.js';
 // Migration 1. All times are UTC epoch milliseconds; names are never unique identifiers.
 
@@ -685,5 +685,6 @@ export const schemaMigrations = [
   averageOnlineSchema,
   streamClipsSchema,
   followCooldownSchema,
+  scopedCacheRevisionSchema,
 ] as const;
 export const CURRENT_SCHEMA_VERSION = schemaMigrations.length;
