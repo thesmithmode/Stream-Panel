@@ -169,6 +169,18 @@ export class StoreClient {
     if (!isStoreMethod(method)) throw new Error('UNKNOWN_OPERATION');
     await this.ready;
     if (this.dead || (this.stopping && method !== 'close')) throw new Error('DB_WORKER_STOPPED');
+    // Reuse a ready rolling roster without queueing the preview behind a long analytical job.
+    const readyAnalytics = this.analyticsClient;
+    if (
+      this.lane === 'facts' &&
+      method === 'cachedStreamPreview' &&
+      readyAnalytics &&
+      !readyAnalytics.dead &&
+      readyAnalytics.queueStatus().pending === 0
+    ) {
+      const report = await readyAnalytics.call(...request);
+      if (report !== undefined) return report;
+    }
     if (
       this.lane === 'facts' &&
       this.path !== ':memory:' &&

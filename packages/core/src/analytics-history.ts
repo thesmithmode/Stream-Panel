@@ -840,6 +840,8 @@ export class AnalyticsHistory {
   cachedStreamPreview(options: AnalyticsOptions): Report | undefined {
     if (!options.streamPreview || !options.sessionId || options.panel) return;
     const { streamPreview: _preview, ...query } = options;
+    const core = this.rollingMembership(query, true);
+    if (!core.preparing) return this.sessionReport(core.options, true);
     const report = this.sessionReport({ ...query, rollingCore: undefined, corePeople: [] }, true);
     return report && { ...report, preparing: true, streamPreview: true };
   }

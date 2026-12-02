@@ -1,4 +1,5 @@
 import type { AnalyticsOptions } from '../../../packages/core/src/analytics.js';
+import { packClockActivity } from '../../../packages/core/src/clock-wire.js';
 import { calendarRange } from '../../../packages/core/src/stream-calendar.js';
 import { conditionalResponse } from './conditional-response.js';
 import type { FastifyInstance } from 'fastify';
@@ -176,10 +177,19 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
         });
       if (request.routeOptions.url === '/api/v1/analytics' && panel === 'audience' && !result.preparing) {
         const following = sessionId
-          ? await db.call('followingAnalytics', sessionId, botsFor(q))
-          : await db.call('followerChanges', result.filters.fromMs, result.filters.toMs, botsFor(q));
-        return conditionalResponse(request, reply, { ...result, following });
+          ? await db.call('followingAnalytics', sessionId, botsFor(q), false)
+          : await db.call('followerChanges', result.filters.fromMs, result.filters.toMs, botsFor(q), false);
+        return conditionalResponse(request, reply, {
+          ...result,
+          following: {
+            newFollowers: following.newFollowers,
+            unfollowers: following.unfollowers,
+            platforms: following.platforms,
+          },
+        });
       }
+      if (panel === 'time' && string(q.clockWire) === '1' && 'activityClock' in result && !result.preparing)
+        return conditionalResponse(request, reply, { ...result, activityClock: packClockActivity(result.activityClock) });
       return conditionalResponse(request, reply, result);
     });
   app.get('/api/v1/sessions/match', async (request, reply) => {
