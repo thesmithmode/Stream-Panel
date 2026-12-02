@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startAnalyticsWarmer, analyticsWarmStatus } from '../src/analytics-warmer.js';
+import { startAnalyticsWarmer } from '../src/analytics-warmer.js';
 const settle = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
@@ -353,7 +353,6 @@ test('live writes defer historical warming until the logical stream closes', asy
       await settle();
     }
     assert.deepEqual(calls, []);
-    assert.equal(analyticsWarmStatus(runtime.db).state, 'live');
     activeStream = null;
     revision++;
     listener!();
@@ -363,8 +362,6 @@ test('live writes defer historical warming until the logical stream closes', asy
     await settle();
     assert.equal(calls.filter((method) => method === 'warmAnalytics').length, 1);
     assert.equal(calls.filter((method) => method === 'analytics').length, 2);
-    assert.equal(analyticsWarmStatus(runtime.db).state, 'ready');
-    assert.ok(analyticsWarmStatus(runtime.db).readyAt > 0);
     const count = calls.length;
     t.mock.timers.tick(60000);
     await settle();

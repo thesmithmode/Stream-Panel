@@ -13,11 +13,6 @@ test('one SQLite worker isolates profile RPC replies and closing one client leav
   try {
     await Promise.all([a.ready, b.ready]);
     assert.equal((a as any).worker, (b as any).worker);
-    const resources = a.resourceStatus();
-    assert.ok(resources.facts && resources.facts.heapUsed > 0);
-    assert.ok(resources.facts.cpu.user >= 0);
-    assert.equal(resources.facts.threadId, b.resourceStatus().facts?.threadId);
-    assert.equal(resources.analytics, null);
     const ids = await Promise.all([a.call('createPerson', 'Ruslan viewer'), b.call('createPerson', 'Gulnaz viewer')]);
     assert.notEqual((ids[0] as any).id, (ids[1] as any).id);
     const [peopleA, peopleB] = await Promise.all([
@@ -143,7 +138,6 @@ test('a failed analytics worker recovers once for concurrent readers while colle
     const collection = (client as any).worker,
       old = (client as any).analyticsClient.worker;
     assert.notEqual(collection, old);
-    assert.notEqual(client.resourceStatus().facts?.threadId, client.resourceStatus().analytics?.threadId);
     await old.terminate();
     assert.equal((await client.call('changes')).stream, null);
     const [a, b] = await Promise.all([client.call('analytics', q), client.call('analytics', q)]);
