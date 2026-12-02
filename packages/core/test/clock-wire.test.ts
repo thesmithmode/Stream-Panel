@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { packClockActivity, unpackClockActivity } from '../src/clock-wire.js';
-import type { ClockActivity } from '../src/clock-activity.js';
+import { packClockActivity, unpackClockActivity, type ClockActivity } from '../src/clock-activity.js';
 
 test('clock wire round-trips precise minute, missing values, zeros, bots and exact minor units', () => {
   const rows: ClockActivity[] = [

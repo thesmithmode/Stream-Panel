@@ -1,5 +1,5 @@
 import { rememberResponse } from './response-equality';
-import { unpackClockActivity, type PackedClockActivity } from '../../../packages/core/src/clock-wire';
+import { unpackClockActivity, type PackedClockActivity } from '../../../packages/core/src/clock-activity';
 export { sameResponse, mergeResponseBlocks } from './response-equality';
 import { createProfileSelection } from './profile';
 

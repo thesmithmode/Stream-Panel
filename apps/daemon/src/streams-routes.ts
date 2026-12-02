@@ -1,5 +1,5 @@
 import type { AnalyticsOptions } from '../../../packages/core/src/analytics.js';
-import { packClockActivity } from '../../../packages/core/src/clock-wire.js';
+import { packClockActivity } from '../../../packages/core/src/clock-activity.js';
 import { calendarRange } from '../../../packages/core/src/stream-calendar.js';
 import { conditionalResponse } from './conditional-response.js';
 import type { FastifyInstance } from 'fastify';
