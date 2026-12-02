@@ -37,6 +37,7 @@ test('stable facts retain a day while implicit clock-driven reports retain bound
   for (const method of ['subscriberHistory', 'personOptions', 'personBot', 'donations', 'sessionCalendar'])
     assert.equal(readCachePolicy(method, [], now)?.ttlMs, 86400000);
   assert.equal(readCachePolicy('analytics', [{ toMs: now }], now)?.ttlMs, 30000);
+  assert.equal(readCachePolicy('analytics', [{ toMs: now - 30000 }], now)?.ttlMs, 300000);
   assert.equal(readCachePolicy('analytics', [{ toMs: now - 120000 }], now)?.ttlMs, 86400000);
   assert.equal(readCachePolicy('analytics', [{ toMs: now - 120000, rollingCore: true }], now)?.ttlMs, 300000);
   assert.equal(readCachePolicy('personFollowing', [], now)?.ttlMs, 300000);

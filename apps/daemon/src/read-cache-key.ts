@@ -53,9 +53,11 @@ export function readCachePolicy(method: string, args: readonly unknown[], now = 
     const options = args[0] as { toMs?: number; rollingCore?: boolean } | undefined;
     // Near-now requests move even without a write. Do not retain obsolete
     // polling keys for a whole day; the persistent SQLite facts remain reusable.
-    const moving = options?.toMs !== undefined && options.toMs >= now - 60000;
+    const to = options?.toMs;
+    const moving = typeof to === 'number' && Math.abs(to - now) < 1000;
+    const recent = typeof to === 'number' && to >= now - 60000;
     return {
-      ttlMs: moving ? READ_CACHE_TTL_MS : options?.rollingCore ? fiveMinutes : day,
+      ttlMs: moving ? READ_CACHE_TTL_MS : recent || options?.rollingCore ? fiveMinutes : day,
       compressed: true,
     };
   }
