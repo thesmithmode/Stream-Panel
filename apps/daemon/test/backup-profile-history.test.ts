@@ -188,11 +188,8 @@ test('lean archive removes disposable caches only and reconstructs the same anal
     const expected = store.analytics(query);
     const raw = new Database(path);
     try {
-      raw.prepare('INSERT INTO p_ruslan_analytics_fold_nodes VALUES(?,?,?)').run(
-        'disposable-fixture',
-        Buffer.alloc(1024 * 1024),
-        1024 * 1024,
-      );
+      const insert = raw.prepare('INSERT INTO p_ruslan_analytics_fold_nodes VALUES(?,?,?)');
+      insert.run('disposable-fixture', Buffer.alloc(1024 * 1024), 1024 * 1024);
     } finally {
       raw.close();
     }

@@ -396,7 +396,12 @@ export class StreamSessions {
       .all(sessionId) as Record<string, unknown>[];
   }
 
-  platformMissing(platform: 'twitch' | 'youtube', accountId: string, presentIds: string[], observedAtMs: number): boolean {
+  platformMissing(
+    platform: 'twitch' | 'youtube',
+    accountId: string,
+    presentIds: string[],
+    observedAtMs: number,
+  ): boolean {
     if (
       (platform !== 'twitch' && platform !== 'youtube') ||
       typeof accountId !== 'string' ||

@@ -81,7 +81,7 @@ export function startAnalyticsWarmer(
             includeBots,
             cfg.excludedBotLogins,
             cfg.twitch?.userId,
-            cfg.youtube?.userId,
+            cfg.youtube?.userId ?? cfg.youtubeAccountId,
           ]);
           // Following queries use the exact requested period. Speculative moving
           // windows would enqueue expensive reads even when the facts are unchanged.
