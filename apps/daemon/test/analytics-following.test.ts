@@ -38,3 +38,23 @@ test('audience response includes following before rendering and validates follow
     await app.close();
   }
 });
+
+test('time panel negotiates a lossless compact clock without changing the default API', async () => {
+  const app = Fastify();
+  const activityClock = [{ day: 'пн', minute: 17, totals: [4], durations: [60000] }];
+  registerStreamsRoutes(
+    app,
+    { call: async () => ({ activityClock, preparing: false }) } as any,
+    { value: { excludedBotLogins: [] } } as any,
+  );
+  try {
+    const path = '/api/v1/analytics?panel=time&from=100&to=200';
+    const normal = await app.inject(path);
+    assert.deepEqual(normal.json().activityClock, activityClock);
+    const compact = await app.inject(path + '&clockWire=1');
+    assert.equal(compact.statusCode, 200);
+    assert.deepEqual(compact.json().activityClock, [['пн', 17, [4], [60000], null, null, null, null, null]]);
+  } finally {
+    await app.close();
+  }
+});

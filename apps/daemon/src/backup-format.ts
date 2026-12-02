@@ -63,15 +63,20 @@ function compact(path: string) {
     validateSnapshot(db);
     const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
     let changed = false;
-    db.transaction(() => {
-      for (const prefix of ['', ...PROFILES.map((profile) => 'p_' + profile + '_')])
-        for (const name of derived) {
-          const table = prefix + name;
-          if (exists.get(table)) changed = db.prepare('DELETE FROM ' + table).run().changes > 0 || changed;
-        }
-    })();
-    if (changed) db.exec('VACUUM');
-    validateSnapshot(db);
+    try {
+      db.transaction(() => {
+        for (const prefix of ['', ...PROFILES.map((profile) => 'p_' + profile + '_')])
+          for (const name of derived) {
+            const table = prefix + name;
+            if (exists.get(table)) changed = db.prepare('DELETE FROM ' + table).run().changes > 0 || changed;
+          }
+      })();
+      if (changed) db.exec('VACUUM');
+    } catch {
+      // Optimization must not prevent a verified backup, e.g. if VACUUM runs out of disk.
+      console.warn('BACKUP_COMPACTION_SKIPPED');
+    }
+    if (changed) validateSnapshot(db);
   } finally {
     db.close();
   }
@@ -84,16 +89,18 @@ export function compactBackupSnapshot(path: string): Promise<void> {
       workerData: { path, backupSnapshot: true },
       resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8 },
     });
-    let failure: Error | undefined;
+    let failure: Error | undefined,
+      completed = false;
     worker.on('message', (message: string) => {
-      if (message !== 'ok') failure = new Error(message);
+      if (message === 'ok') completed = true;
+      else failure = new Error(message);
     });
     worker.once('error', (error) => {
       failure = error;
     });
     worker.once('exit', (code) => {
       if (failure) reject(failure);
-      else if (code !== 0) reject(new Error('BACKUP_COMPACTION_FAILED'));
+      else if (code !== 0 || !completed) reject(new Error('BACKUP_COMPACTION_FAILED'));
       else resolve();
     });
   });
