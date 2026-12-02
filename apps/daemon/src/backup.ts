@@ -9,8 +9,13 @@ import { createReadStream } from 'node:fs';
 import { BACKUP_STREAM_MAX_SIZE, sealBackupFile, openBackupFile } from './backup-stream.js';
 import { join, resolve } from 'node:path';
 import { PROFILES } from '../../../packages/core/src/profiles.js';
-import { BACKUP_BLOB_MAX_SIZE, openBackup, sealBackup, validateSnapshot } from './backup-format.js';
-import { compactBackupSnapshot } from './backup-compaction.js';
+import {
+  BACKUP_BLOB_MAX_SIZE,
+  compactBackupSnapshot,
+  openBackup,
+  sealBackup,
+  validateSnapshot,
+} from './backup-format.js';
 export { openBackup, sealBackup, validateSnapshot };
 export { restoreBackup, restoreBackupFile } from './backup-restore.js';
 
@@ -444,7 +449,6 @@ export class BackupService {
       const check = new Database(snapshot, { readonly: true });
       let signature: string;
       try {
-        validateSnapshot(check);
         signature = schemaSignature(check);
       } finally {
         check.close();

@@ -55,7 +55,7 @@
         >{/if}</div
     >
   </div>
-  <p class="small muted">Копия каждые 24 часа. Храним 7 дневных и 3 более старые недельные точки за 30 дней.</p>
+  <p class="small muted">Ежедневная копия в 04:00 МСК. Храним 7 дневных и 3 более старые недельные точки за 30 дней.</p>
   {#if status.pendingUploads}<p class="small notice"
       >Ожидают загрузки: {status.pendingUploads}.{#if status.nextRetryAt}
         Следующая попытка: {date(status.nextRetryAt)}.{/if} Эти копии защищены от удаления.</p
@@ -74,8 +74,9 @@
       ></article
     >
   {/each}
-  {#if !busy && !error && !configured}<p class="small muted">Резервное копирование не настроено</p
-    >{:else if !busy && !error && !files.length}<p class="small muted">Сохранённых файлов пока нет</p>{/if}
+  {#if !busy && !error && !files.length}<p class="small muted"
+      >{configured ? 'Сохранённых файлов пока нет' : 'Резервное копирование не настроено'}</p
+    >{/if}
   <BackupRestore available={status.restoreAvailable ?? false} />
 </div>
 
