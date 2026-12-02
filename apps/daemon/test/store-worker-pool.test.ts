@@ -378,8 +378,38 @@ test('donor nickname metadata invalidates a peer cache immediately without repea
         transport: 'rest',
         payload: { amountMinor: '100', currency: 'RUB' },
       });
-    const x = (await ingest(a)).personId!,
-      y = (await ingest(b)).personId!;
+    const viewer = async (client: StoreClient, id: string, name: string) =>
+      (
+        await client.call('ingest', {
+          source: 'twitch',
+          accountId: 'owner',
+          externalId: 'chat-' + id,
+          type: 'chat.message',
+          actor: { externalId: id, displayName: name },
+          occurredAtMs: at,
+          receivedAtMs: at,
+          sourceTime: null,
+          timeQuality: 'provider',
+          transport: 'eventsub',
+          payload: { text: 'hi' },
+        })
+      ).personId!;
+    // A nickname alone is not a shared identity group. Establish the same
+    // confirmed account links as the shared-identities regression fixture.
+    const first = await viewer(a, '400', 'owner_of_nick'),
+      donor = (await ingest(a)).personId!;
+    await a.call(
+      'merge',
+      donor,
+      first,
+      (await a.call('personMetadata', donor)).revision,
+      (await a.call('personMetadata', first)).revision,
+      at,
+    );
+    await viewer(b, '400', 'owner_of_nick');
+    await ingest(b);
+    const x = await viewer(a, '401', 'real_donor'),
+      y = await viewer(b, '401', 'real_donor');
     await a.call('bindDonorNickname', x, 'SharedNick', (await a.call('personMetadata', x)).revision, at);
     assert.deepEqual(await b.call('donorBindings', y), [{ key: 'sharednick', name: 'SharedNick', at }]);
     const calls = b.queueStatus().operations.donorBindings!.calls;
