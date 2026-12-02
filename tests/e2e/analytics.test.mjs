@@ -1,6 +1,10 @@
 import { refreshData } from '../helpers/navigation.mjs';
 import { navigate, setFilter, openFilters, closeFilters, clockSettings } from '../helpers/navigation.mjs';
-import { clockActivitySeries, clockDonationSeries, unpackClockActivity } from '../../dist/packages/core/src/clock-activity.js';
+import {
+  clockActivitySeries,
+  clockDonationSeries,
+  unpackClockActivity,
+} from '../../dist/packages/core/src/clock-activity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
