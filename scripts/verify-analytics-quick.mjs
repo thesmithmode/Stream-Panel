@@ -10,9 +10,7 @@ try {
   const schemas = db.prepare('SELECT profile,version FROM sp_profile_schema ORDER BY profile').all();
   for (const profile of ['ruslan', 'gulnaz']) {
     if (!schemas.some((row) => row.profile === profile && row.version > 0)) throw Error('ANALYTICS_SCHEMA_MISSING');
-    const active = !!db
-      .prepare(`SELECT 1 FROM p_${profile}_sessions WHERE ended_at_ms IS NULL LIMIT 1`)
-      .get();
+    const active = !!db.prepare(`SELECT 1 FROM p_${profile}_sessions WHERE ended_at_ms IS NULL LIMIT 1`).get();
     if (active) {
       console.log(JSON.stringify({ analyticsQuick: true, profile, active, skipped: true }));
       continue;
