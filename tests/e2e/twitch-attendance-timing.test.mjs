@@ -206,6 +206,7 @@ test(
   async () => {
     const app = await application();
     let browser;
+    const timingGate = Promise.withResolvers();
     try {
       app.configuration.value.analyticsSettings = {
         ...app.configuration.value.analyticsSettings,
@@ -254,6 +255,12 @@ test(
 
       browser = await launchBrowser();
       const page = await browser.newPage({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(8_000);
+      let timingCalls = 0;
+      await page.route('**/attendance-timing/*', async (route) => {
+        if (++timingCalls > 1) await timingGate.promise;
+        await route.continue();
+      });
       await goto(page, app.bootstrap());
       await page.getByRole('button', { name: 'Стримы', exact: true }).click();
       await page.locator(`[data-session-id="${session}"] .stream-open`).click();
@@ -277,14 +284,39 @@ test(
       );
       await assertUiLayout(page);
 
+      const before = await app.db.call('changes', session);
+      await app.db.call('ingest', {
+        source: 'donationalerts',
+        accountId: '42',
+        externalId: 'unrelated-donation',
+        type: 'donation',
+        actor: { externalId: 'name:donor', displayName: 'Donor' },
+        occurredAtMs: start + 230_000,
+        receivedAtMs: start + 230_000,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'centrifugo',
+        payload: { amountMinor: '10000', currency: 'RUB' },
+      });
+      const after = await app.db.call('changes', session);
+      assert.notEqual(after.stream.revision, before.stream.revision);
+      assert.notEqual(after.versions.people, before.versions.people);
+      assert.equal(after.stream.activityRevision, before.stream.activityRevision);
       const [source] = await app.db.call('persons', 'Alt');
       const [target] = await app.db.call('persons', 'Viewer');
       await app.db.call('merge', source.id, target.id, source.revision, target.revision, Date.now());
+      const merged = await app.db.call('changes', session);
+      assert.notEqual(merged.stream.activityRevision, after.stream.activityRevision);
+      const refreshTiming = page.waitForRequest((r) => r.url().includes('/attendance-timing/'));
       await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await refreshTiming;
+      assert.equal(await intervals.getByRole('link', { name: /Последнее обнаружение, 3:05/ }).count(), 1);
+      timingGate.resolve();
       await intervals.getByRole('link', { name: /Последнее обнаружение, 4:05/ }).waitFor();
       assert.equal(await intervals.getByRole('link', { name: /Последнее обнаружение, 3:05/ }).count(), 0);
       assert.equal(await intervals.getByRole('link', { name: /Последнее обнаружение, 1:05/ }).count(), 1);
     } finally {
+      timingGate.resolve();
       await browser?.close();
       await app.close();
     }

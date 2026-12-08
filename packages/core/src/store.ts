@@ -289,9 +289,14 @@ export class StreamStore {
     const stream = selected
       ? (this.reads
           .prepare(
-            'SELECT s.id,s.ended_at_ms endedAt,coalesce((SELECT sum(v.activity+v.money) FROM analytics_fact_versions v WHERE v.session_id=s.id OR v.session_id IN(SELECT member_id FROM session_groups WHERE group_id=s.id)),0) revision FROM sessions s WHERE s.id=?',
+            `SELECT s.id,s.ended_at_ms endedAt,coalesce(sum(v.activity+v.money),0) revision,
+               coalesce(sum(v.activity),0) activityRevision
+             FROM sessions s LEFT JOIN analytics_fact_versions v
+               ON v.session_id=s.id OR v.session_id IN(SELECT member_id FROM session_groups WHERE group_id=s.id)
+             WHERE s.id=? GROUP BY s.id`,
           )
-          .get(selected) as { id: string; endedAt: number | null; revision: number } | undefined)
+          .get(selected) as
+          { id: string; endedAt: number | null; revision: number; activityRevision: number } | undefined)
       : undefined;
     return { versions, activeStream: active?.id ?? null, stream: stream ?? null };
   }

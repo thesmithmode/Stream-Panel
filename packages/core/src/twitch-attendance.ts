@@ -34,12 +34,12 @@ export function attendanceRuns(
           message === undefined
             ? Math.floor((previous.at + poll.at) / 2)
             : Math.max(previous.at, Math.min(poll.at, message - MESSAGE_LEAD));
-      } else if (runs.length === 0) {
-        // A message can confirm presence before the first usable positive poll,
-        // even when there is no reliable negative poll to estimate a midpoint.
-        const from = Math.max(partStart, poll.at - MAX_POLL_GAP, (lastAbsent ?? -1) + 1);
+      } else {
+        // Use chat evidence on any new visit, without inferring a midpoint across a gap.
+        const priorBoundary = Math.max(lastAbsent ?? -1, runs.at(-1)?.last ?? -1);
+        const from = Math.max(partStart, poll.at - MAX_POLL_GAP, priorBoundary + 1);
         const message = from <= poll.at ? firstMessage(from, poll.at) : undefined;
-        if (message !== undefined) join = Math.max(partStart, lastAbsent ?? partStart, message - MESSAGE_LEAD);
+        if (message !== undefined) join = Math.max(partStart, priorBoundary, message - MESSAGE_LEAD);
       }
       run = { join, first: poll.at, last: poll.at };
       runs.push(run);

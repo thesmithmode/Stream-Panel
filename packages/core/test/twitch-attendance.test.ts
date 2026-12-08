@@ -40,7 +40,7 @@ test('missing, partial and late polls do not imply absence or justify backdating
       ],
       0,
       (from, to) => {
-        assert.deepEqual([from, to], [2001, 65_000]);
+        assert.deepEqual([from, to], to === 65_000 ? [2001, 65_000] : [190_001, 310_001]);
         return undefined;
       },
     ),
@@ -67,6 +67,20 @@ test('the first sighting checks preceding messages only within a bounded part-lo
     })[0]?.join,
     300_000,
   );
+});
+
+test('an early message refines a repeat visit after a failed poll without a synthetic midpoint', () => {
+  const polls = [poll(65_000, 1), poll(125_000, 0), poll(155_000, 0, 'failed'), poll(185_000, 1)];
+  const run = attendanceRuns(polls, 0, (from, to) => {
+    if (to !== 185_000) return undefined;
+    assert.equal(from, 125_001);
+    return 170_000;
+  });
+  assert.deepEqual(
+    run.map(({ join }) => join),
+    [65_000, 160_000],
+  );
+  assert.equal(attendanceRuns(polls, 0, () => undefined)[1]?.join, 185_000);
 });
 
 test('stored Twitch observations and message timestamps resolve separately for each part of a grouped stream', () => {

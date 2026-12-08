@@ -877,8 +877,8 @@
               {summary}
               {sessionFilter}
               attendanceRevision={changes?.requestedSession === sessionFilter
-                ? `${changes.stream?.revision ?? 0}:${changes.versions.people ?? 0}`
-                : '0:0'}
+                ? (changes.stream?.activityRevision ?? 0)
+                : 0}
               {profile}
               twitchIntervalTime={status.twitchIntervalTime ??
                 status.config.analyticsSettings?.twitchIntervalTime ??

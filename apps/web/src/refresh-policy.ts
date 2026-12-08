@@ -3,7 +3,7 @@ export interface Changes {
   versions: Record<string, number>;
   activeStream: string | null;
   requestedSession?: string | null;
-  stream: { id: string; endedAt: number | null; revision: number } | null;
+  stream: { id: string; endedAt: number | null; revision: number; activityRevision?: number } | null;
   connectionRevision: string;
   dataEpoch?: string;
   checkedAt?: number;

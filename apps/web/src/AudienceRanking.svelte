@@ -46,7 +46,7 @@
     streamStart?: number;
     streamEnd?: number;
     streamDurationMs?: number;
-    timing?: { profile: string; sessionId: string; live: boolean; revision: string } | undefined;
+    timing?: { profile: string; sessionId: string; live: boolean; revision: number } | undefined;
   } = $props();
   const id = $props.id();
   let classificationProfile = '';
@@ -119,7 +119,7 @@
     }
   }
   const timingController = new AbortController();
-  const timingRequests = new Map<string, { revision: string; live: boolean }>();
+  const timingRequests = new Map<string, { revision: number; live: boolean }>();
   let timingRuns = $state.raw<Record<string, TwitchAttendanceRun[]>>({});
   let recordings = $state.raw<TwitchRecording[]>([]);
   let timeNow = $state(Date.now());
@@ -171,12 +171,7 @@
     if (prior?.revision === scope.revision && prior.live === scope.live) return;
     const request = { revision: scope.revision, live: scope.live };
     timingRequests.set(personId, request);
-    // Don't present an earlier poll as the final/latest sighting while refreshing.
-    if (timingRuns[personId]) {
-      const next = { ...timingRuns };
-      delete next[personId];
-      timingRuns = next;
-    }
+    // Keep the last successful result until its replacement arrives.
     void api<TwitchAttendanceRun[]>(
       `sessions/${encodeURIComponent(scope.sessionId)}/attendance-timing/${encodeURIComponent(personId)}`,
       undefined,
