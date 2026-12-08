@@ -69,6 +69,7 @@ export async function api<T = unknown>(
   body?: unknown,
   signal?: AbortSignal,
   profile: string = getProfile(),
+  invalidateOnWrite = true,
 ): Promise<T> {
   const conditionalKey = JSON.stringify([profile, path]),
     retained = body === undefined ? validators.get(conditionalKey) : undefined;
@@ -112,7 +113,7 @@ export async function api<T = unknown>(
     ...(signal ? { signal } : {}),
   });
 
-  if (body !== undefined) {
+  if (body !== undefined && invalidateOnWrite) {
     revisions.set(profile, getDataRevision(profile) + 1);
     for (const [key, value] of validators)
       if (JSON.parse(key)[0] === profile) {

@@ -84,6 +84,8 @@ export const storeOperations = {
   events: 'cached',
   recentEvents: 'read',
   streamClips: 'read',
+  twitchAttendanceParts: 'read',
+  twitchAttendanceRuns: 'read',
   saveStreamClip: 'write',
   purgeRecentEvents: 'maintenance',
   summary: 'cached',

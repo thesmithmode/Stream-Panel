@@ -12,9 +12,12 @@ export interface Tokens {
   /** Persisted terminal YouTube authorization failure; only a new OAuth grant clears it. */
   youtubeAuthBlocked?: string;
 }
+export type TwitchIntervalTime = 'clock' | 'elapsed';
 export interface Config {
   version: 1;
   analyticsSettings?: AnalyticsSettings;
+  // Keep presentation state outside the old, strictly validated analytics rules.
+  twitchIntervalTime?: TwitchIntervalTime;
   coreAttendance80Applied?: boolean;
   daMoscowTimeConfirmed?: boolean; // Legacy display confirmation; not an API clock.
   daApiUtcClockApplied?: boolean;
@@ -60,13 +63,25 @@ export class Configuration {
       const saved = JSON.parse(await readFile(join(this.dir, 'secrets.json'), 'utf8')) as Config;
       if (saved.version !== 1) throw new Error('UNSUPPORTED_CONFIG');
       this.value = { ...defaults, ...saved };
-      this.value.analyticsSettings = analyticsSettings(this.value.analyticsSettings);
+      const storedRules = saved.analyticsSettings;
+      const hasLegacyMode = !!storedRules && Object.hasOwn(storedRules, 'twitchIntervalTime');
+      if (hasLegacyMode) {
+        const { twitchIntervalTime, ...rules } = storedRules as AnalyticsSettings & { twitchIntervalTime?: unknown };
+        this.value.analyticsSettings = analyticsSettings(rules);
+        if (
+          this.value.twitchIntervalTime === undefined &&
+          (twitchIntervalTime === 'clock' || twitchIntervalTime === 'elapsed')
+        )
+          this.value.twitchIntervalTime = twitchIntervalTime;
+      } else {
+        this.value.analyticsSettings = analyticsSettings(storedRules);
+      }
       // One-time upgrade for both existing profile configurations; subsequent custom values persist.
       if (!saved.coreAttendance80Applied) {
         this.value.analyticsSettings.regularThresholdPercent = 80;
         this.value.coreAttendance80Applied = true;
-        await this.save();
       }
+      if (!saved.coreAttendance80Applied || hasLegacyMode) await this.save();
       this.value.youtubeAccountId = this.value.youtube?.userId ?? this.value.youtubeAccountId ?? '';
       this.value.chattersPollSeconds = clampChattersPollSeconds(this.value.chattersPollSeconds);
       this.value.excludedBotLogins = Array.isArray(this.value.excludedBotLogins)
@@ -121,6 +136,7 @@ export class Configuration {
       hasYoutubeSecondarySecret: !!this.value.youtubeSecondaryClientSecret,
       hasYoutubeSecret: !!this.value.youtubeClientSecret,
       analyticsSettings: analyticsSettings(this.value.analyticsSettings),
+      twitchIntervalTime: this.value.twitchIntervalTime ?? 'clock',
       twitchClientId: this.value.twitchClientId,
       daClientId: this.value.daClientId,
       hasDaSecret: !!this.value.daClientSecret,

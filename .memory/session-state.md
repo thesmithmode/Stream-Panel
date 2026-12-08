@@ -1,29 +1,11 @@
-# Состояние проекта 2026-10-10
-- Актуальный код получен из GitHub: dev fe651b9; main 8c9f1c9. Локальная рабочая копия была чистой.
-- Старая feature-ветка полностью входила в dev, удалена после проверки ancestry; остались main/dev. Старый stash сохранён отдельно, не применять целиком.
-- Пользователь поручил завершить проект и настроить main CI/CD на большом RackNerd с приватным HTTPS, без вреда соседним службам. Aeza и удалённый второй RackNerd не использовать.
-- RackNerd обследован read-only: Ubuntu24, RAM3.4GiB/available2GiB, диск16GiB free; существующий Traefik80/443/file-provider/private bridge. Stream Panel пока не установлен.
-- Production environment уже ограничен main; SSH/accounts/backup Secrets присутствуют, Supabase service key отсутствует. Предложен первый выпуск с шифрованными локальными копиями, cloud включается отдельно.
-- Удалена локальная deb-сборка; CI собирает обязательный server bundle. Deploy/bootstrap скачивают один неизменяемый архив из успешного CI точного main SHA, проверяют header/checksum.
-- Receiver очищает неудачную новую версию после безопасного отката и ограничивает снимки; failed rollback сохраняет maintenance/evidence. Повторный активный SHA требует healthcheck.
-- Luna добавили адресные regression/coverage tests, root перепроверил и исправил ошибочные предположения. Проверки TypeScript и Svelte проходят; tests запускаются только GitHub Actions.
-- Последний удалённый CI fe651b9: тестовые сегменты и operations success, gate failure по branches93.91<95. Новый код ещё ожидает CI; main/bootstrap/deploy пока не выполнены.
-- GitHub команды запускать только вне sandbox. Локальный gh авторизован repo без workflow scope; серверный штатный gh доступен. Токены не извлекать и не переносить.
-- CI38040105468 terminal failure: server bundle/integration success; operations root-owned fixture permissions, unit YouTube malformed moderation deleting anonymous audit, E2E badge name assertion. Исправлены фикстуры и assertion; устранён реальный rootcause удаления всех YouTube author_id пустых при malformed ban. Новый CI ожидается.
-- CI38040535971 terminal: все тесты/ops/server-bundle success, coverage lines99.59/functions95.63/branches94.11 failure. Дополнены edge/UI неизвестная история regressions. Legacy importer переносит schema1..11. Backup fsync+read/decrypt/hash до ротации; cloud GET ciphertext hash beforeDELETE. Rollback проверяет FK и готовит replacement до atomic replace, failure сохраняет DB и maintenance. Bootstrap проверяет восстановление шифрованной копии вне сервера и сохраняет ciphertext GitHub artifact90дней.
-- CI38041069563 terminal: unit/integration/operations/server-bundle success; единственный failure нового E2E был assertion до отрисовки detail grid, добавлено ожидание заголовка/первой минуты без ослабления1440 unknown assertion. Ключи/приватные исходные файлы перенесены из проекта во внешний приватный SSH-каталог, Git их никогда не отслеживал.
-- CI38041267737 terminal: unit/integration/operations/bundle success; новый E2E fixture отсутствовал обязательный donations:{} и template Object.entries бросал error при выборе карточки. Исправлена fixture согласно actual API contract; production UI не изменён.
-- CI38041445260 terminal: прочие сегменты success; detail fixture assertions прошли, source-change response зависал с fakeclock. Новый сценарий не тестирует часы, переведён на реальный debounce/response без fakeclock; основной clock/regression analytics сохранён.
-- CI38041738541 terminal: повторный mock sourcechange не давал response даже с реальным временем. Пересмотрена организация fixtures: независимые снимки истории монтируются при входе в Analytics, фильтры уже проверяет основной real-server E2E. Все assertions unknown/large audience сохранены, pageerrors проверяются перед переходами.
-- Dev CI38041953949 и main CI38042164614 success: lines99.57/functions95.81/branches95.23. Main bcc3613 exact dev tree squash. Bootstrap38042297055 failure после создания собственных объектов: receiver readline100 обрезал106byteheader. Добавлены bounded header parser regression и обновление trusted receiver после resume identity validation. Серверных БД/токенов до первого запуска не найдено; Twitch/DA требуют credentials/OAuth. Исправление доставки ожидает CI.
-- Bootstrap38043342470 установил приложение и проверил offserver restore encrypted checkpoint, public HTTPS504: UFWactiveonlySSH22 блокировал proxy172.21.0.2 -> app172.21.0.1:47831. Добавлено узкое idempotent правило после identity validation; чужие правила/services не изменяются. ОжидаетGitHubCI. Из старого сообщения получены только publicTwitchClientID/DAClientID; actualtokens/secret/14donationDB ищутся в прежней VM.
-- Main CI и bootstrap завершены успешно; исправление узкого правила прокси проверено живым HTTPS. Последний обычный GitHub Deploy server завершён успешно; автодеплой main включён. Проверены парольный вход, закрытый API, CSRF и отзыв сессии.
-- Владелец подключил Twitch; DA не подключён: в поле Client Secret был введён адрес callback. Настоящий секрет вводится через панель, Redirect URI настраивается отдельно в кабинете DA. На сервере записанных стримов пока нет; история прежней установки не найдена.
-- Свежая шифрованная копия с OAuth Twitch сохранена на сервере и вне репозитория на ПК; расшифровка проверена. Supabase Storage-копии отключены до предоставления серверного ключа; старые данные Supabase не трогать.
-- Ревью dev: добавлена проверка URL вместо Client Secret до остановки сбора/сохранения; постоянные ошибки DA требуют нового входа без бесконечных повторов, временные ошибки сохраняют retry; неполные OAuth-ответы не затирают старые токены. Configuration сохраняет файл и каталог с fsync. Новые regression-проверки ожидают CI.
-- CI первого исправления: unit/integration/operations/bundle success, E2E failed из-за смены подписи Client secret; подпись возвращена без удаления пояснения. Новая работа dev: потоковый SPBK2 для БД >40MiB, локальный ceiling 2GiB и резерв свободного диска, совместимость SPBK1, большие скачивания/restore потоками. Облако >48MiB явно partial с сохранением локальной копии. Helper и интеграция перепроверены root и независимыми ревью; случайное имя staging проверки предотвращает зависание после crash. Требуется CI до объявления готовности.
+# Карта памяти Stream Panel
 
-# Предпочтения пользователя 2026-11-03
+## Действующие предпочтения
 - Код Stream Panel всегда сначала искать в GitHub: thesmithmode/Stream-Panel. Не просить ссылку, пока не проверен подключённый GitHub.
 - UI: минимализм, без лишних надписей; переиспользовать существующие компоненты и расчёты.
 - Выбор 30/90/180 дней относится только к расчёту ядра; по умолчанию 90. Селект рядом с порогом в настройках профиля. Период отображаемой статистики и контролы аналитики/людей не менять.
+
+## Где искать по задаче
+- Правила тестов, CI и выпуска: [AGENTS.md](../AGENTS.md). Состояние CI, SHA и продакшена проверяй заново, не бери их из старой сессии.
+- Хронология архитектурных решений и диагностик: [development-checkpoint.md](../docs/development-checkpoint.md). Ищи конкретный заголовок по симптомам; не читай документ целиком.
+- Старые снимки окружения, проверки и изменения: [сессия от 10 октября 2026](history/session-2026-10-10.md). Это архив, не текущие инструкции и не разрешение на действия с VPS.
