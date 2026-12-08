@@ -2,7 +2,6 @@ export const defaultAnalyticsSettings = {
   regularThresholdPercent: 80,
   coreWindowDays: 90,
   includeBots: false,
-  twitchIntervalTime: 'clock' as 'clock' | 'elapsed',
   highlightBots: true,
   highlightHumans: true,
   minSessions: 3,
@@ -15,11 +14,10 @@ export const defaultAnalyticsSettings = {
 export type AnalyticsSettings = typeof defaultAnalyticsSettings;
 /** Presentation preferences must not create another historical report variant. */
 export function analyticsCalculationSettings(input?: unknown) {
-  const { includeBots, highlightBots, highlightHumans, twitchIntervalTime, ...rules } = analyticsSettings(input);
+  const { includeBots, highlightBots, highlightHumans, ...rules } = analyticsSettings(input);
   void includeBots;
   void highlightBots;
   void highlightHumans;
-  void twitchIntervalTime;
   return rules;
 }
 /** Explicit request mode overrides the persistent setting; ownership filters stay active. */
@@ -54,8 +52,6 @@ export function analyticsSettings(input: unknown = {}): AnalyticsSettings {
   }
   for (const key of ['includeBots', 'highlightBots', 'highlightHumans'] as const)
     if (typeof value[key] !== 'boolean') throw Error('INVALID_ANALYTICS_SETTINGS');
-  if (value.twitchIntervalTime !== 'clock' && value.twitchIntervalTime !== 'elapsed')
-    throw Error('INVALID_ANALYTICS_SETTINGS');
   if (![30, 90, 180].includes(value.coreWindowDays)) throw new Error('INVALID_ANALYTICS_SETTINGS');
   if (!['either', 'both', 'frequency'].includes(value.coreRule) || typeof value.timezone !== 'string')
     throw new Error('INVALID_ANALYTICS_SETTINGS');

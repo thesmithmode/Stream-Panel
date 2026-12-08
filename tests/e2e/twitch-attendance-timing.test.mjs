@@ -121,10 +121,7 @@ test(
     let browser;
     let archiveCalls = 0;
     try {
-      app.configuration.value.analyticsSettings = {
-        ...app.configuration.value.analyticsSettings,
-        twitchIntervalTime: 'elapsed',
-      };
+      app.configuration.value.twitchIntervalTime = 'elapsed';
       app.configuration.value.twitch = {
         userId: '42',
         access: 'test',
@@ -208,10 +205,7 @@ test(
     let browser;
     const timingGate = Promise.withResolvers();
     try {
-      app.configuration.value.analyticsSettings = {
-        ...app.configuration.value.analyticsSettings,
-        twitchIntervalTime: 'elapsed',
-      };
+      app.configuration.value.twitchIntervalTime = 'elapsed';
       app.configuration.value.twitch = {
         userId: '42',
         access: 'test',
