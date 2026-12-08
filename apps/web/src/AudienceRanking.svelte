@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    attendanceInterval,
+    attendanceIntervals,
     elapsedTime,
     recordingLink,
     type TwitchAttendanceRun,
@@ -46,7 +46,7 @@
     streamStart?: number;
     streamEnd?: number;
     streamDurationMs?: number;
-    timing?: { profile: string; sessionId: string; live: boolean; revision: number } | undefined;
+    timing?: { profile: string; sessionId: string; live: boolean; revision: string } | undefined;
   } = $props();
   const id = $props.id();
   let classificationProfile = '';
@@ -119,7 +119,7 @@
     }
   }
   const timingController = new AbortController();
-  const timingRequests = new Map<string, { revision: number | 'ended' }>();
+  const timingRequests = new Map<string, { revision: string; live: boolean }>();
   let timingRuns = $state.raw<Record<string, TwitchAttendanceRun[]>>({});
   let recordings = $state.raw<TwitchRecording[]>([]);
   let timeNow = $state(Date.now());
@@ -167,9 +167,9 @@
   }
 
   function loadTiming(personId: string, scope: NonNullable<typeof timing>) {
-    const revision = scope.live ? scope.revision : 'ended';
-    if (timingRequests.get(personId)?.revision === revision) return;
-    const request = { revision } as const;
+    const prior = timingRequests.get(personId);
+    if (prior?.revision === scope.revision && prior.live === scope.live) return;
+    const request = { revision: scope.revision, live: scope.live };
     timingRequests.set(personId, request);
     // Don't present an earlier poll as the final/latest sighting while refreshing.
     if (timingRuns[personId]) {
@@ -396,27 +396,31 @@
                             ></small
                           >
                           {#if timing && span.kind === 'observed'}
-                            {@const points = attendanceInterval(span.from, span.to, timingRuns[person.id] ?? [])}
-                            <span class="interval-range elapsed-range">
-                              {#each points as point, index}
-                                {@const label = elapsedTime(point.at, streamStart)}
-                                {@const link = recordingLink(point, recordings, timeNow)}
-                                {#if index > 0}<span aria-hidden="true"> — </span>{/if}
-                                {#if link}
-                                  <a
-                                    href={link.href}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    aria-label={`${index === 0 ? 'Начало интервала' : 'Последнее обнаружение'}, ${label}, открыть запись Twitch`}
-                                    onclick={(event) => {
-                                      if (Date.now() >= link.expires) {
-                                        event.preventDefault();
-                                        checkRecordingTime();
-                                      }
-                                    }}>{label}</a
-                                  >
-                                {:else if point.streamId}<span>{label}</span>
-                                {:else}<span aria-label={`Округлённая граница интервала, ${label}`}>≈{label}</span>{/if}
+                            <span class="elapsed-intervals">
+                              {#each attendanceIntervals(span.from, span.to, timingRuns[person.id] ?? []) as points}
+                                <span class="interval-range elapsed-range">
+                                  {#each points as point, index}
+                                    {@const label = elapsedTime(point.at, streamStart)}
+                                    {@const link = recordingLink(point, recordings, timeNow)}
+                                    {#if index > 0}<span aria-hidden="true"> — </span>{/if}
+                                    {#if link}
+                                      <a
+                                        href={link.href}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        aria-label={`${index === 0 ? 'Начало интервала' : 'Последнее обнаружение'}, ${label}, открыть запись Twitch`}
+                                        onclick={(event) => {
+                                          if (Date.now() >= link.expires) {
+                                            event.preventDefault();
+                                            checkRecordingTime();
+                                          }
+                                        }}>{label}</a
+                                      >
+                                    {:else if point.streamId}<span>{label}</span>
+                                    {:else}<span aria-label={`Округлённая граница интервала, ${label}`}>≈{label}</span
+                                      >{/if}
+                                  {/each}
+                                </span>
                               {/each}
                             </span>
                           {:else}
@@ -638,6 +642,10 @@
     padding: 0 12px 8px;
     font-size: 12px;
     color: var(--muted);
+  }
+  .elapsed-intervals {
+    display: grid;
+    min-width: 0;
   }
   .elapsed-range > span {
     display: inline-block;

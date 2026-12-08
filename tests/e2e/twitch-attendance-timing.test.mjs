@@ -199,3 +199,94 @@ test(
     }
   },
 );
+
+test(
+  'rounded Twitch minutes keep separate visits and disclosed historical timings follow a person merge',
+  { timeout: 60000 },
+  async () => {
+    const app = await application();
+    let browser;
+    try {
+      app.configuration.value.analyticsSettings = {
+        ...app.configuration.value.analyticsSettings,
+        twitchIntervalTime: 'elapsed',
+      };
+      app.configuration.value.twitch = {
+        userId: '42',
+        access: 'test',
+        refresh: 'test',
+        expiresAt: Date.now() + 3600000,
+        scopes: [],
+      };
+      app.twitch.api = async (path) => ({
+        data: path.startsWith('videos?') ? [{ id: '300', user_id: '42', stream_id: '200', type: 'archive' }] : [],
+      });
+      const start = Math.floor((Date.now() - 3600_000) / 60_000) * 60_000 + 7215;
+      const session = await app.db.call('startSession', '42', '200', start, 'platform', start);
+      await app.db.call('ingest', {
+        source: 'twitch',
+        accountId: '42',
+        externalId: 'twitch-before-poll',
+        type: 'chat.message',
+        actor: { externalId: '7', displayName: 'Viewer' },
+        occurredAtMs: start + 20_000,
+        receivedAtMs: start + 20_000,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'eventsub',
+        payload: { text: 'Hello' },
+      });
+      for (const [offset, userIds] of [
+        [65_000, ['7']],
+        [125_000, []],
+        [185_000, ['7']],
+        [245_000, ['8']],
+      ]) {
+        await app.db.call('recordPoll', session, '42', {
+          startedAtMs: start + offset - 60_000,
+          completedAtMs: start + offset,
+          status: 'complete',
+          userIds,
+          userNames: { '7': 'Viewer', '8': 'Alt' },
+        });
+      }
+      await app.db.call('endSession', session, start + 300_000, 'observed');
+
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+      await goto(page, app.bootstrap());
+      await page.getByRole('button', { name: 'Стримы', exact: true }).click();
+      await page.locator(`[data-session-id="${session}"] .stream-open`).click();
+      await page.getByRole('tab', { name: 'Участники', exact: true }).click();
+      await page.getByRole('button', { name: 'Интервалы Viewer' }).click();
+      const intervals = page.getByRole('region', { name: 'Интервалы Viewer' });
+      await intervals.getByRole('link', { name: /Последнее обнаружение, 3:05/ }).waitFor();
+      assert.equal(
+        await intervals.locator('.elapsed-intervals').count(),
+        1,
+        'the minute report still has one rounded interval',
+      );
+      assert.equal(await intervals.locator('.elapsed-range').count(), 2);
+      assert.equal(
+        await intervals.getByRole('link', { name: /Начало интервала, 0:10/ }).getAttribute('href'),
+        'https://www.twitch.tv/videos/300?t=0h0m10s',
+      );
+      assert.equal(
+        await intervals.getByRole('link', { name: /Последнее обнаружение, 1:05/ }).getAttribute('href'),
+        'https://www.twitch.tv/videos/300?t=0h1m5s',
+      );
+      await assertUiLayout(page);
+
+      const [source] = await app.db.call('persons', 'Alt');
+      const [target] = await app.db.call('persons', 'Viewer');
+      await app.db.call('merge', source.id, target.id, source.revision, target.revision, Date.now());
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await intervals.getByRole('link', { name: /Последнее обнаружение, 4:05/ }).waitFor();
+      assert.equal(await intervals.getByRole('link', { name: /Последнее обнаружение, 3:05/ }).count(), 0);
+      assert.equal(await intervals.getByRole('link', { name: /Последнее обнаружение, 1:05/ }).count(), 1);
+    } finally {
+      await browser?.close();
+      await app.close();
+    }
+  },
+);

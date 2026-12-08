@@ -876,7 +876,9 @@
               session={sessions.find((s) => s.id === sessionFilter)}
               {summary}
               {sessionFilter}
-              attendanceRevision={changes?.requestedSession === sessionFilter ? (changes.stream?.revision ?? 0) : 0}
+              attendanceRevision={changes?.requestedSession === sessionFilter
+                ? `${changes.stream?.revision ?? 0}:${changes.versions.people ?? 0}`
+                : '0:0'}
               {profile}
               twitchIntervalTime={status.twitchIntervalTime ??
                 status.config.analyticsSettings?.twitchIntervalTime ??
