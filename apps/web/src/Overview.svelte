@@ -21,6 +21,8 @@
   import { api, getProfile, money, type Summary } from './api';
   let {
     section = '',
+    profile,
+    twitchIntervalTime = 'clock',
     onSection,
     summary,
     sessionFilter = '',
@@ -30,6 +32,8 @@
     onStream,
   }: {
     section?: string;
+    profile: string;
+    twitchIntervalTime?: 'clock' | 'elapsed';
     onSection: (section: string) => void;
     summary: Summary;
     sessionFilter?: string;
@@ -381,16 +385,19 @@
           >Сообщения Twitch сохранены, но данных о присутствии участников нет. Время в чате недоступно: прочерк не
           означает отсутствие человека.</p
         >{/if}
-      <AudienceRanking
-        people={participants}
-        {onPerson}
-        onClassificationChange={changed}
-        showIntervals
-        {missingPresence}
-        streamStart={session?.started_at_ms ?? 0}
-        streamEnd={session?.ended_at_ms ?? Date.now()}
-        {streamDurationMs}
-      />
+      {#key twitchIntervalTime === 'elapsed' && session ? JSON.stringify([profile, session.id]) : 'clock'}
+        <AudienceRanking
+          people={participants}
+          timing={twitchIntervalTime === 'elapsed' && session ? { profile, sessionId: session.id, live } : undefined}
+          {onPerson}
+          onClassificationChange={changed}
+          showIntervals
+          {missingPresence}
+          streamStart={session?.started_at_ms ?? 0}
+          streamEnd={session?.ended_at_ms ?? Date.now()}
+          {streamDurationMs}
+        />
+      {/key}
     {/if}
   {:else if activeTab === 'clips'}
     <section aria-label="Клипы">

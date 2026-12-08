@@ -31,6 +31,8 @@ test('analytics settings preserve valid thresholds and reject invalid persistent
     { timezone: 'invalid' },
     { timezone: 5 },
     { unknown: true },
+    { twitchIntervalTime: true },
+    { twitchIntervalTime: 'relative' },
   ])
     assert.throws(() => analyticsSettings(value), /INVALID_ANALYTICS_SETTINGS/);
 });
@@ -105,7 +107,12 @@ test('highlight and bot preferences persist independently in each profile config
 
 test('highlighting leaves calculation settings and historical variants unchanged', () => {
   assert.deepEqual(
-    analyticsCalculationSettings({ highlightBots: false, highlightHumans: false, includeBots: true }),
+    analyticsCalculationSettings({
+      highlightBots: false,
+      highlightHumans: false,
+      includeBots: true,
+      twitchIntervalTime: 'elapsed',
+    }),
     analyticsCalculationSettings(),
   );
 });

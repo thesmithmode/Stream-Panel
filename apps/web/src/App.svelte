@@ -327,7 +327,7 @@
         setCsrf(status.csrf);
         user = status.user ?? user;
       }
-      if (status) status = { ...status, sync: next.sync };
+      if (status) status = { ...status, sync: next.sync, twitchIntervalTime: next.twitchIntervalTime };
       changes = next;
       outdated = isOutdatedRelease(next.release);
       sessions = values.sessions ?? sessions;
@@ -876,6 +876,10 @@
               session={sessions.find((s) => s.id === sessionFilter)}
               {summary}
               {sessionFilter}
+              {profile}
+              twitchIntervalTime={status.twitchIntervalTime ??
+                status.config.analyticsSettings?.twitchIntervalTime ??
+                'clock'}
               connect={() => navigate('connections')}
               onPerson={openPerson}
               changed={() => refresh(true)}
@@ -896,10 +900,13 @@
           {:else if tab === 'settings'}<Settings
               {profile}
               {status}
-              onChange={() =>
-                action(async () => {
-                  clearAnalyticsCache();
-                })}
+              onChange={async (mode, presentationOnly) => {
+                if (status) status = { ...status, twitchIntervalTime: mode };
+                if (!presentationOnly)
+                  await action(async () => {
+                    clearAnalyticsCache();
+                  });
+              }}
             />
           {:else if tab === 'connections'}<Connections {status} onChange={() => refresh(true)} />
           {:else if tab === 'people'}<People

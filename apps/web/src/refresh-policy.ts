@@ -8,6 +8,7 @@ export interface Changes {
   dataEpoch?: string;
   checkedAt?: number;
   configRevision?: string;
+  twitchIntervalTime?: 'clock' | 'elapsed';
   sync?: unknown;
   release?: string;
 }

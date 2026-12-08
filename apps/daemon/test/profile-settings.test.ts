@@ -41,6 +41,21 @@ test('settings are validated, isolated by request profile and persist across res
     );
     assert.equal((await get('ruslan')).json().regularThresholdPercent, 75);
     assert.equal((await get('ruslan')).json().coreWindowDays, 30);
+    const gulnazHeaders = { ...headers, 'x-stream-panel-profile': 'gulnaz' };
+    const getChanges = async () => (await h.app.inject({ url: '/api/v1/changes', headers: gulnazHeaders })).json();
+    const previousChanges = await getChanges();
+    const gulnazDefaults = (await get('gulnaz')).json();
+    assert.equal(gulnazDefaults.twitchIntervalTime, 'clock');
+    const display = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/settings',
+      headers: gulnazHeaders,
+      payload: { ...gulnazDefaults, twitchIntervalTime: 'elapsed' },
+    });
+    assert.equal(display.statusCode, 200, display.body);
+    assert.equal((await getChanges()).twitchIntervalTime, 'elapsed');
+    assert.equal((await getChanges()).configRevision, previousChanges.configRevision);
+    assert.equal((await get('ruslan')).json().twitchIntervalTime, 'clock');
     const analytics = await h.app.inject({ url: `/api/v1/analytics?from=0&to=${Date.now()}`, headers });
     assert.equal(analytics.statusCode, 200, analytics.body);
     assert.equal(analytics.json().filters.regularThresholdPercent, 75);
@@ -63,6 +78,7 @@ test('settings are validated, isolated by request profile and persist across res
     assert.equal((await get('ruslan')).json().coreWindowDays, 30);
     assert.equal((await get('ruslan')).json().timezone, 'UTC');
     assert.equal((await get('gulnaz')).json().timezone, 'Europe/Moscow');
+    assert.equal((await get('gulnaz')).json().twitchIntervalTime, 'elapsed');
   } finally {
     await h.app.close();
     await rm(dir, { recursive: true, force: true });

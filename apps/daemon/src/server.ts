@@ -3,6 +3,7 @@ import { registerAnalyticsCompression } from './analytics-compression.js';
 import { registerRouteSchemas } from './route-schemas.js';
 import { registerPeopleRoutes } from './people-routes.js';
 import { registerDonationsRoutes } from './donations-routes.js';
+import { registerTwitchAttendanceRoutes } from './twitch-attendance-routes.js';
 import { registerClipRoutes } from './clip-routes.js';
 import { registerStreamsRoutes } from './streams-routes.js';
 import { object, string } from './provider-values.js';
@@ -211,6 +212,7 @@ export async function createApplication(
   registerDonationsRoutes(app, db, configuration);
   registerStreamsRoutes(app, db, configuration);
   registerClipRoutes(app, db, configuration, twitch);
+  registerTwitchAttendanceRoutes(app, db, configuration, twitch);
   const dataEpoch = randomUUID();
   const connectionRevision = () =>
     createHash('sha256')
@@ -236,7 +238,9 @@ export async function createApplication(
   });
   app.get('/api/v1/changes', async (request) => {
     const q = object(request.query);
+    const { twitchIntervalTime, ...reportSettings } = analyticsSettings(configuration.value.analyticsSettings);
     return {
+      twitchIntervalTime,
       ...(await db.call('changes', string(q.session) || undefined)),
       dataEpoch,
       requestedSession: string(q.session) || null,
@@ -245,7 +249,7 @@ export async function createApplication(
       configRevision: createHash('sha256')
         .update(
           JSON.stringify([
-            configuration.value.analyticsSettings,
+            reportSettings,
             configuration.value.excludedBotLogins,
             configuration.value.twitch?.userId,
             configuration.value.youtube?.userId,
@@ -259,8 +263,10 @@ export async function createApplication(
 
   app.get('/api/v1/settings', () => analyticsSettings(configuration.value.analyticsSettings));
   app.post('/api/v1/settings', async (request) => {
-    const next = analyticsSettings(request.body);
     const previous = analyticsSettings(configuration.value.analyticsSettings);
+    const next = analyticsSettings(request.body);
+    if (!Object.hasOwn((request.body ?? {}) as object, 'twitchIntervalTime'))
+      next.twitchIntervalTime = previous.twitchIntervalTime;
     configuration.value.analyticsSettings = next;
     try {
       await configuration.save();
