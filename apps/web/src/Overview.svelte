@@ -23,7 +23,7 @@
     section = '',
     profile,
     twitchIntervalTime = 'clock',
-    attendanceRevision = 0,
+    attendanceRevision = '0:0',
     onSection,
     summary,
     sessionFilter = '',
@@ -35,7 +35,7 @@
     section?: string;
     profile: string;
     twitchIntervalTime?: 'clock' | 'elapsed';
-    attendanceRevision?: number;
+    attendanceRevision?: string;
     onSection: (section: string) => void;
     summary: Summary;
     sessionFilter?: string;

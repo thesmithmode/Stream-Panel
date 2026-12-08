@@ -11,18 +11,18 @@ const poll = (at: number, present: number, status: AttendancePoll['status'] = 'c
 test('arrival uses actual poll midpoint or an early message, and the end remains the last successful sighting', () => {
   const polls = [poll(12_222, 0), poll(78_888, 1), poll(143_456, 1), poll(211_000, 0)];
   assert.deepEqual(
-    attendanceRuns(polls, () => undefined),
+    attendanceRuns(polls, 0, () => undefined),
     [{ join: 45_555, first: 78_888, last: 143_456 }],
   );
   assert.deepEqual(
-    attendanceRuns(polls, (from, to) => {
+    attendanceRuns(polls, 0, (from, to) => {
       assert.equal(from, 12_223);
       assert.equal(to, 88_888);
       return 80_123;
     }),
     [{ join: 70_123, first: 78_888, last: 143_456 }],
   );
-  assert.equal(attendanceRuns(polls, () => 14_000)[0]?.join, 12_222);
+  assert.equal(attendanceRuns(polls, 0, () => 14_000)[0]?.join, 12_222);
 });
 
 test('missing, partial and late polls do not imply absence or justify backdating an arrival', () => {
@@ -38,14 +38,34 @@ test('missing, partial and late polls do not imply absence or justify backdating
         poll(310_001, 1),
         poll(360_000, 0, 'failed'),
       ],
-      () => {
-        throw Error('Message lookup requires a reliable arrival window');
+      0,
+      (from, to) => {
+        assert.deepEqual([from, to], [2001, 65_000]);
+        return undefined;
       },
     ),
     [
       { join: 65_000, first: 65_000, last: 123_000 },
       { join: 310_001, first: 310_001, last: 310_001 },
     ],
+  );
+});
+
+test('the first sighting checks preceding messages only within a bounded part-local window', () => {
+  assert.deepEqual(
+    attendanceRuns([poll(65_000, 1)], 0, (from, to) => {
+      assert.deepEqual([from, to], [0, 65_000]);
+      return 20_000;
+    }),
+    [{ join: 10_000, first: 65_000, last: 65_000 }],
+  );
+  assert.equal(attendanceRuns([poll(65_000, 1)], 15_000, () => 20_000)[0]?.join, 15_000);
+  assert.equal(
+    attendanceRuns([poll(300_000, 1)], 0, (from, to) => {
+      assert.deepEqual([from, to], [180_000, 300_000]);
+      return undefined;
+    })[0]?.join,
+    300_000,
   );
 });
 

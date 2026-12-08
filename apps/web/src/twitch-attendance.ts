@@ -6,18 +6,19 @@ export type TwitchRecordingLookup = {
 };
 export type AttendancePoint = { at: number; streamId?: string };
 
-export function attendanceInterval(
+/** Keep visits separate inside a rounded report interval, without redistributing its minutes. */
+export function attendanceIntervals(
   from: number,
   to: number,
   runs: TwitchAttendanceRun[],
-): [AttendancePoint, AttendancePoint] {
-  const within = (at: number) => at >= from && at < to;
-  const first = runs.find((run) => within(run.first));
-  const last = runs.findLast((run) => within(run.last));
-  return [
-    first ? { at: first.join, streamId: first.streamId } : { at: from },
-    last ? { at: last.last, streamId: last.streamId } : { at: to },
-  ];
+): [AttendancePoint, AttendancePoint][] {
+  const visits = runs.filter((run) => run.first < to && run.last >= from);
+  return visits.length
+    ? visits.map((run) => [
+        run.first >= from ? { at: run.join, streamId: run.streamId } : { at: from },
+        run.last < to ? { at: run.last, streamId: run.streamId } : { at: to },
+      ])
+    : [[{ at: from }, { at: to }]];
 }
 
 export function elapsedTime(at: number, start: number) {

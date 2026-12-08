@@ -8,9 +8,11 @@ const MESSAGE_LEAD = 10_000;
 /** Use completed sweeps as observations, never their minute-rounded report windows. */
 export function attendanceRuns(
   polls: AttendancePoll[],
+  partStart: number,
   firstMessage: (from: number, to: number) => number | undefined,
 ) {
   const runs: AttendanceRun[] = [];
+  let lastAbsent: number | undefined;
   let previous: AttendancePoll | undefined;
   let run: AttendanceRun | undefined;
   for (const poll of polls) {
@@ -20,6 +22,7 @@ export function attendanceRuns(
       continue;
     }
     if (!poll.present) {
+      lastAbsent = poll.at;
       run = undefined;
     } else if (run && poll.at - run.last <= MAX_POLL_GAP) {
       run.last = poll.at;
@@ -31,6 +34,12 @@ export function attendanceRuns(
           message === undefined
             ? Math.floor((previous.at + poll.at) / 2)
             : Math.max(previous.at, Math.min(poll.at, message - MESSAGE_LEAD));
+      } else if (runs.length === 0) {
+        // A message can confirm presence before the first usable positive poll,
+        // even when there is no reliable negative poll to estimate a midpoint.
+        const from = Math.max(partStart, poll.at - MAX_POLL_GAP, (lastAbsent ?? -1) + 1);
+        const message = from <= poll.at ? firstMessage(from, poll.at) : undefined;
+        if (message !== undefined) join = Math.max(partStart, lastAbsent ?? partStart, message - MESSAGE_LEAD);
       }
       run = { join, first: poll.at, last: poll.at };
       runs.push(run);
@@ -79,6 +88,7 @@ export function twitchAttendanceRuns(db: Database.Database, session: string, per
     if (end <= part.start) return [];
     return attendanceRuns(
       polls.all(person, session, part.accountId, part.start, end) as AttendancePoll[],
+      part.start,
       (from, to) =>
         (message.get(session, part.accountId, person, from, Math.min(to, end - 1)) as { at: number | null }).at ??
         undefined,
