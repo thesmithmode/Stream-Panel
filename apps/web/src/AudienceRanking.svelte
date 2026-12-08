@@ -1,4 +1,13 @@
 <script lang="ts">
+  import {
+    attendanceIntervals,
+    elapsedTime,
+    recordingLink,
+    type TwitchAttendanceRun,
+    type TwitchRecording,
+    type TwitchRecordingLookup,
+  } from './twitch-attendance';
+  import { onDestroy, untrack } from 'svelte';
   import Help from './Help.svelte';
   import PersonBot from './PersonBot.svelte';
   import { loadClassifications, type ClassificationState } from './classification';
@@ -17,7 +26,7 @@
     intervalSource,
   } from './audience-ranking';
   import { intervalRange } from './stream-time';
-  import { money } from './api';
+  import { api, money } from './api';
   let {
     people,
     onPerson,
@@ -26,6 +35,7 @@
     streamStart = 0,
     streamEnd = 0,
     streamDurationMs = 0,
+    timing,
     onClassificationChange,
   }: {
     onClassificationChange?: () => Promise<void>;
@@ -36,6 +46,7 @@
     streamStart?: number;
     streamEnd?: number;
     streamDurationMs?: number;
+    timing?: { profile: string; sessionId: string; live: boolean; revision: number } | undefined;
   } = $props();
   const id = $props.id();
   let classificationProfile = '';
@@ -107,10 +118,107 @@
       descending = true;
     }
   }
-  function toggle(personId: string) {
+  const timingController = new AbortController();
+  const timingRequests = new Map<string, { revision: number; live: boolean }>();
+  let timingRuns = $state.raw<Record<string, TwitchAttendanceRun[]>>({});
+  let recordings = $state.raw<TwitchRecording[]>([]);
+  let timeNow = $state(Date.now());
+  let recordingState:
+    | {
+        live: boolean;
+        attempts: number;
+        retryAt: number;
+        status: TwitchRecordingLookup['status'] | 'loading';
+      }
+    | undefined;
+
+  function loadRecordings() {
+    if (!timing) return;
+    const previous = recordingState?.live === timing.live ? recordingState : undefined;
+    if (
+      previous &&
+      (!['pending', 'unavailable'].includes(previous.status) || previous.attempts >= 3 || Date.now() < previous.retryAt)
+    )
+      return;
+    const request = {
+      live: timing.live,
+      attempts: (previous?.attempts ?? 0) + 1,
+      retryAt: 0,
+      status: 'loading',
+    } as NonNullable<typeof recordingState>;
+    recordingState = request;
+    const finish = (value: TwitchRecordingLookup) => {
+      if (timingController.signal.aborted || recordingState !== request) return;
+      request.status = value.status;
+      request.retryAt = Date.now() + 15_000;
+      if (value.status !== 'unavailable') {
+        timeNow = Date.now();
+        recordings = value.recordings.filter(({ expires }) => expires > timeNow);
+      }
+    };
+    void api<TwitchRecordingLookup>(
+      `sessions/${encodeURIComponent(timing.sessionId)}/attendance-recordings`,
+      undefined,
+      timingController.signal,
+      timing.profile,
+    )
+      .then(finish)
+      .catch(() => finish({ status: 'unavailable', recordings: [] }));
+  }
+
+  function loadTiming(personId: string, scope: NonNullable<typeof timing>) {
+    const prior = timingRequests.get(personId);
+    if (prior?.revision === scope.revision && prior.live === scope.live) return;
+    const request = { revision: scope.revision, live: scope.live };
+    timingRequests.set(personId, request);
+    // Keep the last successful result until its replacement arrives.
+    void api<TwitchAttendanceRun[]>(
+      `sessions/${encodeURIComponent(scope.sessionId)}/attendance-timing/${encodeURIComponent(personId)}`,
+      undefined,
+      timingController.signal,
+      scope.profile,
+    )
+      .then((runs) => {
+        if (!timingController.signal.aborted && timingRequests.get(personId) === request)
+          timingRuns = { ...timingRuns, [personId]: runs };
+      })
+      .catch(() => {
+        if (timingRequests.get(personId) === request) timingRequests.delete(personId);
+      });
+  }
+
+  $effect(() => {
+    if (!timing || !expanded.size) return;
+    const scope = { ...timing };
+    const visible = ranked
+      .slice(0, limit)
+      .filter((person) => expanded.has(person.id) && person.intervals?.some(({ kind }) => kind === 'observed'));
+    untrack(() => {
+      for (const person of visible) loadTiming(person.id, scope);
+      if (visible.length && recordingState?.live && !scope.live) loadRecordings();
+    });
+  });
+
+  function checkRecordingTime() {
+    timeNow = Date.now();
+    if (recordings.some(({ expires }) => expires <= timeNow))
+      recordings = recordings.filter(({ expires }) => expires > timeNow);
+  }
+  $effect(() => {
+    const next = Math.min(...recordings.map(({ expires }) => expires).filter((at) => at > timeNow));
+    if (!Number.isFinite(next)) return;
+    const timeout = setTimeout(checkRecordingTime, Math.max(0, next - Date.now()));
+    return () => clearTimeout(timeout);
+  });
+  onDestroy(() => timingController.abort());
+
+  function toggle(person: RankPerson) {
     const next = new Set(expanded);
-    if (next.has(personId)) next.delete(personId);
-    else next.add(personId);
+    if (next.has(person.id)) next.delete(person.id);
+    else {
+      next.add(person.id);
+      if (timing && person.intervals?.some(({ kind }) => kind === 'observed')) loadRecordings();
+    }
     expanded = next;
   }
   const arrow = (key: string) => (metric === key ? (descending ? ' ↓' : ' ↑') : '');
@@ -124,7 +232,7 @@
   };
 </script>
 
-<svelte:window bind:innerWidth={viewport} />
+<svelte:window bind:innerWidth={viewport} onfocus={checkRecordingTime} />
 <section class="panel audience-ranking" aria-label="Рейтинг участников">
   <header
     ><h2>Участники чата</h2><Help
@@ -133,6 +241,12 @@
       text="Время в эфире объединяет интервалы Twitch и YouTube без двойного подсчёта пересечений. Twitch — наблюдаемое присутствие в чате, YouTube — оценка по сообщениям. Площадки не раскрывают персональное время просмотра видео. Нажмите время или стрелку рядом, чтобы раскрыть интервалы. Пауза означает отсутствие сохранённых сигналов площадки, а не подтверждённый уход зрителя. Среднее число участников считается по всей длительности эфира; пропуски наблюдений могут его занижать."
     /></header
   >
+  {#if timing}
+    <p class="timing-note"
+      >Время Twitch — по проверкам чата. Начало приблизительное, конец — последнее обнаружение, не точный уход. ≈ —
+      только округлённая граница интервала.</p
+    >
+  {/if}
   {#if currencies.length}<div class="phone-donation-sort" aria-label="Сортировка по донатам"
       >{#each currencies as currency}<button
           class="text-button"
@@ -237,7 +351,7 @@
                   aria-label={`Интервалы ${person.name}`}
                   aria-expanded={expanded.has(person.id)}
                   aria-controls={expanded.has(person.id) ? regionId : undefined}
-                  onclick={() => toggle(person.id)}
+                  onclick={() => toggle(person)}
                   ><strong
                     >{timeUnknown ? '—' : durationLabel(minutes)}{#if percent !== null}<span class="duration-share">
                         {' '}({percent}%)</span
@@ -276,8 +390,39 @@
                                 : ''}{#if label.nick}<span class="phone-nick">{label.nick}</span>{/if}</span
                             ></small
                           >
-                          <span class="interval-range">{intervalRange(span.from, span.to, streamStart, streamEnd)}</span
-                          >
+                          {#if timing && span.kind === 'observed'}
+                            <span class="elapsed-intervals">
+                              {#each attendanceIntervals(span.from, span.to, timingRuns[person.id] ?? []) as points}
+                                <span class="interval-range elapsed-range">
+                                  {#each points as point, index}
+                                    {@const label = elapsedTime(point.at, streamStart)}
+                                    {@const link = recordingLink(point, recordings, timeNow)}
+                                    {#if index > 0}<span aria-hidden="true"> — </span>{/if}
+                                    {#if link}
+                                      <a
+                                        href={link.href}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        aria-label={`${index === 0 ? 'Начало интервала' : 'Последнее обнаружение'}, ${label}, открыть запись Twitch`}
+                                        onclick={(event) => {
+                                          if (Date.now() >= link.expires) {
+                                            event.preventDefault();
+                                            checkRecordingTime();
+                                          }
+                                        }}>{label}</a
+                                      >
+                                    {:else if point.streamId}<span>{label}</span>
+                                    {:else}<span aria-label={`Округлённая граница интервала, ${label}`}>≈{label}</span
+                                      >{/if}
+                                  {/each}
+                                </span>
+                              {/each}
+                            </span>
+                          {:else}
+                            <span class="interval-range"
+                              >{intervalRange(span.from, span.to, streamStart, streamEnd)}</span
+                            >
+                          {/if}
                           <strong
                             >{durationLabel((span.to - span.from) / 60000)}{#if span.gap > 0}<span
                                 class="phone-gap"
@@ -486,6 +631,33 @@
   }
   .interval-source.repeated {
     display: none;
+  }
+  .timing-note {
+    margin: 0;
+    padding: 0 12px 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .elapsed-intervals {
+    display: grid;
+    min-width: 0;
+  }
+  .elapsed-range > span {
+    display: inline-block;
+  }
+  .elapsed-range a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    padding: 0 3px;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  @media (pointer: coarse) {
+    .elapsed-range a {
+      min-height: 44px;
+    }
   }
   .interval-range,
   .interval-row > strong {

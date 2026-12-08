@@ -166,7 +166,7 @@ test('the checked-in measured snapshot is a no-regression baseline for its exact
     ]),
   );
   const map = coverageMap(Object.fromEntries(Object.entries(files).map(([path, summary]) => [resolve(path), summary])));
-  assert.equal(baselineMap.files().length, 197);
+  assert.equal(baselineMap.files().length, 200);
   assert.deepEqual(
     failures(
       map,

@@ -2,18 +2,30 @@
   import Help from './Help.svelte';
   import { api } from './api';
   import BackupFiles from './BackupFiles.svelte';
-  let { profile, status, onChange }: { profile: string; status: any; onChange: () => Promise<void> } = $props();
+  let {
+    profile,
+    status,
+    onChange,
+  }: {
+    profile: string;
+    status: any;
+    onChange: (mode: 'clock' | 'elapsed', presentationOnly: boolean) => Promise<void>;
+  } = $props();
   const canManageBackups = $derived(status.user?.canManageBackups ?? !status.serverMode);
   let rules = $state<any>(null),
     busy = $state(false),
     message = $state(''),
     error = $state('');
+  let saved: Record<string, unknown> = {};
   $effect(() => {
-    void profile;
+    rules = null;
     let cancelled = false;
-    void api('settings')
+    void api<Record<string, unknown>>('settings', undefined, undefined, profile)
       .then((value) => {
-        if (!cancelled) rules = value;
+        if (!cancelled) {
+          saved = { ...value };
+          rules = value;
+        }
       })
       .catch((e) => {
         if (!cancelled) error = e.message;
@@ -42,8 +54,22 @@
     error = '';
     message = '';
     try {
-      rules = await api('settings', rules);
-      await onChange();
+      const scopedProfile = profile;
+      const { twitchIntervalTime, ...analyticsRules } = rules;
+      const modeChanged = twitchIntervalTime !== saved.twitchIntervalTime;
+      const presentationOnly = Object.keys(analyticsRules).every((key) => analyticsRules[key] === saved[key]);
+      const body = presentationOnly
+        ? modeChanged
+          ? { twitchIntervalTime }
+          : {}
+        : modeChanged
+          ? rules
+          : analyticsRules;
+      const next = await api<typeof rules>('settings', body, undefined, scopedProfile, !presentationOnly);
+      if (profile !== scopedProfile) return;
+      saved = { ...next };
+      rules = next;
+      await onChange(next.twitchIntervalTime, presentationOnly);
       message = 'Настройки профиля сохранены.';
     } catch (e) {
       error = (e as Error).message;
@@ -108,7 +134,17 @@
         <label class="check"><input type="checkbox" bind:checked={rules.highlightBots} />Выделять ботов голубым</label>
         <label class="check"><input type="checkbox" bind:checked={rules.highlightHumans} />Выделять людей красным</label
         >
-      </div><button class="primary" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'}</button>
+      </div>
+      <fieldset class="settings-fields twitch-settings">
+        <legend>Twitch</legend>
+        <label
+          >Время в списке участников<select bind:value={rules.twitchIntervalTime}>
+            <option value="clock">По часам</option>
+            <option value="elapsed">От начала стрима</option>
+          </select></label
+        >
+      </fieldset>
+      <button class="primary" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'}</button>
     </form>{:else}<p class="settings-body" role="status">Загружаем настройки…</p>{/if}
   {#if message}<p class="settings-body" role="status">{message}</p>{/if}{#if error}<p
       class="settings-body notice error"
@@ -141,6 +177,16 @@
 {/if}
 
 <style>
+  .twitch-settings {
+    border: 0;
+    margin: 16px 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .twitch-settings legend {
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
   .settings-fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));

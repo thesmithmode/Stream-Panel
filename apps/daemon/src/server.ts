@@ -3,6 +3,7 @@ import { registerAnalyticsCompression } from './analytics-compression.js';
 import { registerRouteSchemas } from './route-schemas.js';
 import { registerPeopleRoutes } from './people-routes.js';
 import { registerDonationsRoutes } from './donations-routes.js';
+import { registerTwitchAttendanceRoutes } from './twitch-attendance-routes.js';
 import { registerClipRoutes } from './clip-routes.js';
 import { registerStreamsRoutes } from './streams-routes.js';
 import { object, string } from './provider-values.js';
@@ -211,6 +212,7 @@ export async function createApplication(
   registerDonationsRoutes(app, db, configuration);
   registerStreamsRoutes(app, db, configuration);
   registerClipRoutes(app, db, configuration, twitch);
+  registerTwitchAttendanceRoutes(app, db, configuration, twitch);
   const dataEpoch = randomUUID();
   const connectionRevision = () =>
     createHash('sha256')
@@ -236,7 +238,9 @@ export async function createApplication(
   });
   app.get('/api/v1/changes', async (request) => {
     const q = object(request.query);
+    const twitchIntervalTime = configuration.value.twitchIntervalTime ?? 'clock';
     return {
+      twitchIntervalTime,
       ...(await db.call('changes', string(q.session) || undefined)),
       dataEpoch,
       requestedSession: string(q.session) || null,
@@ -257,18 +261,35 @@ export async function createApplication(
     };
   });
 
-  app.get('/api/v1/settings', () => analyticsSettings(configuration.value.analyticsSettings));
+  const profileSettings = () => ({
+    ...analyticsSettings(configuration.value.analyticsSettings),
+    twitchIntervalTime: configuration.value.twitchIntervalTime ?? 'clock',
+  });
+  app.get('/api/v1/settings', profileSettings);
   app.post('/api/v1/settings', async (request) => {
-    const next = analyticsSettings(request.body);
-    const previous = analyticsSettings(configuration.value.analyticsSettings);
-    configuration.value.analyticsSettings = next;
+    const body = request.body === undefined ? {} : request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('INVALID_ANALYTICS_SETTINGS');
+    const { twitchIntervalTime, ...rules } = body as Record<string, unknown>;
+    const hasMode = Object.hasOwn(body, 'twitchIntervalTime');
+    if (hasMode && twitchIntervalTime !== 'clock' && twitchIntervalTime !== 'elapsed')
+      throw Error('INVALID_ANALYTICS_SETTINGS');
+    const hasRules = Object.keys(rules).length > 0;
+    if (!hasMode && !hasRules) return profileSettings();
+    const previousRules = configuration.value.analyticsSettings;
+    const previousMode = configuration.value.twitchIntervalTime;
+    if (hasRules) configuration.value.analyticsSettings = analyticsSettings(rules);
+    if (twitchIntervalTime === 'clock' || twitchIntervalTime === 'elapsed')
+      configuration.value.twitchIntervalTime = twitchIntervalTime;
     try {
       await configuration.save();
     } catch (error) {
-      configuration.value.analyticsSettings = previous;
+      if (previousRules === undefined) delete configuration.value.analyticsSettings;
+      else configuration.value.analyticsSettings = previousRules;
+      if (previousMode === undefined) delete configuration.value.twitchIntervalTime;
+      else configuration.value.twitchIntervalTime = previousMode;
       throw error;
     }
-    return next;
+    return profileSettings();
   });
 
   app.post(
