@@ -880,9 +880,7 @@
                 ? (changes.stream?.activityRevision ?? 0)
                 : 0}
               {profile}
-              twitchIntervalTime={status.twitchIntervalTime ??
-                status.config.analyticsSettings?.twitchIntervalTime ??
-                'clock'}
+              twitchIntervalTime={status.twitchIntervalTime ?? status.config.twitchIntervalTime ?? 'clock'}
               connect={() => navigate('connections')}
               onPerson={openPerson}
               changed={() => refresh(true)}

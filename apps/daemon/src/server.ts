@@ -238,7 +238,7 @@ export async function createApplication(
   });
   app.get('/api/v1/changes', async (request) => {
     const q = object(request.query);
-    const { twitchIntervalTime, ...reportSettings } = analyticsSettings(configuration.value.analyticsSettings);
+    const twitchIntervalTime = configuration.value.twitchIntervalTime ?? 'clock';
     return {
       twitchIntervalTime,
       ...(await db.call('changes', string(q.session) || undefined)),
@@ -249,7 +249,7 @@ export async function createApplication(
       configRevision: createHash('sha256')
         .update(
           JSON.stringify([
-            reportSettings,
+            configuration.value.analyticsSettings,
             configuration.value.excludedBotLogins,
             configuration.value.twitch?.userId,
             configuration.value.youtube?.userId,
@@ -261,28 +261,35 @@ export async function createApplication(
     };
   });
 
-  app.get('/api/v1/settings', () => analyticsSettings(configuration.value.analyticsSettings));
+  const profileSettings = () => ({
+    ...analyticsSettings(configuration.value.analyticsSettings),
+    twitchIntervalTime: configuration.value.twitchIntervalTime ?? 'clock',
+  });
+  app.get('/api/v1/settings', profileSettings);
   app.post('/api/v1/settings', async (request) => {
-    const previous = analyticsSettings(configuration.value.analyticsSettings);
-    const next = analyticsSettings(request.body);
-    const fields = Object.keys((request.body ?? {}) as object);
-    const updated =
-      fields.length === 1 && fields[0] === 'twitchIntervalTime'
-        ? { ...previous, twitchIntervalTime: next.twitchIntervalTime }
-        : {
-            ...next,
-            twitchIntervalTime: fields.includes('twitchIntervalTime')
-              ? next.twitchIntervalTime
-              : previous.twitchIntervalTime,
-          };
-    configuration.value.analyticsSettings = updated;
+    const body = request.body === undefined ? {} : request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('INVALID_ANALYTICS_SETTINGS');
+    const { twitchIntervalTime, ...rules } = body as Record<string, unknown>;
+    const hasMode = Object.hasOwn(body, 'twitchIntervalTime');
+    if (hasMode && twitchIntervalTime !== 'clock' && twitchIntervalTime !== 'elapsed')
+      throw Error('INVALID_ANALYTICS_SETTINGS');
+    const hasRules = Object.keys(rules).length > 0;
+    if (!hasMode && !hasRules) return profileSettings();
+    const previousRules = configuration.value.analyticsSettings;
+    const previousMode = configuration.value.twitchIntervalTime;
+    if (hasRules) configuration.value.analyticsSettings = analyticsSettings(rules);
+    if (twitchIntervalTime === 'clock' || twitchIntervalTime === 'elapsed')
+      configuration.value.twitchIntervalTime = twitchIntervalTime;
     try {
       await configuration.save();
     } catch (error) {
-      configuration.value.analyticsSettings = previous;
+      if (previousRules === undefined) delete configuration.value.analyticsSettings;
+      else configuration.value.analyticsSettings = previousRules;
+      if (previousMode === undefined) delete configuration.value.twitchIntervalTime;
+      else configuration.value.twitchIntervalTime = previousMode;
       throw error;
     }
-    return updated;
+    return profileSettings();
   });
 
   app.post(
