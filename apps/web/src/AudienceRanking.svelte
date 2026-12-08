@@ -5,8 +5,9 @@
     recordingLink,
     type TwitchAttendanceRun,
     type TwitchRecording,
+    type TwitchRecordingLookup,
   } from './twitch-attendance';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Help from './Help.svelte';
   import PersonBot from './PersonBot.svelte';
   import { loadClassifications, type ClassificationState } from './classification';
@@ -45,7 +46,7 @@
     streamStart?: number;
     streamEnd?: number;
     streamDurationMs?: number;
-    timing?: { profile: string; sessionId: string; live: boolean } | undefined;
+    timing?: { profile: string; sessionId: string; live: boolean; revision: number } | undefined;
   } = $props();
   const id = $props.id();
   let classificationProfile = '';
@@ -118,36 +119,89 @@
     }
   }
   const timingController = new AbortController();
-  const requestedTiming = new Set<string>();
+  const timingRequests = new Map<string, { revision: number | 'ended' }>();
   let timingRuns = $state.raw<Record<string, TwitchAttendanceRun[]>>({});
   let recordings = $state.raw<TwitchRecording[]>([]);
   let timeNow = $state(Date.now());
-  let recordingsRequested = false;
-  let liveOnRequest = false;
-  let recordingSequence = 0;
+  let recordingState:
+    | {
+        live: boolean;
+        attempts: number;
+        retryAt: number;
+        status: TwitchRecordingLookup['status'] | 'loading';
+      }
+    | undefined;
 
   function loadRecordings() {
-    if (!timing || (recordingsRequested && (!liveOnRequest || timing.live))) return;
-    recordingsRequested = true;
-    liveOnRequest = timing.live;
-    const sequence = ++recordingSequence;
-    void api<TwitchRecording[]>(
+    if (!timing) return;
+    const previous = recordingState?.live === timing.live ? recordingState : undefined;
+    if (
+      previous &&
+      (!['pending', 'unavailable'].includes(previous.status) || previous.attempts >= 3 || Date.now() < previous.retryAt)
+    )
+      return;
+    const request = {
+      live: timing.live,
+      attempts: (previous?.attempts ?? 0) + 1,
+      retryAt: 0,
+      status: 'loading',
+    } as NonNullable<typeof recordingState>;
+    recordingState = request;
+    const finish = (value: TwitchRecordingLookup) => {
+      if (timingController.signal.aborted || recordingState !== request) return;
+      request.status = value.status;
+      request.retryAt = Date.now() + 15_000;
+      if (value.status !== 'unavailable') {
+        timeNow = Date.now();
+        recordings = value.recordings.filter(({ expires }) => expires > timeNow);
+      }
+    };
+    void api<TwitchRecordingLookup>(
       `sessions/${encodeURIComponent(timing.sessionId)}/attendance-recordings`,
       undefined,
       timingController.signal,
       timing.profile,
     )
-      .then((value) => {
-        if (!timingController.signal.aborted && sequence === recordingSequence) {
-          timeNow = Date.now();
-          recordings = value.filter(({ expires }) => expires > timeNow);
-        }
+      .then(finish)
+      .catch(() => finish({ status: 'unavailable', recordings: [] }));
+  }
+
+  function loadTiming(personId: string, scope: NonNullable<typeof timing>) {
+    const revision = scope.live ? scope.revision : 'ended';
+    if (timingRequests.get(personId)?.revision === revision) return;
+    const request = { revision } as const;
+    timingRequests.set(personId, request);
+    // Don't present an earlier poll as the final/latest sighting while refreshing.
+    if (timingRuns[personId]) {
+      const next = { ...timingRuns };
+      delete next[personId];
+      timingRuns = next;
+    }
+    void api<TwitchAttendanceRun[]>(
+      `sessions/${encodeURIComponent(scope.sessionId)}/attendance-timing/${encodeURIComponent(personId)}`,
+      undefined,
+      timingController.signal,
+      scope.profile,
+    )
+      .then((runs) => {
+        if (!timingController.signal.aborted && timingRequests.get(personId) === request)
+          timingRuns = { ...timingRuns, [personId]: runs };
       })
-      .catch(() => {});
+      .catch(() => {
+        if (timingRequests.get(personId) === request) timingRequests.delete(personId);
+      });
   }
 
   $effect(() => {
-    if (timing && !timing.live && expanded.size && recordingsRequested) loadRecordings();
+    if (!timing || !expanded.size) return;
+    const scope = { ...timing };
+    const visible = ranked
+      .slice(0, limit)
+      .filter((person) => expanded.has(person.id) && person.intervals?.some(({ kind }) => kind === 'observed'));
+    untrack(() => {
+      for (const person of visible) loadTiming(person.id, scope);
+      if (visible.length && recordingState?.live && !scope.live) loadRecordings();
+    });
   });
 
   function checkRecordingTime() {
@@ -168,22 +222,7 @@
     if (next.has(person.id)) next.delete(person.id);
     else {
       next.add(person.id);
-      if (timing && person.intervals?.some(({ kind }) => kind === 'observed')) {
-        loadRecordings();
-        if (!requestedTiming.has(person.id) || timing.live) {
-          requestedTiming.add(person.id);
-          void api<TwitchAttendanceRun[]>(
-            `sessions/${encodeURIComponent(timing.sessionId)}/attendance-timing/${encodeURIComponent(person.id)}`,
-            undefined,
-            timingController.signal,
-            timing.profile,
-          )
-            .then((value) => {
-              if (!timingController.signal.aborted) timingRuns = { ...timingRuns, [person.id]: value };
-            })
-            .catch(() => requestedTiming.delete(person.id));
-        }
-      }
+      if (timing && person.intervals?.some(({ kind }) => kind === 'observed')) loadRecordings();
     }
     expanded = next;
   }
@@ -209,7 +248,8 @@
   >
   {#if timing}
     <p class="timing-note"
-      >Время Twitch — по проверкам чата. Начало приблизительное, конец — последнее обнаружение, не точный уход.</p
+      >Время Twitch — по проверкам чата. Начало приблизительное, конец — последнее обнаружение, не точный уход. ≈ —
+      только округлённая граница интервала.</p
     >
   {/if}
   {#if currencies.length}<div class="phone-donation-sort" aria-label="Сортировка по донатам"
@@ -375,7 +415,8 @@
                                       }
                                     }}>{label}</a
                                   >
-                                {:else}<span>{label}</span>{/if}
+                                {:else if point.streamId}<span>{label}</span>
+                                {:else}<span aria-label={`Округлённая граница интервала, ${label}`}>≈{label}</span>{/if}
                               {/each}
                             </span>
                           {:else}

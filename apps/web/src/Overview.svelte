@@ -23,6 +23,7 @@
     section = '',
     profile,
     twitchIntervalTime = 'clock',
+    attendanceRevision = 0,
     onSection,
     summary,
     sessionFilter = '',
@@ -34,6 +35,7 @@
     section?: string;
     profile: string;
     twitchIntervalTime?: 'clock' | 'elapsed';
+    attendanceRevision?: number;
     onSection: (section: string) => void;
     summary: Summary;
     sessionFilter?: string;
@@ -388,7 +390,9 @@
       {#key twitchIntervalTime === 'elapsed' && session ? JSON.stringify([profile, session.id]) : 'clock'}
         <AudienceRanking
           people={participants}
-          timing={twitchIntervalTime === 'elapsed' && session ? { profile, sessionId: session.id, live } : undefined}
+          timing={twitchIntervalTime === 'elapsed' && session
+            ? { profile, sessionId: session.id, live, revision: attendanceRevision }
+            : undefined}
           {onPerson}
           onClassificationChange={changed}
           showIntervals
