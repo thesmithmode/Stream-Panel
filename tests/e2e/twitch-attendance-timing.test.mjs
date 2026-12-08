@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { application } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
-import { goto } from '../helpers/browser-coverage.mjs';
+import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { assertUiLayout } from '../helpers/ui-layout.mjs';
 
 test(
@@ -104,6 +104,7 @@ test(
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
       await last.waitFor({ state: 'detached' });
       assert.equal(await interval.getByText('2:18', { exact: true }).count(), 1);
+      await saveCoverage(page);
     } finally {
       archive.resolve();
       timing.resolve();
@@ -190,6 +191,7 @@ test(
       await reopen();
       await last.waitFor();
       assert.equal(archiveCalls, 3);
+      await saveCoverage(page);
     } finally {
       await browser?.close();
       await app.close();
@@ -309,6 +311,7 @@ test(
       await intervals.getByRole('link', { name: /Последнее обнаружение, 4:05/ }).waitFor();
       assert.equal(await intervals.getByRole('link', { name: /Последнее обнаружение, 3:05/ }).count(), 0);
       assert.equal(await intervals.getByRole('link', { name: /Последнее обнаружение, 1:05/ }).count(), 1);
+      await saveCoverage(page);
     } finally {
       timingGate.resolve();
       await browser?.close();
