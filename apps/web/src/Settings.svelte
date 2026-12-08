@@ -55,10 +55,15 @@
     message = '';
     try {
       const scopedProfile = profile;
-      const presentationOnly = Object.keys(rules).every(
-        (key) => key === 'twitchIntervalTime' || rules[key] === saved[key],
-      );
-      const next = await api<typeof rules>('settings', rules, undefined, scopedProfile, !presentationOnly);
+      const { twitchIntervalTime, ...analyticsRules } = rules;
+      const modeChanged = twitchIntervalTime !== saved.twitchIntervalTime;
+      const presentationOnly = Object.keys(analyticsRules).every((key) => analyticsRules[key] === saved[key]);
+      if (presentationOnly && !modeChanged) {
+        message = 'Настройки профиля сохранены.';
+        return;
+      }
+      const body = presentationOnly ? { twitchIntervalTime } : modeChanged ? rules : analyticsRules;
+      const next = await api<typeof rules>('settings', body, undefined, scopedProfile, !presentationOnly);
       if (profile !== scopedProfile) return;
       saved = { ...next };
       rules = next;

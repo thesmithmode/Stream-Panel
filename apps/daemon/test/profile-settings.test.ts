@@ -43,16 +43,24 @@ test('settings are validated, isolated by request profile and persist across res
     assert.equal((await get('ruslan')).json().coreWindowDays, 30);
     const gulnazHeaders = { ...headers, 'x-stream-panel-profile': 'gulnaz' };
     const getChanges = async () => (await h.app.inject({ url: '/api/v1/changes', headers: gulnazHeaders })).json();
-    const previousChanges = await getChanges();
     const gulnazDefaults = (await get('gulnaz')).json();
     assert.equal(gulnazDefaults.twitchIntervalTime, 'clock');
+    const otherTab = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/settings',
+      headers: gulnazHeaders,
+      payload: { ...gulnazDefaults, regularThresholdPercent: 66 },
+    });
+    assert.equal(otherTab.statusCode, 200, otherTab.body);
+    const previousChanges = await getChanges();
     const display = await h.app.inject({
       method: 'POST',
       url: '/api/v1/settings',
       headers: gulnazHeaders,
-      payload: { ...gulnazDefaults, twitchIntervalTime: 'elapsed' },
+      payload: { twitchIntervalTime: 'elapsed' },
     });
     assert.equal(display.statusCode, 200, display.body);
+    assert.equal(display.json().regularThresholdPercent, 66);
     assert.equal((await getChanges()).twitchIntervalTime, 'elapsed');
     assert.equal((await getChanges()).configRevision, previousChanges.configRevision);
     assert.equal((await get('ruslan')).json().twitchIntervalTime, 'clock');

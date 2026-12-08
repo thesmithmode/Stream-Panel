@@ -1,5 +1,9 @@
 export type TwitchAttendanceRun = { join: number; first: number; last: number; streamId: string };
 export type TwitchRecording = { streamId: string; videoId: string; start: number; end: number; expires: number };
+export type TwitchRecordingLookup = {
+  status: 'none' | 'ready' | 'pending' | 'unavailable';
+  recordings: TwitchRecording[];
+};
 export type AttendancePoint = { at: number; streamId?: string };
 
 export function attendanceInterval(

@@ -265,16 +265,24 @@ export async function createApplication(
   app.post('/api/v1/settings', async (request) => {
     const previous = analyticsSettings(configuration.value.analyticsSettings);
     const next = analyticsSettings(request.body);
-    if (!Object.hasOwn((request.body ?? {}) as object, 'twitchIntervalTime'))
-      next.twitchIntervalTime = previous.twitchIntervalTime;
-    configuration.value.analyticsSettings = next;
+    const fields = Object.keys((request.body ?? {}) as object);
+    const updated =
+      fields.length === 1 && fields[0] === 'twitchIntervalTime'
+        ? { ...previous, twitchIntervalTime: next.twitchIntervalTime }
+        : {
+            ...next,
+            twitchIntervalTime: fields.includes('twitchIntervalTime')
+              ? next.twitchIntervalTime
+              : previous.twitchIntervalTime,
+          };
+    configuration.value.analyticsSettings = updated;
     try {
       await configuration.save();
     } catch (error) {
       configuration.value.analyticsSettings = previous;
       throw error;
     }
-    return next;
+    return updated;
   });
 
   app.post(

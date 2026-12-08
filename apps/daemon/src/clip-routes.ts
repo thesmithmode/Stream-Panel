@@ -7,31 +7,28 @@ import { object, string } from './provider-values.js';
 /** Exact stream ID and broadcaster match. The caller owns any reuse policy. */
 export function fetchTwitchArchives(twitch: Pick<TwitchConnection, 'api'>, account: string, requireUnique = false) {
   const query = new URLSearchParams({ user_id: account, type: 'archive', first: '100' });
-  return twitch
-    .api(`videos?${query}`, { signal: AbortSignal.timeout(5000) })
-    .then((raw) => {
-      const data = object(raw).data;
-      const ids = new Map<string, string>();
-      const ambiguous = new Set<string>();
-      if (Array.isArray(data))
-        for (const item of data) {
-          const row = object(item);
-          if (
-            row.user_id === account &&
-            row.type === 'archive' &&
-            /^\d+$/.test(string(row.id)) &&
-            /^\d+$/.test(string(row.stream_id))
-          ) {
-            const streamId = string(row.stream_id),
-              videoId = string(row.id);
-            if (requireUnique && ids.has(streamId) && ids.get(streamId) !== videoId) ambiguous.add(streamId);
-            ids.set(streamId, videoId);
-          }
-        }
-      for (const streamId of ambiguous) ids.delete(streamId);
-      return ids;
-    })
-    .catch(() => new Map<string, string>());
+  return twitch.api(`videos?${query}`, { signal: AbortSignal.timeout(5000) }).then((raw) => {
+    const data = object(raw).data;
+    const ids = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    if (!Array.isArray(data)) throw Error('INVALID_TWITCH_ARCHIVES');
+    for (const item of data) {
+      const row = object(item);
+      if (
+        row.user_id === account &&
+        row.type === 'archive' &&
+        /^\d+$/.test(string(row.id)) &&
+        /^\d+$/.test(string(row.stream_id))
+      ) {
+        const streamId = string(row.stream_id),
+          videoId = string(row.id);
+        if (requireUnique && ids.has(streamId) && ids.get(streamId) !== videoId) ambiguous.add(streamId);
+        ids.set(streamId, videoId);
+      }
+    }
+    for (const streamId of ambiguous) ids.delete(streamId);
+    return ids;
+  });
 }
 
 export function registerClipRoutes(
@@ -46,7 +43,7 @@ export function registerClipRoutes(
     const prior = archives.get(account);
     if (prior && prior.expires > Date.now()) return prior.task;
     archives.clear();
-    const task = fetchTwitchArchives(twitch, account);
+    const task = fetchTwitchArchives(twitch, account).catch(() => new Map<string, string>());
     archives.set(account, { expires: Date.now() + 60_000, task });
     return task;
   }

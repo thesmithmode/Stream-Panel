@@ -17,18 +17,24 @@ export function registerTwitchAttendanceRoutes(
   );
 
   app.get<{ Params: { id: string } }>('/api/v1/sessions/:id/attendance-recordings', async ({ params: { id } }) => {
+    const none = { status: 'none', recordings: [] };
     const account = config.value.twitch?.userId;
-    if (!account) return [];
+    if (!account) return none;
     const parts = await db.call('twitchAttendanceParts', id, account);
-    if (!parts.some(({ end }) => end !== null && end + EVENT_RETENTION_MS > Date.now())) return [];
-    const archives = await fetchTwitchArchives(twitch, account, true);
-    if (config.value.twitch?.userId !== account) return [];
-    const now = Date.now();
-    return parts.flatMap(({ streamId, start, end }) => {
-      const videoId = archives.get(streamId);
-      return end !== null && end <= now && end + EVENT_RETENTION_MS > now && videoId
-        ? [{ streamId, videoId, start, end, expires: end + EVENT_RETENTION_MS }]
-        : [];
-    });
+    const eligible = (at: number) =>
+      parts.filter(({ end }) => end !== null && end <= at && end + EVENT_RETENTION_MS > at);
+    if (eligible(Date.now()).length === 0) return none;
+    try {
+      const archives = await fetchTwitchArchives(twitch, account, true);
+      if (config.value.twitch?.userId !== account) return none;
+      const recent = eligible(Date.now());
+      const recordings = recent.flatMap(({ streamId, start, end }) => {
+        const videoId = archives.get(streamId);
+        return videoId && end !== null ? [{ streamId, videoId, start, end, expires: end + EVENT_RETENTION_MS }] : [];
+      });
+      return { status: recordings.length < recent.length ? 'pending' : 'ready', recordings };
+    } catch {
+      return { status: 'unavailable', recordings: [] };
+    }
   });
 }

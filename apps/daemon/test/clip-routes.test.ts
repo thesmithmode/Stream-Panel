@@ -16,7 +16,8 @@ test('clip requests require a session and CSRF, deduplicate, and link the matchi
   await config.save();
   const start = Math.floor(Date.now() / 1000) * 1000 - 30_000;
   let archivesRequested = 0,
-    ambiguous = false;
+    ambiguous = false,
+    unavailable = false;
   const runtime = await createApplication(
     dir,
     47831,
@@ -31,6 +32,7 @@ test('clip requests require a session and CSRF, deduplicate, and link the matchi
             });
           assert.equal(url.pathname, '/helix/videos');
           archivesRequested++;
+          if (unavailable) return new Response(null, { status: 503 });
           return Response.json({
             data: [
               { id: '400', user_id: '42', stream_id: '201', type: 'archive' },
@@ -76,7 +78,10 @@ test('clip requests require a session and CSRF, deduplicate, and link the matchi
     assert.deepEqual((await inject('POST')).json(), first.json());
     assert.equal((await inject('GET')).json().clips[0].url, null);
     const recordings = '/api/v1/sessions/' + session + '/attendance-recordings';
-    assert.deepEqual((await runtime.app.inject({ url: recordings, headers })).json(), []);
+    assert.deepEqual((await runtime.app.inject({ url: recordings, headers })).json(), {
+      status: 'none',
+      recordings: [],
+    });
     assert.equal(archivesRequested, 0, 'live stream does not request an archive');
     const end = Date.now();
     await runtime.db.call('endSession', session, end);
@@ -91,12 +96,21 @@ test('clip requests require a session and CSRF, deduplicate, and link the matchi
     assert.equal(ended.clips[0].url, 'https://www.twitch.tv/videos/300?t=0h0m0s');
     const linked = await runtime.app.inject({ url: recordings, headers });
     assert.equal(linked.headers['cache-control'], 'no-store');
-    assert.deepEqual(linked.json(), [
-      { streamId: '200', videoId: '300', start, end, expires: end + EVENT_RETENTION_MS },
-    ]);
+    assert.deepEqual(linked.json(), {
+      status: 'ready',
+      recordings: [{ streamId: '200', videoId: '300', start, end, expires: end + EVENT_RETENTION_MS }],
+    });
     ambiguous = true;
-    assert.deepEqual((await runtime.app.inject({ url: recordings, headers })).json(), []);
-    assert.equal(archivesRequested, 3);
+    assert.deepEqual((await runtime.app.inject({ url: recordings, headers })).json(), {
+      status: 'pending',
+      recordings: [],
+    });
+    unavailable = true;
+    assert.deepEqual((await runtime.app.inject({ url: recordings, headers })).json(), {
+      status: 'unavailable',
+      recordings: [],
+    });
+    assert.equal(archivesRequested, 4);
 
     const expired = await runtime.db.call(
       'startSession',
@@ -110,11 +124,14 @@ test('clip requests require a session and CSRF, deduplicate, and link the matchi
     await runtime.db.call('endSession', expired, end - EVENT_RETENTION_MS);
     assert.deepEqual(
       (await runtime.app.inject({ url: '/api/v1/sessions/' + expired + '/attendance-recordings', headers })).json(),
-      [],
+      { status: 'none', recordings: [] },
     );
     await runtime.db.call('deleteSession', session, Date.now());
-    assert.deepEqual((await runtime.app.inject({ url: recordings, headers })).json(), []);
-    assert.equal(archivesRequested, 3, 'expired and deleted sessions make no provider request');
+    assert.deepEqual((await runtime.app.inject({ url: recordings, headers })).json(), {
+      status: 'none',
+      recordings: [],
+    });
+    assert.equal(archivesRequested, 4, 'expired and deleted sessions make no provider request');
   } finally {
     await runtime.app.close();
     await rm(dir, { recursive: true, force: true });
