@@ -9,6 +9,7 @@ import { AnalyticsHistory } from './analytics-history.js';
 import { EventIngestion } from './event-ingestion.js';
 import { RecentEvents, type RecentFilter } from './recent-events.js';
 export { priorModerationQuery } from './event-ingestion.js';
+import { twitchAttendanceParts, twitchAttendanceRuns } from './twitch-attendance.js';
 import { StreamClips } from './stream-clips.js';
 import { StreamSessions } from './stream-sessions.js';
 import { IdentityLinks } from './identity-links.js';
@@ -425,6 +426,12 @@ export class StreamStore {
       }),
       (p) => p.person_id,
     );
+  }
+  twitchAttendanceParts(session: string, account: string) {
+    return twitchAttendanceParts(this.db, this.groups.root(session), account);
+  }
+  twitchAttendanceRuns(session: string, person: string) {
+    return twitchAttendanceRuns(this.db, this.groups.root(session), person);
   }
   streamClips(session: string, account: string) {
     return this.clips.list(session, account);
