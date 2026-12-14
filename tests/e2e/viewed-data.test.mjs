@@ -67,3 +67,55 @@ test(
     }
   },
 );
+
+test('cached chat messages expire both in an open tab and after reopening', { timeout: 60000 }, async () => {
+  const app = await application();
+  let browser, release;
+  try {
+    const stream = await seed(app);
+    browser = await launchBrowser();
+    const context = await browser.newContext();
+    const first = await context.newPage();
+    const now = Date.now(),
+      retention = 7 * 86400000;
+    const message = (id, at_ms) => ({
+      id,
+      source: 'twitch',
+      type: 'chat.message',
+      actor_name: 'Viewer',
+      person_id: null,
+      at_ms,
+      payload: { text: id },
+    });
+    const recent = '**/api/v1/events/recent?*';
+    await first.clock.setFixedTime(now);
+    await first.route(recent, (route) =>
+      route.fulfill({ json: [message('Kept message', now), message('Expiring message', now - retention + 1000)] }),
+    );
+    await goto(first, app.bootstrap());
+    await first.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Стримы' }).click();
+    await first.locator(`[data-session-id="${stream}"] .stream-open`).click();
+    await first.getByRole('tab', { name: 'События', exact: true }).click();
+    await first.getByText('Expiring message', { exact: true }).waitFor();
+    await first.clock.setFixedTime(now + 1000);
+    await first.getByText('Expiring message', { exact: true }).waitFor({ state: 'hidden' });
+    await first.getByText('Kept message', { exact: true }).waitFor();
+
+    const next = await context.newPage();
+    await next.clock.setFixedTime(now + 1000);
+    await next.route(recent, async (route) => {
+      await new Promise((resolve) => (release = resolve));
+      await route.fulfill({ json: [] });
+    });
+    await goto(next, first.url());
+    await next.getByText('Kept message', { exact: true }).waitFor();
+    assert.equal(await next.getByText('Expiring message', { exact: true }).count(), 0);
+    assert.ok(release, 'kept content came from storage before the network response');
+    await saveCoverage(first);
+    await saveCoverage(next);
+  } finally {
+    release?.();
+    await browser?.close();
+    await app.close();
+  }
+});
