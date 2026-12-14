@@ -42,17 +42,21 @@ test('mobile overview keeps all metrics clear of the fixed navigation', { timeou
     await page.locator('.channel-records').waitFor();
 
     for (const viewport of [
+      { width: 320, height: 640 },
       { width: 360, height: 740 },
       { width: 390, height: 844 },
+      { width: 430, height: 932 },
     ]) {
       await page.setViewportSize(viewport);
+      await page.evaluate(() => window.scrollTo(0, 0));
       const measureLayout = () =>
         page.evaluate(() => {
           const nav = document.querySelector('[aria-label="Разделы"]');
           const cards = [...document.querySelectorAll('.channel-metrics, .channel-records')];
           const buttons = [...nav.querySelectorAll('button')];
           return {
-            viewportWidth: innerWidth,
+            buttonLabels: buttons.map((button) => button.getAttribute('aria-label')),
+            navigationRows: new Set(buttons.map((button) => button.getBoundingClientRect().top)).size,
             documentWidth: document.documentElement.scrollWidth,
             navigationTop: nav.getBoundingClientRect().top,
             navigationLeft: Math.min(...buttons.map((button) => button.getBoundingClientRect().left)),
@@ -72,10 +76,20 @@ test('mobile overview keeps all metrics clear of the fixed navigation', { timeou
         layout.navigationLeft >= 0 && layout.navigationRight <= viewport.width,
         'all seven navigation buttons must fit',
       );
+      assert.deepEqual(layout.buttonLabels, [
+        'Обзор',
+        'Стримы',
+        'Аналитика',
+        'Люди',
+        'Донаты',
+        'Интеграции',
+        'Настройки',
+      ]);
+      assert.equal(layout.navigationRows, 1, 'navigation must fit in one row');
       assert.equal(layout.metricLabels.length, 12, 'all channel metrics and records must remain present');
-      if (viewport.width === 360 && layout.contentBottom > layout.navigationTop) {
-        await page.evaluate(() => window.scrollBy(0, 100));
-        await page.waitForTimeout(100);
+      if (viewport.width <= 360 && layout.contentBottom > layout.navigationTop) {
+        const distance = Math.ceil(layout.contentBottom - layout.navigationTop) + 10;
+        await page.evaluate((distance) => window.scrollBy({ top: distance, behavior: 'instant' }), distance);
         layout = await measureLayout();
       }
       assert.ok(
