@@ -47,6 +47,13 @@
   let autoRefresh = $state(true),
     refreshSeconds = $state(60);
   let refreshOpen = $state(false);
+  let refreshTrigger = $state<HTMLButtonElement>(),
+    refreshClose = $state<HTMLButtonElement>();
+  async function setRefreshOpen(open: boolean) {
+    refreshOpen = open;
+    await tick();
+    if (refreshOpen === open) (open ? refreshClose : refreshTrigger)?.focus();
+  }
   let storageUnavailable = $state(false);
   let lastSuccessfulRefresh = $state<number | null>(null);
   function toggleRefresh() {
@@ -385,7 +392,8 @@
         historyError = values.sessions === null || (calendar && values.calendar === null);
       }
       selectedSessions = selectedSessions.filter((id) => sessions.some((s) => s.id === id));
-      summary = values.summary ?? summary;
+      if (values.summary && (previous || !scopeReady || JSON.stringify(values.summary) !== JSON.stringify(summary)))
+        summary = values.summary;
       scopeReady = true;
       connectionLost = !navigator.onLine;
       error = '';
@@ -854,26 +862,28 @@
           aria-label="Обновление данных"
           title="Обновление данных"
           aria-expanded={refreshOpen}
-          onclick={() => (refreshOpen = true)}><Icon name="refresh" /></button
+          bind:this={refreshTrigger}
+          onclick={() => void setRefreshOpen(true)}><Icon name="refresh" /></button
         >{/if}
     </div>
     {#if refreshOpen}<button
         class="mobile-refresh-backdrop"
         aria-label="Закрыть панель обновления"
-        onclick={() => (refreshOpen = false)}
+        onclick={() => void setRefreshOpen(false)}
       ></button><dialog
         class="mobile-refresh-dialog"
         aria-label="Обновление данных"
         aria-modal="true"
         open
         onkeydown={(event) => {
-          if (event.key === 'Escape') refreshOpen = false;
+          if (event.key === 'Escape') void setRefreshOpen(false);
         }}
         ><header
           ><h2>Обновление данных</h2><button
             class="icon-button"
             aria-label="Закрыть"
-            onclick={() => (refreshOpen = false)}>×</button
+            bind:this={refreshClose}
+            onclick={() => void setRefreshOpen(false)}>×</button
           ></header
         >{@render refreshControls()}{#if lastSuccessfulRefresh}<p class="refresh-last-success"
             >Последнее успешное обновление в {new Date(lastSuccessfulRefresh).toLocaleTimeString('ru-RU', {

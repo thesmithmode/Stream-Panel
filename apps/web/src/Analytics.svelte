@@ -391,26 +391,30 @@
     }
     const lifetime = new AbortController();
     mounted = true;
-    const update = () => {
+    const update = (force: boolean) => {
       if (!document.hidden && navigator.onLine && !busy) {
         if (liveEnd) {
           const now = Date.now();
           if (typeof period === 'number') from = localInput(now - period * 86400000);
           const next = localInput(now);
-          if (next === to) void refresh(true, lifetime.signal);
+          if (next === to) void refresh(force, lifetime.signal);
           else to = next;
-        } else void refresh(true, lifetime.signal);
+        } else void refresh(force, lifetime.signal);
       }
     };
+    const dataChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ validated?: boolean; force?: boolean }>).detail;
+      update(!detail?.validated || detail.force === true);
+    };
     const clock = () => {
-      if (period !== 'all') update();
+      if (period !== 'all') update(true);
     };
     window.addEventListener('sp:clock-refresh', clock);
-    window.addEventListener('sp:data-refresh', update);
+    window.addEventListener('sp:data-refresh', dataChanged);
     return () => {
       lifetime.abort();
       requestId++;
-      window.removeEventListener('sp:data-refresh', update);
+      window.removeEventListener('sp:data-refresh', dataChanged);
       window.removeEventListener('sp:clock-refresh', clock);
     };
   });
