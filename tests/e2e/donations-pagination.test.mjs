@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { application } from '../helpers/application.mjs';
+import { application, seed } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
+import { navigate } from '../helpers/navigation.mjs';
 
 test(
   'donations hide unknown count and retry a failed page without replacing the visible page',
@@ -89,3 +90,36 @@ test(
     }
   },
 );
+
+test('donation overview shows zero for recent totals and preserves unlinked rows', { timeout: 60000 }, async () => {
+  const app = await application();
+  let browser;
+  try {
+    await seed(app);
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.route('**/api/v1/donations/totals', (route) =>
+      route.fulfill({ json: { totals: { RUB: '25000' }, totals30: {} } }),
+    );
+    await goto(page, app.bootstrap());
+    await navigate(page, 'Стримы');
+    const summary = page.getByRole('button', { name: 'Донаты за 30 дней и всё время' });
+    await summary.getByText('0,00 RUB', { exact: true }).waitFor();
+    await summary.getByText('250,00 RUB', { exact: true }).waitFor();
+
+    await summary.click();
+    const donations = page.getByRole('region', { name: 'Все донаты' });
+    await donations.getByText('Тестовая сумма', { exact: true }).waitFor();
+    assert.equal(await donations.getByText('Без привязки к эфиру', { exact: true }).count(), 1);
+    assert.equal(await donations.getByText('2026-10-06 20:00:00 · время DA', { exact: true }).count(), 1);
+    assert.deepEqual(errors, []);
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});

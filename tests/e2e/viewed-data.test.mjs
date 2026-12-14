@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { application, seed } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
+import { refreshData } from '../helpers/navigation.mjs';
 
 test(
   'a reopened panel restores viewed data after session validation and updates it in the background',
@@ -68,6 +69,44 @@ test(
     }
   },
 );
+
+test('a profile denial hides the cached overview in every open tab', { timeout: 60000 }, async () => {
+  const app = await application();
+  let browser;
+  const status = Promise.withResolvers();
+  try {
+    await seed(app);
+    browser = await launchBrowser();
+    const context = await browser.newContext();
+    const first = await context.newPage();
+    await goto(first, app.bootstrap());
+    await first.locator('.channel-metrics').waitFor();
+    const second = await context.newPage();
+    await goto(second, first.url());
+    await second.locator('.channel-metrics').waitFor();
+
+    for (const page of [first, second]) {
+      await page.route('**/api/v1/status', async (route) => {
+        await status.promise;
+        await route.continue();
+      });
+    }
+    await first.route('**/api/v1/changes?*', (route) =>
+      route.fulfill({ status: 403, json: { error: 'PROFILE_FORBIDDEN' } }),
+    );
+    const denied = first.waitForResponse((response) => response.status() === 403);
+    await refreshData(first);
+    await denied;
+    for (const page of [first, second]) {
+      await page.locator('.channel-metrics').waitFor({ state: 'hidden' });
+      await saveCoverage(page);
+    }
+  } finally {
+    status.resolve();
+    await browser?.close();
+    await app.close();
+  }
+});
 
 test('cached chat messages expire both in an open tab and after reopening', { timeout: 60000 }, async () => {
   const app = await application();
