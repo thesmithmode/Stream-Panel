@@ -2,9 +2,10 @@
   import { onMount } from 'svelte';
   import AudioDonation from './AudioDonation.svelte';
   import { isAudioDonation } from './labels';
-  import { api, date, donationMoney, sameResponse } from './api';
+  import { readWithPreview, date, donationMoney, sameResponse } from './api';
   import { getProfile } from './api';
   import { routeUrl } from './route';
+  import { isRecentEvent, purgeExpiredViewedEvents } from './viewed-data';
   let {
     sessionId = '',
     personId = '',
@@ -35,7 +36,19 @@
   onMount(() => {
     const update = () => refresh++;
     window.addEventListener('sp:clock-refresh', update);
-    return () => window.removeEventListener('sp:clock-refresh', update);
+    const expire = () => {
+      if (rows.some((row) => !isRecentEvent(row))) {
+        rows = rows.filter((row) => isRecentEvent(row));
+        void purgeExpiredViewedEvents();
+      }
+    };
+    const timer = setInterval(expire, 1000);
+    document.addEventListener('visibilitychange', expire);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', expire);
+      window.removeEventListener('sp:clock-refresh', update);
+    };
   });
   const limit = 50;
   const clock = new Intl.DateTimeFormat('ru-RU', {
@@ -87,10 +100,19 @@
     const controller = new AbortController();
     busy = true;
     error = '';
-    void api<Row[]>(`events/recent?${q}`, undefined, controller.signal)
+    void readWithPreview<Row[]>(
+      `events/recent?${q}`,
+      (result) => {
+        if (!controller.signal.aborted) {
+          rows = result;
+          loaded = true;
+        }
+      },
+      controller.signal,
+    )
       .then((result) => {
         if (!controller.signal.aborted) {
-          if (!sameResponse(rows, result)) rows = result;
+          if (!sameResponse(rows, result)) rows = result.filter((row) => isRecentEvent(row));
           loaded = true;
         }
       })

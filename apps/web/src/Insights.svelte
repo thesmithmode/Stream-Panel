@@ -3,7 +3,8 @@
   import Icon from './Icon.svelte';
   import { dateTime } from './format';
   const disclosureId = $props.id();
-  import { api, type InsightCard } from './api';
+  import { api, getProfile, type InsightCard } from './api';
+  import { readViewed, viewedWrite } from './viewed-data';
   import { ConnectionError } from './request';
   let {
     report,
@@ -65,6 +66,13 @@
       busy = true;
       error = '';
     });
+    const profile = getProfile();
+    const cacheKey = `stream-insights:${id}`;
+    const retain = viewedWrite(profile, cacheKey);
+    let settled = false;
+    void readViewed<{ insights: InsightCard[] }>(profile, cacheKey).then((entry) => {
+      if (!settled && !controller.signal.aborted && Array.isArray(entry?.value?.insights)) local = entry.value;
+    });
     let cutoff: number | undefined;
     const load = async () => {
       try {
@@ -74,7 +82,7 @@
           comparisonToMs?: number;
           preparing?: boolean;
           insights?: InsightCard[];
-        }>(`insights?${q}`, undefined, controller.signal);
+        }>(`insights?${q}`, undefined, controller.signal, profile);
         if (controller.signal.aborted) return;
         if (typeof result.comparisonToMs === 'number' && Number.isSafeInteger(result.comparisonToMs))
           cutoff = result.comparisonToMs;
@@ -82,10 +90,14 @@
           timer = setTimeout(() => void load(), 250);
           return;
         }
+        settled = true;
+        retain?.(result);
         local = result;
         busy = false;
       } catch (e) {
         if (controller.signal.aborted) return;
+        settled = true;
+        retain?.(undefined, false);
         busy = false;
         error =
           e instanceof ConnectionError ? 'Не удалось загрузить инсайты. Проверь соединение.' : (e as Error).message;
@@ -94,6 +106,7 @@
     void load();
     return () => {
       controller.abort();
+      retain?.(undefined, false);
       clearTimeout(timer);
     };
   });
@@ -133,7 +146,7 @@
         {#if (busy || loading || data?.preparing) && !data?.insights}<p class="muted" role="status"
             >Ищем закономерности…</p
           >
-        {:else if error}<p class="notice error" role="alert">{error}</p><button
+        {:else if error && !cards.length}<p class="notice error" role="alert">{error}</p><button
             class="outline small"
             onclick={() => retry++}>Повторить</button
           >

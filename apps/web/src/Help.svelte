@@ -113,6 +113,12 @@
     font-weight: 700;
     line-height: 1;
   }
+  @media (max-width: 720px) {
+    .help-button {
+      width: 44px;
+      height: 44px;
+    }
+  }
 
   .help-text {
     width: auto;
@@ -127,6 +133,12 @@
     font-weight: 400;
     text-decoration: underline dotted;
     text-underline-offset: 3px;
+  }
+
+  @media (max-width: 720px) {
+    .help-text {
+      min-height: 44px;
+    }
   }
 
   .help-popover {

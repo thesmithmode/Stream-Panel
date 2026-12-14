@@ -6,7 +6,8 @@
   import ActionMenu from './ActionMenu.svelte';
   import SectionTabs from './SectionTabs.svelte';
   import { untrack } from 'svelte';
-  import { cachedAnalytics, loadAnalytics } from './analytics-cache';
+  import { readWithPreview } from './api';
+  import { cachedAnalytics, loadAnalytics, readAnalyticsSnapshot } from './analytics-cache';
   import { ConnectionError } from './request';
   import StreamDonations from './StreamDonations.svelte';
   import RecentEvents from './RecentEvents.svelte';
@@ -207,13 +208,22 @@
       audienceData = cachedAnalytics(getProfile(), query) ?? audienceData;
       audienceBusy = audienceData === null;
       const controller = new AbortController();
-      void loadAnalytics(getProfile(), query, false, controller.signal, (preview) => {
+      const profile = getProfile();
+      let fresh = false;
+      void readAnalyticsSnapshot(profile, query).then((entry) => {
+        if (id === audienceRequest && !fresh && entry && audienceData === null) {
+          audienceData = entry.value;
+          audienceBusy = false;
+        }
+      });
+      void loadAnalytics(profile, query, false, controller.signal, (preview) => {
         if (id === audienceRequest && audienceData === null) {
           audienceData = preview;
           audienceBusy = false;
         }
       })
         .then((result) => {
+          fresh = true;
           if (id === audienceRequest) audienceData = result;
         })
         .catch((error) => {
@@ -226,18 +236,15 @@
         .finally(() => {
           if (id === audienceRequest) audienceBusy = false;
         });
-      void api<Array<{ at: number; title: string; categoryName: string }>>(
-        `sessions/${current}/metadata`,
-        undefined,
-        controller.signal,
-      )
-        .then((history) => {
-          if (id === audienceRequest)
-            metadata = history.filter(
-              (row, i) =>
-                !i || row.title !== history[i - 1]!.title || row.categoryName !== history[i - 1]!.categoryName,
-            );
-        })
+      type TitleHistory = Array<{ at: number; title: string; categoryName: string }>;
+      const applyMetadata = (history: TitleHistory) => {
+        if (id === audienceRequest)
+          metadata = history.filter(
+            (row, i) => !i || row.title !== history[i - 1]!.title || row.categoryName !== history[i - 1]!.categoryName,
+          );
+      };
+      void readWithPreview<TitleHistory>(`sessions/${current}/metadata`, applyMetadata, controller.signal, profile)
+        .then(applyMetadata)
         .catch(() => {});
       return () => {
         audienceRequest++;
@@ -248,16 +255,18 @@
   $effect(() => {
     const current = sessionFilter;
     void summary;
-    if (!current || activeTab !== 'people' || document.hidden || !navigator.onLine) return;
+    if (!current || activeTab !== 'people' || document.hidden) return;
     const controller = new AbortController();
-    void api<Array<{ id: string; name: string; accountName: string; messages: number }>>(
+    type Supplement = Array<{ id: string; name: string; accountName: string; messages: number }>;
+    const applySupplement = (extra: Supplement) => {
+      if (!controller.signal.aborted) supplemental = extra;
+    };
+    void readWithPreview<Supplement>(
       `sessions/${encodeURIComponent(current)}/supplementary-chat`,
-      undefined,
+      applySupplement,
       controller.signal,
     )
-      .then((extra) => {
-        if (!controller.signal.aborted) supplemental = extra;
-      })
+      .then(applySupplement)
       .catch(() => {});
     return () => controller.abort();
   });

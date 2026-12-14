@@ -20,7 +20,7 @@
     metric?: 'online' | 'active';
     streams: StreamMetric[];
     range?: { first: number; total: number };
-    loadStreams?: (params: Record<string, number>, signal: AbortSignal) => Promise<any>;
+    loadStreams?: (params: Record<string, number>, signal: AbortSignal, preview?: (value: any) => void) => Promise<any>;
     from?: number;
     end?: number;
     timezone?: string;
@@ -94,7 +94,9 @@
     failure = '';
     const from = localDateWindow(dates[0]!, tz).from,
       to = localDateWindow(dates.at(-1)!, tz).to;
-    void loader({ streamFrom: from, streamTo: to }, controller.signal)
+    void loader({ streamFrom: from, streamTo: to }, controller.signal, (result) => {
+      if (Array.isArray(result?.streamComparison)) remote = result.streamComparison;
+    })
       .then((result) => {
         if (!controller.signal.aborted) remote = result.streamComparison ?? [];
       })

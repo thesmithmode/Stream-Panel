@@ -1,6 +1,6 @@
 <script lang="ts">
   import Help from './Help.svelte';
-  import { api, getProfile, type Person } from './api';
+  import { api, readWithPreview, getProfile, type Person } from './api';
   import { onDestroy } from 'svelte';
   import { confirmAction } from './confirmation.svelte';
   let { personId, onChange }: { personId: string; onChange: () => Promise<void> } = $props();
@@ -20,10 +20,25 @@
   async function load() {
     const id = personId,
       token = ++generation;
+    const active = () => token === generation && id === personId && getProfile() === profile;
     const [person, links, names] = await Promise.all([
       api<Person>(`persons/${id}?events=false`),
-      api<Binding[]>(`persons/${id}/donor-bindings`),
-      api<Nickname[]>('donor-nicknames'),
+      readWithPreview<Binding[]>(
+        `persons/${id}/donor-bindings`,
+        (value) => {
+          if (active()) bindings = value;
+        },
+        undefined,
+        profile,
+      ),
+      readWithPreview<Nickname[]>(
+        'donor-nicknames',
+        (value) => {
+          if (active()) nicknames = value;
+        },
+        undefined,
+        profile,
+      ),
     ]);
     if (token !== generation || id !== personId || getProfile() !== profile) return;
     revision = person.revision;

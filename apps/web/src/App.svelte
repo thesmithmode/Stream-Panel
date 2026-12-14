@@ -1,6 +1,6 @@
 <script lang="ts">
   import { screenVersion, refreshInterval, type Changes } from './refresh-policy';
-  import { setServerVersions, bumpReadRevision, getDataRevision } from './api';
+  import { setServerVersions, bumpReadRevision, getAuthorizationRevision, getDataRevision } from './api';
   import { clearAnalyticsCache } from './analytics-cache';
   import DonationTotal from './DonationTotal.svelte';
   import StreamHistory from './StreamHistory.svelte';
@@ -10,6 +10,7 @@
   import { readRoute, routeUrl, type HistoryMode, type View } from './route';
   import { moscowDay, type CalendarDay } from '../../../packages/core/src/stream-calendar';
   import { screenData } from './screen-data';
+  import { authorizeViewedData, readViewed, viewedStorageUnavailable } from './viewed-data';
   import { PROFILES } from '../../../packages/core/src/profiles';
   import { ConnectionError } from './request';
   import { isOutdatedRelease } from './release';
@@ -46,6 +47,8 @@
   let autoRefresh = $state(true),
     refreshSeconds = $state(60);
   let refreshOpen = $state(false);
+  let storageUnavailable = $state(false);
+  let lastSuccessfulRefresh = $state<number | null>(null);
   function toggleRefresh() {
     autoRefresh = !autoRefresh;
     if (autoRefresh) void action(async () => {});
@@ -136,6 +139,7 @@
     historyPending = tab === 'sessions';
     if (!keepHistoryMounted) calendarDays = null;
     changes = null;
+    lastSuccessfulRefresh = null;
     selectedSessions = [];
     if (resetPage) sessionPage = 0;
     refreshTask?.controller.abort();
@@ -154,6 +158,37 @@
       // This screen has no shell reads beyond the already authenticated status.
       scopeReady = true;
     }
+  }
+  function authorizeCache() {
+    const account = user ? JSON.stringify([user.accountProfile, user.username]) : 'standalone';
+    authorizeViewedData(account, user?.allowedProfiles ?? [profile]);
+  }
+  async function restoreViewedScreen(auth: AuthStatus) {
+    const current = epoch;
+    status = auth;
+    if (tab === 'sessions' || tab === 'stream') {
+      const session = new URLSearchParams();
+      if (tab === 'stream' && sessionFilter) session.set('session', sessionFilter);
+      if (tab === 'sessions' && sessionPage) session.set('offset', String(sessionPage * 100));
+      if (inCalendar()) session.set('day', calendarDay);
+      const summaryQuery = new URLSearchParams(session);
+      summaryQuery.set('compact', '1');
+      const [savedSessions, savedSummary, savedCalendar] = await Promise.all([
+        readViewed<Session[]>(profile, session.size ? 'sessions?' + session : 'sessions'),
+        tab === 'stream' ? readViewed<Summary>(profile, 'summary?' + summaryQuery) : undefined,
+        inCalendar() ? readViewed<CalendarDay[]>(profile, 'sessions/calendar?month=' + calendarMonth) : undefined,
+      ]);
+      if (current !== epoch) return;
+      if (savedSessions && (tab !== 'stream' || savedSummary) && (!inCalendar() || savedCalendar)) {
+        sessions = savedSessions.value;
+        if (savedSummary) summary = savedSummary.value;
+        if (savedCalendar) calendarDays = savedCalendar.value;
+        historyPending = false;
+        scopeReady = true;
+      }
+    } else scopeReady = true;
+    authorized = true;
+    loading = false;
   }
   function restoreRoute() {
     const route = readRoute(location.search, getProfile()),
@@ -201,7 +236,9 @@
     busy = true;
     error = '';
     try {
+      const authorization = getAuthorizationRevision();
       const result = await api<{ csrf: string; user: AuthUser }>('auth/login', { username, password });
+      if (authorization !== getAuthorizationRevision()) return;
       password = '';
       epoch++;
       setCsrf(result.csrf);
@@ -210,7 +247,9 @@
         setProfile(result.user.profile);
         profile = result.user.profile;
       }
+      authorizeCache();
       await refresh();
+      if (authorization !== getAuthorizationRevision()) return;
       authorized = true;
       saveRoute(true);
     } catch (e) {
@@ -311,6 +350,14 @@
                   historyDomain,
                   controller.signal,
                   fresh,
+                  (cached) => {
+                    if (current !== epoch) return;
+                    if (key === 'calendar') calendarDays = cached as CalendarDay[];
+                    else {
+                      sessions = cached as Session[];
+                      historyPending = false;
+                    }
+                  },
                 ).catch(() => null);
                 return [key, result];
               }
@@ -326,6 +373,7 @@
         status = values.status;
         setCsrf(status.csrf);
         user = status.user ?? user;
+        authorizeCache();
       }
       if (status) status = { ...status, sync: next.sync, twitchIntervalTime: next.twitchIntervalTime };
       changes = next;
@@ -341,7 +389,10 @@
       scopeReady = true;
       connectionLost = !navigator.onLine;
       error = '';
-      if (!historyError) rememberScreen();
+      if (!historyError) {
+        lastSuccessfulRefresh = Date.now();
+        rememberScreen();
+      }
       if (changed || fresh)
         window.dispatchEvent(new CustomEvent('sp:data-refresh', { detail: { validated: true, force: fresh } }));
       if (!previous || previous.versions.activity !== next.versions.activity)
@@ -546,12 +597,6 @@
       const current = epoch;
       void refresh().catch((e) => {
         if (current !== epoch || !alive) return;
-        if (['LOGIN_REQUIRED', 'LOCAL_LOGIN_REQUIRED'].includes(e.message)) {
-          epoch++;
-          authorized = false;
-          sessions = [];
-          clearScope();
-        }
         reportFailure(e);
       });
     };
@@ -568,6 +613,7 @@
       }
       pendingInitialization = false;
       initializing = true;
+      const authorization = getAuthorizationRevision();
       restoreRoute();
       loading = true;
       error = '';
@@ -603,11 +649,17 @@
         }
         const authProfile = profile,
           auth = initialStatus ?? (await api<AuthStatus>('status'));
+        if (!alive || authorization !== getAuthorizationRevision()) return;
         setCsrf(auth.csrf);
         user = auth.user ?? user;
         restoreRoute();
-        await refresh(false, profile === authProfile ? auth : undefined);
+        authorizeCache();
         if (!alive) return;
+        if (profile === authProfile) await restoreViewedScreen(auth);
+        if (!alive || authorization !== getAuthorizationRevision()) return;
+        const current = epoch;
+        await refresh(false, profile === authProfile ? auth : undefined);
+        if (!alive || current !== epoch) return;
         authorized = true;
         saveRoute(true);
       } catch (e) {
@@ -621,6 +673,29 @@
     retryInitialization = () => {
       if (pendingInitialization && alive) void initialize();
     };
+    const authorizationLost = () => {
+      epoch++;
+      authorized = false;
+      refreshTask?.controller.abort();
+      clearAnalyticsCache();
+      screens.clear();
+      user = null;
+      status = null;
+      sessions = [];
+      clearScope();
+    };
+    const profileDenied = (event: Event) => {
+      const denied = (event as CustomEvent<Profile>).detail;
+      clearAnalyticsCache();
+      screens.clear();
+      if (denied !== profile) return;
+      authorizationLost();
+      void initialize();
+    };
+    const storageFailed = () => (storageUnavailable = viewedStorageUnavailable());
+    window.addEventListener('sp:authorization-lost', authorizationLost);
+    window.addEventListener('sp:profile-denied', profileDenied);
+    window.addEventListener('sp:viewed-storage-unavailable', storageFailed);
     void initialize();
     const onHashChange = () => {
       if (new URLSearchParams(location.hash.slice(1)).has('key')) void initialize();
@@ -652,6 +727,9 @@
       alive = false;
       retryInitialization = () => {};
       refreshTask?.controller.abort();
+      window.removeEventListener('sp:authorization-lost', authorizationLost);
+      window.removeEventListener('sp:profile-denied', profileDenied);
+      window.removeEventListener('sp:viewed-storage-unavailable', storageFailed);
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('offline', offline);
       window.removeEventListener('popstate', back);
@@ -685,10 +763,15 @@
             ></select
           ></label
         >{/if}
-      <button class="outline manual-refresh" disabled={busy} onclick={() => void action(async () => {})}
+      <button
+        class="outline manual-refresh"
+        aria-label={busy ? 'Обновление данных' : 'Обновить данные'}
+        disabled={busy}
+        onclick={() => void action(async () => {})}
         ><Icon name="refresh" size={18} /><span>{busy ? 'Обновляем…' : 'Обновить данные'}</span></button
       >
       {#if connectionLost}<p role="status">Нет связи с сервером</p>{/if}
+      {#if storageUnavailable}<p role="status">Браузер не смог сохранить данные для следующего открытия.</p>{/if}
     </div></section
   >
 {/snippet}
@@ -792,7 +875,12 @@
             aria-label="Закрыть"
             onclick={() => (refreshOpen = false)}>×</button
           ></header
-        >{@render refreshControls()}</dialog
+        >{@render refreshControls()}{#if lastSuccessfulRefresh}<p class="refresh-last-success"
+            >Последнее успешное обновление в {new Date(lastSuccessfulRefresh).toLocaleTimeString('ru-RU', {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}</p
+          >{/if}</dialog
       >{/if}
     {#if loading}<div class="panel empty">
         <p>Загружаем профиль…</p>
