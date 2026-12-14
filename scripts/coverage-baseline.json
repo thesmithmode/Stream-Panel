@@ -24,6 +24,26 @@
     }
   },
   "files": {
+    "apps/web/src/viewed-data.ts": {
+      "lines": {
+        "total": 201,
+        "covered": 201,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 78,
+        "covered": 71,
+        "skipped": 0,
+        "pct": 91.02
+      },
+      "functions": {
+        "total": 29,
+        "covered": 28,
+        "skipped": 0,
+        "pct": 96.55
+      }
+    },
     "apps/web/src/twitch-attendance.ts": {
       "lines": {
         "total": 38,

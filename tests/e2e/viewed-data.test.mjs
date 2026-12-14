@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { application, seed } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
@@ -42,7 +43,7 @@ test(
         await route.continue();
       });
       await next.route('**/api/v1/overview', async (route) => {
-        await new Promise((resolve) => (refresh = resolve));
+        await Promise.all([new Promise((resolve) => (refresh = resolve)), delay(5000, undefined, { ref: false })]);
         const response = await route.fetch();
         const json = await response.json();
         await route.fulfill({ response, json: { ...json, streams: 42 } });
@@ -153,6 +154,77 @@ test('denied browser storage keeps network loading and reports the failure', { t
     assert.ok(await trigger.evaluate((el) => el.matches(':focus')));
     await saveCoverage(page);
   } finally {
+    await browser?.close();
+    await app.close();
+  }
+});
+
+test('a malformed snapshot and storage quota failure fall back to the server', { timeout: 60000 }, async () => {
+  const app = await application();
+  let browser, release;
+  try {
+    await seed(app);
+    browser = await launchBrowser();
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const first = await context.newPage();
+    await goto(first, app.bootstrap());
+    await first.locator('.total-streams strong').waitFor();
+    await first.waitForFunction(async () => {
+      const storage = await new Promise((resolve) => {
+        const request = indexedDB.open('stream-panel-viewed-data');
+        request.onsuccess = () => resolve(request.result);
+      });
+      try {
+        return await new Promise((resolve, reject) => {
+          const transaction = storage.transaction('responses', 'readwrite');
+          const request = transaction.objectStore('responses').openCursor();
+          let replaced = false;
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (cursor?.key[2] === 'overview') {
+              cursor.update({ savedAt: Date.now() });
+              replaced = true;
+            } else cursor?.continue();
+          };
+          transaction.oncomplete = () => resolve(replaced);
+          transaction.onabort = () => reject(transaction.error);
+        });
+      } finally {
+        storage.close();
+      }
+    });
+    const url = first.url();
+    await saveCoverage(first);
+    await first.close();
+
+    const next = await context.newPage();
+    await next.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.transaction.db.name === 'stream-panel-viewed-data')
+          throw new DOMException('Storage quota reached', 'QuotaExceededError');
+        return put.call(this, value, key);
+      };
+    });
+    const held = new Promise((resolve) => (release = resolve));
+    await next.route('**/api/v1/overview', async (route) => {
+      await held;
+      await route.continue();
+    });
+    const requested = next.waitForRequest('**/api/v1/overview');
+    await goto(next, url);
+    await requested;
+    assert.equal(await next.locator('.channel-metrics').count(), 0);
+    release();
+    await next.locator('.channel-metrics').waitFor();
+    await next.getByRole('button', { name: 'Обновление данных', exact: true }).click();
+    await next
+      .getByRole('region', { name: 'Обновление данных' })
+      .getByText('Браузер не смог сохранить данные для следующего открытия.', { exact: true })
+      .waitFor();
+    await saveCoverage(next);
+  } finally {
+    release?.();
     await browser?.close();
     await app.close();
   }
