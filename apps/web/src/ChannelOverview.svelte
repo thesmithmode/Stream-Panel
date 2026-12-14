@@ -186,6 +186,9 @@
       grid-template-columns: minmax(0, 1fr) auto;
       gap: 4px 8px;
     }
+    .channel-records > .metric:last-child span {
+      grid-column: 1 / -1;
+    }
     .channel-records > .metric:last-child strong {
       grid-column: 1;
     }
@@ -330,7 +333,7 @@
       padding: 0 12px;
     }
   }
-  @media (max-width: 360px) {
+  @media (max-width: 350px) {
     .channel-metrics > .metric:not(.total-duration) > div > span {
       min-height: 2.8em;
     }

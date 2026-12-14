@@ -7,7 +7,7 @@ import net from 'node:net';
 import { AccountStore } from '../../dist/apps/daemon/src/auth.js';
 import { createHostedApplication } from '../../dist/apps/daemon/src/hosted.js';
 import { launchBrowser } from '../helpers/browser.mjs';
-import { goto } from '../helpers/browser-coverage.mjs';
+import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
 
 test('mobile overview keeps all metrics clear of the fixed navigation', { timeout: 90000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-mobile-overview-'));
@@ -35,11 +35,41 @@ test('mobile overview keeps all metrics clear of the fixed navigation', { timeou
     browser = await launchBrowser();
     const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
     page.setDefaultTimeout(10000);
+    await page.route('**/api/v1/status', async (route) => {
+      const response = await route.fetch();
+      const status = await response.json();
+      await route.fulfill({
+        response,
+        json: { ...status, backup: { ...status.backup, cloud: { state: 'success' }, pendingUploads: 0 } },
+      });
+    });
+    await page.route('**/api/v1/overview', async (route) => {
+      const response = await route.fetch();
+      const original = await response.json();
+      const record = (value) => ({ value, at: startedAt });
+      await route.fulfill({
+        response,
+        json: {
+          ...original,
+          streams: 57,
+          attendees: 384,
+          messages: 12068,
+          durationMinutes: 15787,
+          donations: 49,
+          totals: { RUB: '14586075' },
+          records: { online: record(88), messages: record(1250), peakOnline: record(198), peakChat: record(81) },
+          maximumDonation: { name: 'Зритель канала', amount: '320000', at: startedAt },
+        },
+      });
+    });
     await goto(page, origin);
     await page.getByLabel('Логин', { exact: true }).fill('ruslan');
     await page.getByLabel('Пароль', { exact: true }).fill('mobile-overview-password');
     await page.getByRole('button', { name: 'Войти', exact: true }).click();
-    await page.locator('.channel-records').waitFor();
+    await page
+      .locator('.channel-records')
+      .getByText(/Зритель канала/)
+      .waitFor();
 
     for (const viewport of [
       { width: 320, height: 640 },
@@ -62,11 +92,9 @@ test('mobile overview keeps all metrics clear of the fixed navigation', { timeou
             navigationLeft: Math.min(...buttons.map((button) => button.getBoundingClientRect().left)),
             navigationRight: Math.max(...buttons.map((button) => button.getBoundingClientRect().right)),
             contentBottom: Math.max(...cards.map((card) => card.getBoundingClientRect().bottom)),
-            metricLabels: [
-              ...document.querySelectorAll(
-                '.channel-metrics .metric span:first-child, .channel-records .metric span:first-child',
-              ),
-            ].map((label) => label.textContent?.trim()),
+            metricLabels: [...document.querySelectorAll('.channel-metrics .metric, .channel-records .metric')].map(
+              (metric) => metric.firstElementChild.firstElementChild.textContent.trim(),
+            ),
           };
         });
       let layout = await measureLayout();
@@ -86,17 +114,30 @@ test('mobile overview keeps all metrics clear of the fixed navigation', { timeou
         'Настройки',
       ]);
       assert.equal(layout.navigationRows, 1, 'navigation must fit in one row');
-      assert.equal(layout.metricLabels.length, 12, 'all channel metrics and records must remain present');
-      if (viewport.width <= 360 && layout.contentBottom > layout.navigationTop) {
+      assert.deepEqual(layout.metricLabels, [
+        'Стримы',
+        'Время эфиров',
+        'Участники чата',
+        'Сообщения',
+        'Донаты',
+        'Сумма донатов · RUB',
+        'Средний онлайн',
+        'Сообщения',
+        'Пик зрителей',
+        'Пик участников чата',
+        'Максимальный донат · RUB',
+      ]);
+      if (viewport.width === 320 && layout.contentBottom > layout.navigationTop) {
         const distance = Math.ceil(layout.contentBottom - layout.navigationTop) + 10;
         await page.evaluate((distance) => window.scrollBy({ top: distance, behavior: 'instant' }), distance);
         layout = await measureLayout();
       }
       assert.ok(
         layout.contentBottom <= layout.navigationTop,
-        `overview records must be readable above navigation at ${viewport.width}×${viewport.height}`,
+        `overview records must be readable above navigation at ${viewport.width}×${viewport.height}: ${JSON.stringify(layout)}`,
       );
     }
+    await saveCoverage(page);
   } finally {
     await browser?.close();
     await host?.app.close();

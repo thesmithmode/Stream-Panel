@@ -31,6 +31,7 @@
   ];
   let opened = $state(true),
     local = $state<any>(null),
+    localSession = '',
     busy = $state(false),
     error = $state(''),
     group = $state('all'),
@@ -63,6 +64,10 @@
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     untrack(() => {
+      if (localSession !== id) {
+        local = null;
+        localSession = id;
+      }
       busy = true;
       error = '';
     });
@@ -143,12 +148,12 @@
       ></header
     >
     {#if opened}<div class="insight-body" id={disclosureId}>
+        {#if error}<p class="notice error" role="alert">{error}</p><button class="outline small" onclick={() => retry++}
+            >Повторить</button
+          >
+        {/if}
         {#if (busy || loading || data?.preparing) && !data?.insights}<p class="muted" role="status"
             >Ищем закономерности…</p
-          >
-        {:else if error && !cards.length}<p class="notice error" role="alert">{error}</p><button
-            class="outline small"
-            onclick={() => retry++}>Повторить</button
           >
         {:else if !cards.length}<p class="muted"
             >{sessionId

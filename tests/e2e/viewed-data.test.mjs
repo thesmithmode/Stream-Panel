@@ -119,3 +119,41 @@ test('cached chat messages expire both in an open tab and after reopening', { ti
     await app.close();
   }
 });
+
+test('denied browser storage keeps network loading and reports the failure', { timeout: 60000 }, async () => {
+  const app = await application();
+  let browser;
+  try {
+    await seed(app);
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.addInitScript(() => {
+      const open = indexedDB.open.bind(indexedDB);
+      indexedDB.open = (name, version) => {
+        if (name === 'stream-panel-viewed-data') throw new DOMException('Storage blocked', 'SecurityError');
+        return open(name, version);
+      };
+    });
+    await goto(page, app.bootstrap());
+    await page.locator('.channel-records').waitFor();
+    const trigger = page.getByRole('button', { name: 'Обновление данных', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Обновление данных', exact: true });
+    await trigger.click();
+    await dialog.getByText('Браузер не смог сохранить данные для следующего открытия.', { exact: true }).waitFor();
+    assert.ok(
+      await dialog.getByRole('button', { name: 'Закрыть', exact: true }).evaluate((el) => el.matches(':focus')),
+    );
+    const fresh = page.waitForRequest('**/api/v1/overview');
+    await dialog.getByRole('button', { name: 'Обновить данные', exact: true }).click();
+    await fresh;
+    await dialog.getByRole('button', { name: 'Обновить данные', exact: true }).waitFor();
+    assert.equal(await page.locator('.channel-records').count(), 1);
+    await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.ok(await trigger.evaluate((el) => el.matches(':focus')));
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});

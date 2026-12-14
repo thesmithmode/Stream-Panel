@@ -93,14 +93,18 @@ test(
         await closeFilters(page);
       }
       await navigate(page, 'Стримы');
+      const donationTotal = page.locator('.donation-total');
+      await donationTotal.getByText('250,00 RUB', { exact: true }).waitFor();
       await page.route('**/api/v1/donations/totals', (route) =>
         route.fulfill({ status: 400, json: { error: 'UNAVAILABLE' } }),
       );
       await page.reload();
-      await page.locator('.donation-total').getByText('Недоступно', { exact: true }).first().waitFor();
+      const stale = donationTotal.getByRole('status').filter({ hasText: 'Не удалось обновить' });
+      await stale.waitFor();
+      await donationTotal.getByText('250,00 RUB', { exact: true }).waitFor();
       await page.unroute('**/api/v1/donations/totals');
       await page.evaluate(() => window.dispatchEvent(new Event('sp:data-refresh')));
-      await page.locator('.donation-total').getByText('250,00 RUB', { exact: true }).waitFor();
+      await stale.waitFor({ state: 'hidden' });
       assert.deepEqual(errors, []);
       await saveCoverage(page);
     } finally {

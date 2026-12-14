@@ -130,13 +130,18 @@ export function readWithPreview<T>(
 ): Promise<T> {
   const revision = getDataRevision(profile);
   let settled = false;
-  void readViewed<T>(profile, path)
+  const cached = readViewed<T>(profile, path)
     .then((entry) => {
       if (entry && !settled && !signal?.aborted && revision === getDataRevision(profile))
         preview(entry.value, entry.savedAt);
     })
     .catch(() => undefined);
-  return api<T>(path, undefined, signal, profile).finally(() => (settled = true));
+  return api<T>(path, undefined, signal, profile)
+    .catch(async (error) => {
+      if (!signal?.aborted) await cached;
+      throw error;
+    })
+    .finally(() => (settled = true));
 }
 export async function api<T = unknown>(
   path: string,

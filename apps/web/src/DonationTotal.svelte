@@ -63,4 +63,15 @@
           .join(' · ') || '—'}{:else}{failed ? 'Недоступно' : '…'}{/if}</strong
     ></span
   ><Icon name="arrow" size={18} />
+  {#if failed && totals}
+    <span class="donation-cache-status" role="status">Не удалось обновить</span>
+  {/if}
 </button>
+
+<style>
+  .donation-cache-status {
+    grid-column: 1 / -1;
+    color: var(--muted);
+    font-size: 12px;
+  }
+</style>

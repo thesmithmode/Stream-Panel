@@ -53,7 +53,8 @@ test(
         reads = [];
       page.on('pageerror', (e) => errors.push(e.message));
       page.on('request', (r) => {
-        if (new URL(r.url()).pathname === '/api/v1/analytics') reads.push(r.url());
+        const url = new URL(r.url());
+        if (url.pathname === '/api/v1/analytics') reads.push([r.headers()['x-stream-panel-profile'], url.search]);
       });
       await goto(page, origin);
       await page.getByLabel('Логин', { exact: true }).fill('ruslan');
@@ -65,8 +66,15 @@ test(
         await page.locator('.channel-metrics').waitFor();
         await page.waitForFunction(() => !document.querySelector('.heading-profile select').disabled);
         await navigate(page, 'Стримы');
+        const fullReport = page.waitForResponse(async (response) => {
+          const url = new URL(response.url());
+          if (url.pathname !== '/api/v1/analytics' || url.searchParams.get('session') !== ids[profile]) return false;
+          const report = await response.json().catch(() => null);
+          return response.ok() && report && !report.preparing && !report.streamPreview;
+        });
         await page.locator(`[data-session-id="${ids[profile]}"] .stream-open`).click();
         await page.locator('.trend-plot svg').waitFor();
+        await fullReport;
         await page.waitForFunction(() => !document.querySelector('.heading-profile select').disabled);
         await navigate(page, 'Аналитика');
         await page.locator('.growth-plot').waitFor();
@@ -118,7 +126,12 @@ test(
           await page.waitForFunction(
             () => document.querySelector('.analytics-results')?.getAttribute('aria-busy') === 'false',
           );
-          assert.equal(reads.length, before, 'ordinary navigation must reuse unchanged stream and analytics reports');
+          assert.equal(
+            reads.length,
+            before,
+            'ordinary navigation must reuse unchanged stream and analytics reports: ' +
+              JSON.stringify(reads.slice(before)),
+          );
           await held(() => navigate(page, 'Обзор'), '.channel-records');
         }
       }
