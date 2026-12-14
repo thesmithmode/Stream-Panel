@@ -29,12 +29,14 @@
   }: { sessionId?: string; onPerson: (id: string) => void; changed: () => Promise<void> } = $props();
   let loaded = $state(false);
   let rows = $state<Donation[]>([]),
-    total = $state(0),
-    statisticsCount = $state(0),
+    total = $state<number | null>(null),
+    statisticsCount = $state<number | null>(null),
     offset = $state(0),
+    displayedOffset = $state(0),
     loading = $state(false),
     busy = $state(false),
-    error = $state('');
+    error = $state(''),
+    cachedAt = $state<number | null>(null);
   let editing = $state<Donation | null>(null),
     candidates = $state<Candidate[]>([]),
     recipient = $state(''),
@@ -46,23 +48,32 @@
   const showAll = $derived(!sessionId);
   async function refresh(force = false) {
     const ticket = ++generation;
+    const requestedOffset = offset;
     loading = true;
+    type Page = { items: Donation[]; total: number; statisticsCount?: number };
+    const apply = (result: Page, savedAt?: number) => {
+      if (ticket !== generation || !Array.isArray(result?.items) || !Number.isFinite(result.total)) return;
+      cachedAt = savedAt ?? null;
+      rows = result.items;
+      total = result.total;
+      displayedOffset = requestedOffset;
+      loaded = true;
+      statisticsCount = result.statisticsCount ?? result.total;
+    };
     try {
-      const result = await screenData<{ items: Donation[]; total: number; statisticsCount?: number }>(
+      const result = await screenData<Page>(
         `donations?${showAll ? '' : `session=${encodeURIComponent(sessionId!)}&`}offset=${offset}&limit=10`,
         'donations',
         undefined,
         force,
+        apply,
       );
-      if (ticket === generation) {
-        rows = result.items;
-        total = result.total;
-        loaded = true;
-        statisticsCount = result.statisticsCount ?? result.total;
-        error = '';
-      }
+      apply(result);
+      if (ticket === generation) error = '';
     } catch (e) {
-      if (ticket === generation) error = (e as Error).message;
+      if (ticket === generation) {
+        error = (e as Error).message;
+      }
     } finally {
       if (ticket === generation) loading = false;
     }
@@ -144,24 +155,28 @@
   }
 </script>
 
-{#if showAll || total > 0 || error}
+{#if showAll || (total ?? 0) > 0 || error}
   <section class="panel stream-donations" aria-label={sessionId ? 'Донаты стрима' : 'Все донаты'}>
     <header
-      ><h2>{sessionId ? 'Донаты стрима' : 'Все донаты'} <span class="small muted">{statisticsCount}</span></h2><button
-        class="icon-button"
-        aria-label="Обновить донаты"
-        disabled={busy || loading}
-        onclick={rescan}><Icon name="refresh" size={18} /></button
+      ><h2
+        >{sessionId ? 'Донаты стрима' : 'Все донаты'}
+        {#if statisticsCount !== null}<span class="small muted">{statisticsCount}</span>{/if}</h2
+      ><button class="icon-button" aria-label="Обновить донаты" disabled={busy || loading} onclick={rescan}
+        ><Icon name="refresh" size={18} /></button
       ></header
     >
     <div class="donation-list">
-      {#if total !== statisticsCount}<p class="small muted"
+      {#if cachedAt !== null}<p class="small muted">Сохранено {date(cachedAt)}</p>{/if}
+      {#if total !== null && statisticsCount !== null && total !== statisticsCount}<p class="small muted"
           >В статистике: {statisticsCount} · Всего записей: {total}. Донаты исключённых аккаунтов сохранены в журнале.</p
         >{/if}
       {#if connection === 'disconnected' || connection === 'error'}<p class="small muted"
           >DonationAlerts не подключён. Проверьте «Интеграции».</p
         >{/if}
       {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+      {#if error}<button class="outline small" disabled={loading} onclick={() => void refresh(true)}
+          >Повторить загрузку</button
+        >{/if}
       {#each rows as row (row.id)}<article data-donation-id={row.id}>
           <div class="donation-summary"
             ><div class="donation-owner"
@@ -227,16 +242,19 @@
               >
             </form>{/if}
         </article>{/each}
-      {#if loading && !loaded}<p class="muted" role="status">Загружаем донаты…</p>{:else if !rows.length}<p
+      {#if loading && !loaded}<p class="muted" role="status">Загружаем донаты…</p>{:else if loaded && !rows.length}<p
           class="muted">{showAll ? 'Сохранённых донатов пока нет.' : 'Донатов в этом стриме пока нет.'}</p
         >{/if}
-      {#if total > 10}<div class="actions"
-          ><button class="outline small" disabled={loading || offset === 0} onclick={() => (offset -= 10)}
-            >Предыдущие</button
-          ><span class="small muted">{offset + 1}–{Math.min(offset + 10, total)} из {total}</span><button
+      {#if total !== null && total > 10}<div class="actions"
+          ><button
             class="outline small"
-            disabled={loading || offset + 10 >= total}
-            onclick={() => (offset += 10)}>Следующие</button
+            disabled={loading || displayedOffset === 0}
+            onclick={() => (offset = Math.max(0, displayedOffset - 10))}>Предыдущие</button
+          ><span class="small muted">{displayedOffset + 1}–{Math.min(displayedOffset + 10, total)} из {total}</span
+          ><button
+            class="outline small"
+            disabled={loading || displayedOffset + 10 >= total}
+            onclick={() => (offset = displayedOffset + 10)}>Следующие</button
           ></div
         >{/if}
     </div>
@@ -283,6 +301,9 @@
   .donation-owner .text-button {
     text-align: left;
     white-space: normal;
+    min-height: 44px;
+    overflow-wrap: anywhere;
+    padding-block: 8px;
   }
   .donation-summary strong {
     color: var(--text);
@@ -316,20 +337,24 @@
   }
   @media (max-width: 600px) {
     .donation-summary {
-      grid-template-columns: minmax(0, 1fr) 44px;
+      grid-template-columns: minmax(0, 1fr) minmax(0, auto) 44px;
     }
     .donation-owner {
       grid-column: 1;
     }
     .donation-summary > strong {
-      grid-column: 1;
-      grid-row: 2;
+      grid-column: 2;
+      grid-row: 1;
       font-size: 15px;
       overflow-wrap: anywhere;
+      text-align: right;
+      max-width: 100%;
     }
     .donation-summary > .icon-button {
-      grid-column: 2;
-      grid-row: 1 / 3;
+      grid-column: 3;
+      grid-row: 1;
+      min-width: 44px;
+      min-height: 44px;
     }
     .donation-list {
       padding: 0 12px 12px;

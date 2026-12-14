@@ -1,4 +1,5 @@
 import { api, getDataRevision, getServerRevision } from './api';
+import { readViewed, viewedWrite } from './viewed-data';
 import type { StreamStore } from '../../../packages/core/src/store';
 type Report = ReturnType<StreamStore['subscriberHistory']>;
 export type SubscriberScope = { profile: string; timezone: string; from: number; to: number; liveEnd: boolean };
@@ -7,6 +8,7 @@ type Entry = {
   activityRevision: string;
   controller: AbortController;
   promise: Promise<SubscriberView>;
+  preview: Promise<SubscriberView | undefined>;
   value?: SubscriberView;
   until: number;
 };
@@ -29,8 +31,10 @@ export function clearSubscriberCache(profile?: string) {
 }
 export function subscriberPeriod(scope: SubscriberScope) {
   // Activity can advance an all-time report's end without changing any subscriber facts.
+  const stableScope = scope.liveEnd && scope.from === 0 ? { ...scope, to: 0 } : scope;
+  const snapshotKey = `subscriber-report:${JSON.stringify(stableScope)}`;
   const key = JSON.stringify([
-      scope.liveEnd && scope.from === 0 ? { ...scope, to: 0 } : scope,
+      stableScope,
       getDataRevision(scope.profile),
       getServerRevision(scope.profile, 'subscribers'),
     ]),
@@ -42,7 +46,11 @@ export function subscriberPeriod(scope: SubscriberScope) {
   }
   const controller = new AbortController(),
     to = Math.min(scope.to, Date.now());
+  const retain = viewedWrite(scope.profile, snapshotKey);
   const entry: Entry = {
+    preview: readViewed<SubscriberView>(scope.profile, snapshotKey).then((record) =>
+      record?.value?.twitch && record.value.youtube ? record.value : undefined,
+    ),
     activityRevision: getServerRevision(scope.profile, 'bands'),
     controller,
     until: 0,
@@ -59,6 +67,7 @@ export function subscriberPeriod(scope: SubscriberScope) {
     )
       .then((reports) => {
         const value = { ...scope, twitch: reports[0]!, youtube: reports[1]! };
+        retain?.(value, !controller.signal.aborted);
         if (!controller.signal.aborted) {
           entry.value = value;
           entry.until = getServerRevision(scope.profile, 'subscribers') ? Infinity : Date.now() + 60000;
@@ -66,6 +75,7 @@ export function subscriberPeriod(scope: SubscriberScope) {
         return value;
       })
       .catch((error) => {
+        retain?.(undefined, false);
         if (cache.get(key) === entry) cache.delete(key);
         throw error;
       }),

@@ -4,7 +4,7 @@
   import { isAudioDonation } from './labels';
   import { untrack, onMount } from 'svelte';
   import Icon from './Icon.svelte';
-  import { api, date, donationMoney } from './api';
+  import { api, readWithPreview, date, donationMoney } from './api';
   type Donation = {
     id: string;
     personId: string | null;
@@ -41,9 +41,16 @@
       page = offset;
     loading = true;
     try {
-      const result = await api<{ items: Donation[]; total: number }>(
-        `donations?person=${encodeURIComponent(personId)}&offset=${page}&limit=10&includeDeleted=true`,
-      );
+      const path = `donations?person=${encodeURIComponent(personId)}&offset=${page}&limit=10&includeDeleted=true`;
+      const result = await readWithPreview<{ items: Donation[]; total: number }>(path, (cached) => {
+        if (ticket === generation && page === offset) {
+          rows = cached.items;
+          total = cached.total;
+          loaded = true;
+          loadedOffset = page;
+          loading = false;
+        }
+      });
       if (ticket !== generation) return;
       rows = result.items;
       total = result.total;

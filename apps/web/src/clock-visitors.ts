@@ -4,21 +4,23 @@ export type VisitorPage = {
   offset: number;
   limit: number;
 };
-type Loader = (
+type ClockResponse = { clockPages?: { minute: number; page: VisitorPage }[]; clockVisitors?: VisitorPage };
+export type ClockVisitorLoader = (
   params: Record<string, string | number>,
   signal: AbortSignal,
-) => Promise<{ clockPages?: { minute: number; page: VisitorPage }[]; clockVisitors?: VisitorPage }>;
+  preview?: (value: ClockResponse) => void,
+) => Promise<ClockResponse>;
 /** One bounded cache per report snapshot; selection changes never cancel shared prefetches. */
 export class ClockVisitors {
   private controller = new AbortController();
   private chunks = new Map<string, { pages: Map<number, VisitorPage>; bytes: number }>();
   private pending = new Map<string, Promise<Map<number, VisitorPage>>>();
   private bytes = 0;
-  private load: Loader;
-  constructor(load: Loader) {
+  private load: ClockVisitorLoader;
+  constructor(load: ClockVisitorLoader) {
     this.load = load;
   }
-  private async chunk(day: string, resolution: number, minute: number) {
+  private async chunk(day: string, resolution: number, minute: number, preview?: (value: ClockResponse) => void) {
     this.controller.signal.throwIfAborted();
     const start = Math.floor(minute / (48 * resolution)) * 48 * resolution,
       key = `${day}:${resolution}:${start}`;
@@ -30,6 +32,7 @@ export class ClockVisitors {
       const result = await this.load(
         { clockDay: day, clockResolution: resolution, clockMinute: start, clockBatch: 1 },
         this.controller.signal,
+        preview,
       );
       this.controller.signal.throwIfAborted();
       const pages = new Map((result.clockPages ?? []).map((p) => [p.minute, p.page]));
@@ -52,15 +55,28 @@ export class ClockVisitors {
       this.pending.delete(key);
     }
   }
-  async page(day: string, resolution: number, minute: number, offset = 0): Promise<VisitorPage> {
+  async page(
+    day: string,
+    resolution: number,
+    minute: number,
+    offset = 0,
+    preview?: (page: VisitorPage) => void,
+  ): Promise<VisitorPage> {
     if (offset)
       return (
         await this.load(
           { clockDay: day, clockResolution: resolution, clockMinute: minute, clockOffset: offset },
           this.controller.signal,
+          (result) => {
+            if (Array.isArray(result?.clockVisitors?.items)) preview?.(result.clockVisitors);
+          },
         )
       ).clockVisitors!;
-    return (await this.chunk(day, resolution, minute)).get(minute) ?? { items: [], total: 0, offset: 0, limit: 100 };
+    const pages = await this.chunk(day, resolution, minute, (result) => {
+      const match = result?.clockPages?.find?.((p) => p.minute === minute);
+      if (Array.isArray(match?.page?.items)) preview?.(match.page);
+    });
+    return pages.get(minute) ?? { items: [], total: 0, offset: 0, limit: 100 };
   }
   async prefetch(day: string, resolution: number) {
     // Whole-day first pages are small at 15/30/60m. Fine grids warm only requested chunks.

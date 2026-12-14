@@ -1,3 +1,12 @@
+import {
+  cacheableRead,
+  clearViewedData,
+  invalidateViewedData,
+  readViewed,
+  revokeViewedProfile,
+  viewedProfileChanged,
+  viewedWrite,
+} from './viewed-data';
 import { rememberResponse } from './response-equality';
 import { unpackClockActivity, type PackedClockActivity } from '../../../packages/core/src/clock-activity';
 export { sameResponse, mergeResponseBlocks } from './response-equality';
@@ -7,6 +16,8 @@ import { requestJson } from './request';
 import { money } from './format';
 export { money } from './format';
 let csrf = '';
+let authorizationRevision = 0;
+export const getAuthorizationRevision = () => authorizationRevision;
 const revisions = new Map<string, number>();
 export const getDataRevision = (profile: string) => revisions.get(profile) ?? 0;
 const serverVersions = new Map<string, Record<string, string>>();
@@ -45,7 +56,10 @@ export function setServerVersions(
 export type { Profile } from './profile';
 const selection = createProfileSelection(() => localStorage);
 export const getProfile = selection.get;
-export const setProfile = selection.set;
+export function setProfile(value: Parameters<typeof selection.set>[0]) {
+  if (selection.get() !== value) viewedProfileChanged();
+  selection.set(value);
+}
 export const setCsrf = (value: string) => (csrf = value);
 export async function importBackup(file: File, key: string) {
   if (file.size > 64 * 1024 * 1024 * 1024) throw new Error('BACKUP_SIZE_LIMIT');
@@ -60,10 +74,70 @@ export async function importBackup(file: File, key: string) {
     body: file,
     signal: new AbortController().signal,
     timeoutMs: 30 * 60 * 1000,
+  }).then((result) => {
+    clearViewedData();
+    return result;
   });
 }
 const validators = new Map<string, { etag: string; value: unknown; bytes: number }>();
 let validatorBytes = 0;
+const authChannel =
+  typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
+    ? new BroadcastChannel('stream-panel-signout')
+    : undefined;
+function resetSessionData(broadcast: boolean) {
+  authorizationRevision++;
+  csrf = '';
+  validators.clear();
+  validatorBytes = 0;
+  serverVersions.clear();
+  clearViewedData();
+  if (broadcast) authChannel?.postMessage('signout');
+  window.dispatchEvent(new Event('sp:authorization-lost'));
+}
+function denyProfile(profile: string, broadcast: boolean) {
+  revokeViewedProfile(profile);
+  bumpReadRevision(profile);
+  serverVersions.delete(profile);
+  for (const [key, value] of validators) {
+    if (JSON.parse(key)[0] !== profile) continue;
+    validators.delete(key);
+    validatorBytes -= value.bytes;
+  }
+  if (broadcast) authChannel?.postMessage({ profile });
+  window.dispatchEvent(new CustomEvent('sp:profile-denied', { detail: profile }));
+}
+authChannel?.addEventListener('message', ({ data }) => {
+  if (data === 'signout') resetSessionData(false);
+  else if (typeof data?.profile === 'string') denyProfile(data.profile, false);
+});
+
+function invalidateMutation(profile: string, path: string) {
+  const name = path.split('?')[0]!;
+  if (name.startsWith('auth/') || ['bootstrap', 'backup', 'backup/key', 'integrations/credentials'].includes(name))
+    return;
+  const note = /^persons\/[^/]+\/notes(?:\/|$)/.exec(name);
+  if (note) {
+    invalidateViewedData(profile, (path) => path.split('?')[0] === note[0].replace(/\/$/, ''));
+  } else invalidateViewedData(profile);
+}
+
+export function readWithPreview<T>(
+  path: string,
+  preview: (value: T, savedAt: number) => void,
+  signal?: AbortSignal,
+  profile = getProfile(),
+): Promise<T> {
+  const revision = getDataRevision(profile);
+  let settled = false;
+  void readViewed<T>(profile, path)
+    .then((entry) => {
+      if (entry && !settled && !signal?.aborted && revision === getDataRevision(profile))
+        preview(entry.value, entry.savedAt);
+    })
+    .catch(() => undefined);
+  return api<T>(path, undefined, signal, profile).finally(() => (settled = true));
+}
 export async function api<T = unknown>(
   path: string,
   body?: unknown,
@@ -73,6 +147,9 @@ export async function api<T = unknown>(
 ): Promise<T> {
   const conditionalKey = JSON.stringify([profile, path]),
     retained = body === undefined ? validators.get(conditionalKey) : undefined;
+  const revision = getDataRevision(profile);
+  const authorization = authorizationRevision;
+  const persist = body === undefined && cacheableRead(path) ? viewedWrite(profile, path) : undefined;
   const result = await requestJson<T>(`/api/v1/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers:
@@ -92,7 +169,13 @@ export async function api<T = unknown>(
         }
       }
       const etag = response.headers.get('etag');
-      if (!etag || body !== undefined) return;
+      if (
+        !etag ||
+        body !== undefined ||
+        authorization !== authorizationRevision ||
+        revision !== getDataRevision(profile)
+      )
+        return;
       rememberResponse(value, etag, response.headers.get('x-stream-panel-blocks'));
       const reported = Number(response.headers.get('x-stream-panel-bytes'));
       const bytes =
@@ -111,10 +194,33 @@ export async function api<T = unknown>(
       validatorBytes += bytes;
     },
     ...(signal ? { signal } : {}),
+  }).catch((error) => {
+    persist?.(undefined, false);
+    if (!signal?.aborted && authorization === authorizationRevision) {
+      if (['LOGIN_REQUIRED', 'LOCAL_LOGIN_REQUIRED', 'HTTP_401'].includes(error.message)) resetSessionData(true);
+      else if (error.message === 'PROFILE_FORBIDDEN') denyProfile(profile, true);
+    }
+    throw error;
   });
+  if (authorization !== authorizationRevision) {
+    persist?.(undefined, false);
+    throw new Error('LOGIN_REQUIRED');
+  }
+  persist?.(
+    result,
+    !signal?.aborted &&
+      revision === getDataRevision(profile) &&
+      !(
+        result &&
+        typeof result === 'object' &&
+        (('preparing' in result && result.preparing) || ('streamPreview' in result && result.streamPreview))
+      ),
+  );
+  if (path === 'auth/logout') resetSessionData(true);
 
   if (body !== undefined && invalidateOnWrite) {
     revisions.set(profile, getDataRevision(profile) + 1);
+    invalidateMutation(profile, path);
     for (const [key, value] of validators)
       if (JSON.parse(key)[0] === profile) {
         validators.delete(key);

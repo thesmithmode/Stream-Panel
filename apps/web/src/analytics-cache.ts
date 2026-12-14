@@ -1,3 +1,4 @@
+import { readViewed, viewedWrite } from './viewed-data';
 import { clearScreenData } from './screen-data';
 import { api, getDataRevision, getServerRevision } from './api';
 import { analyticsReport, useReport, type SharedReport } from './analytics-load';
@@ -97,6 +98,9 @@ function key(profile: string, q: URLSearchParams) {
 export function cachedAnalytics(profile: string, q: URLSearchParams) {
   return reports.get(key(profile, q))?.value ?? snapshots.get(snapshotKey(profile, q));
 }
+export function readAnalyticsSnapshot(profile: string, q: URLSearchParams) {
+  return readViewed<any>(profile, 'report:' + snapshotKey(profile, q));
+}
 export function clearAnalyticsCache() {
   clearScreenData();
   for (const entry of reports.values()) entry.controller.abort();
@@ -126,6 +130,9 @@ export function loadAnalytics(
     controller: new AbortController(),
     task: undefined as unknown as Promise<any>,
   };
+  const snapshot = snapshotKey(profile, q);
+  const revision = getDataRevision(profile);
+  const persist = viewedWrite(profile, 'report:' + snapshot);
   entry.task = (async () => {
     const request = new URLSearchParams(q);
     request.delete('_period');
@@ -152,7 +159,7 @@ export function loadAnalytics(
     checkFilters(result);
     entry.pending = false;
     entry.value = result;
-    const snapshot = snapshotKey(profile, q);
+    persist?.(result, !entry.controller.signal.aborted && getDataRevision(profile) === revision);
     snapshots.delete(snapshot);
     snapshots.set(snapshot, result);
     while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value!);
@@ -161,6 +168,7 @@ export function loadAnalytics(
       : Date.now() + 60000;
     return result;
   })().catch((error) => {
+    persist?.(undefined, false);
     if (reports.get(id) === entry) reports.delete(id);
     throw error;
   });

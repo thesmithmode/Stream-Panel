@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, date } from './api';
+  import { api, readWithPreview, date } from './api';
   import Icon from './Icon.svelte';
   import { confirmAction } from './confirmation.svelte';
   let { personId }: { personId: string } = $props();
@@ -13,7 +13,9 @@
   $effect(() => {
     const id = personId;
     let cancelled = false;
-    void api<Note[]>(`persons/${id}/notes`)
+    void readWithPreview<Note[]>(`persons/${id}/notes`, (rows) => {
+      if (!cancelled) notes = rows;
+    })
       .then((rows) => {
         if (!cancelled) notes = rows;
       })

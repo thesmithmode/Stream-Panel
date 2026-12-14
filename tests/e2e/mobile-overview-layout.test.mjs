@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import net from 'node:net';
+import { AccountStore } from '../../dist/apps/daemon/src/auth.js';
+import { createHostedApplication } from '../../dist/apps/daemon/src/hosted.js';
+import { launchBrowser } from '../helpers/browser.mjs';
+import { goto } from '../helpers/browser-coverage.mjs';
+
+test('mobile overview keeps all metrics clear of the fixed navigation', { timeout: 90000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-mobile-overview-'));
+  const port = await new Promise((resolve) => {
+    const server = net.createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const value = server.address().port;
+      server.close(() => resolve(value));
+    });
+  });
+  const origin = `http://127.0.0.1:${port}`;
+  let host, browser;
+  try {
+    const accounts = new AccountStore(join(dir, 'data.sqlite'));
+    await accounts.createUser('ruslan', 'ruslan', 'Руслан', 'mobile-overview-password');
+    accounts.close();
+    host = await createHostedApplication(dir, origin, false);
+    const db = host.runtimes.get('ruslan').db;
+    const startedAt = Date.now() - 3 * 86400000;
+    const sessionId = await db.call('startSession', 'owner', 'mobile-layout-fixture', startedAt, 'platform', startedAt);
+    await db.call('streamSample', sessionId, startedAt, 'game', 'Game', 'Mobile layout fixture', 12345);
+    await db.call('endSession', sessionId, startedAt + 3600000);
+    await host.app.listen({ host: '127.0.0.1', port });
+
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
+    page.setDefaultTimeout(10000);
+    await goto(page, origin);
+    await page.getByLabel('Логин', { exact: true }).fill('ruslan');
+    await page.getByLabel('Пароль', { exact: true }).fill('mobile-overview-password');
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    await page.locator('.channel-records').waitFor();
+
+    for (const viewport of [
+      { width: 360, height: 740 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const measureLayout = () =>
+        page.evaluate(() => {
+          const nav = document.querySelector('[aria-label="Разделы"]');
+          const cards = [...document.querySelectorAll('.channel-metrics, .channel-records')];
+          const buttons = [...nav.querySelectorAll('button')];
+          return {
+            viewportWidth: innerWidth,
+            documentWidth: document.documentElement.scrollWidth,
+            navigationTop: nav.getBoundingClientRect().top,
+            navigationLeft: Math.min(...buttons.map((button) => button.getBoundingClientRect().left)),
+            navigationRight: Math.max(...buttons.map((button) => button.getBoundingClientRect().right)),
+            contentBottom: Math.max(...cards.map((card) => card.getBoundingClientRect().bottom)),
+            metricLabels: [
+              ...document.querySelectorAll(
+                '.channel-metrics .metric span:first-child, .channel-records .metric span:first-child',
+              ),
+            ].map((label) => label.textContent?.trim()),
+          };
+        });
+      let layout = await measureLayout();
+
+      assert.equal(layout.documentWidth, viewport.width, 'mobile content must not scroll horizontally');
+      assert.ok(
+        layout.navigationLeft >= 0 && layout.navigationRight <= viewport.width,
+        'all seven navigation buttons must fit',
+      );
+      assert.equal(layout.metricLabels.length, 12, 'all channel metrics and records must remain present');
+      if (viewport.width === 360 && layout.contentBottom > layout.navigationTop) {
+        await page.evaluate(() => window.scrollBy(0, 100));
+        await page.waitForTimeout(100);
+        layout = await measureLayout();
+      }
+      assert.ok(
+        layout.contentBottom <= layout.navigationTop,
+        `overview records must be readable above navigation at ${viewport.width}×${viewport.height}`,
+      );
+    }
+  } finally {
+    await browser?.close();
+    await host?.app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

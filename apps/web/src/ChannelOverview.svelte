@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { money } from './api';
   import { cachedOverview, loadOverview, type OverviewTotals } from './analytics-cache';
+  import { readViewed } from './viewed-data';
   import { num } from './format';
   import { ConnectionError } from './request';
   import { formatDuration, formatHours } from './duration';
@@ -11,7 +12,8 @@
     timezone = 'Europe/Moscow',
   }: { connect: () => void; profile: string; timezone?: string } = $props();
   let data = $state<OverviewTotals | null>(untrack(() => cachedOverview(profile) ?? null)),
-    error = $state('');
+    error = $state(''),
+    savedAt = $state<number | null>(null);
   const recordDate = (at: number) => new Date(at).toLocaleDateString('ru-RU', { timeZone: timezone });
   onMount(() => {
     let alive = true,
@@ -23,6 +25,7 @@
         const value = await loadOverview(profile, force);
         if (alive) {
           data = value;
+          savedAt = null;
           error = '';
         }
       } catch (e) {
@@ -32,6 +35,12 @@
       }
     };
     const update = () => void refresh(true);
+    void readViewed<OverviewTotals>(profile, 'overview').then((entry) => {
+      if (alive && data === null && entry && typeof entry.value?.streams === 'number' && entry.value.totals) {
+        data = entry.value;
+        savedAt = entry.savedAt;
+      }
+    });
     void refresh();
     window.addEventListener('sp:data-refresh', update);
     return () => {
@@ -42,6 +51,11 @@
 </script>
 
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+{#if savedAt !== null}
+  <p class="small muted" role="status"
+    >Сохранено в {new Date(savedAt).toLocaleString('ru-RU', { timeZone: timezone })}</p
+  >
+{/if}
 {#if data}
   <section class="metrics channel-metrics" aria-label="Статистика канала за всю историю">
     <div class="metric total-streams"><div><span>Стримы</span><strong>{data.streams}</strong></div></div>
@@ -129,6 +143,57 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
     margin: 12px 0 24px;
+  }
+  @media (max-width: 720px) {
+    .channel-metrics {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
+      margin: 8px 0 16px;
+    }
+    .channel-metrics .metric,
+    .channel-records .metric {
+      padding: 9px 10px;
+    }
+    .channel-metrics .metric strong,
+    .channel-records .metric strong {
+      font-size: 19px;
+    }
+    .total-duration {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+    .total-duration > div {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 8px;
+    }
+    .total-duration > div > span {
+      flex-basis: 100%;
+    }
+    .total-duration small {
+      white-space: nowrap;
+    }
+    .donation-summary {
+      grid-column: 1 / -1;
+      grid-row: 3;
+    }
+    .channel-records {
+      gap: 7px;
+    }
+    .channel-records > .metric:last-child > div {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 4px 8px;
+    }
+    .channel-records > .metric:last-child strong {
+      grid-column: 1;
+    }
+    .channel-records > .metric:last-child small {
+      grid-column: 2;
+      grid-row: 2;
+      text-align: right;
+    }
   }
   .channel-metrics .metric,
   .channel-records .metric {
@@ -251,7 +316,7 @@
   @media (max-width: 400px) {
     .channel-metrics .metric,
     .channel-records .metric {
-      padding: 12px;
+      padding: 9px;
     }
     .channel-metrics .metric span,
     .channel-records .metric span {

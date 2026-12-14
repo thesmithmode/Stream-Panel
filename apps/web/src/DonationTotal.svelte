@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, money } from './api';
+  import { readWithPreview, getProfile, money } from './api';
   import Icon from './Icon.svelte';
   let { open }: { open: () => void } = $props();
   let recent = $state<Record<string, string> | null>(null),
@@ -12,13 +12,21 @@
     const refresh = async () => {
       if (pending) return;
       pending = true;
+      const profile = getProfile();
       try {
-        const result = await api<{ totals: Record<string, string>; totals30: Record<string, string> }>(
+        const result = await readWithPreview<{ totals: Record<string, string>; totals30: Record<string, string> }>(
           'donations/totals',
-          undefined,
+          (cached) => {
+            if (!controller.signal.aborted) {
+              if (getProfile() === profile) {
+                totals = cached.totals;
+                recent = cached.totals30 ?? null;
+              }
+            }
+          },
           controller.signal,
         );
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && getProfile() === profile) {
           totals = result.totals;
           recent = result.totals30 ?? null;
           failed = false;
