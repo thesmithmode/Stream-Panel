@@ -899,7 +899,7 @@
           >Попробовать снова</button
         ></section
       >{:else if !authorized}<section class="panel empty">
-        <Icon name="connections" size={48} />
+        <img class="login-logo" src="/icon-192.png" width="72" height="72" alt="" />
         <h2>Вход в Stream Panel</h2>
         <form
           class="login-form"
