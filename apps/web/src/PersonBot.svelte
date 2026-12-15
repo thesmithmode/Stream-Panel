@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack, tick } from 'svelte';
-  import { api, getProfile } from './api';
+  import { api, getProfile, readWithPreview } from './api';
   import type { ClassificationState as State } from './classification';
   let {
     personId,
@@ -53,7 +53,16 @@
     if (id !== current.id) metadata = null;
     error = '';
     const controller = new AbortController();
-    void api<State>(`persons/${id}/bot`, undefined, controller.signal)
+    void readWithPreview<State>(
+      `persons/${id}/bot`,
+      (value) => {
+        if (!controller.signal.aborted && personId === id) {
+          loadedId = id;
+          metadata = value;
+        }
+      },
+      controller.signal,
+    )
       .then((value) => {
         if (!controller.signal.aborted) {
           loadedId = id;

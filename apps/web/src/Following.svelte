@@ -1,6 +1,6 @@
 <script lang="ts">
   import { latestRequest } from './latest-request';
-  import { api, date } from './api';
+  import { api, date, readWithPreview } from './api';
   import { ConnectionError } from './request';
   import Help from './Help.svelte';
   let {
@@ -71,27 +71,32 @@
       from = fromMs,
       to = toMs,
       request = latestRequest();
+    const path = session
+      ? `sessions/${session}/followers`
+      : `followers/changes?${new URLSearchParams({ from: String(from), to: String(to) })}`;
     loaded = null;
     error = '';
     limit = 10;
-    const load = () =>
+    const apply = (result: unknown) => {
+      loaded = result;
+      error = '';
+    };
+    const load = () => {
       void request.run(
         (signal) =>
-          api(
-            session
-              ? `sessions/${session}/followers`
-              : `followers/changes?${new URLSearchParams({ from: String(from), to: String(to) })}`,
-            undefined,
+          readWithPreview(
+            path,
+            (cached) => {
+              if (loaded === null) apply(cached);
+            },
             signal,
           ),
-        (result) => {
-          loaded = result;
-          error = '';
-        },
+        apply,
         (failure) => {
           if (!(failure instanceof ConnectionError)) error = failure.message;
         },
       );
+    };
     load();
     window.addEventListener('sp:data-refresh', load);
     return () => {

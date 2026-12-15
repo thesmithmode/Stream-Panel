@@ -8,6 +8,7 @@
   } from '../../../packages/core/src/clock-activity';
   import { clockLabel, timeAudience, type Window, type TimePerson, type TimeAudienceSummary } from './time-audience';
   import TimeAudience from './TimeAudience.svelte';
+  import type { ClockVisitorLoader } from './clock-visitors';
   import type { ActivityMetric } from './analytics-view';
   import { chartMetrics } from './chart-series';
   import Help from './Help.svelte';
@@ -36,9 +37,13 @@
     people?: TimePerson[];
     summary?: TimeAudienceSummary[];
     summarySelection?: { day: string; resolution: number };
-    loadSummary?: (params: Record<string, string | number>, signal: AbortSignal) => Promise<any>;
+    loadSummary?: (
+      params: Record<string, string | number>,
+      signal: AbortSignal,
+      preview?: (value: any) => void,
+    ) => Promise<any>;
     onPerson: (id: string) => void;
-    loadVisitors?: (params: Record<string, string | number>, signal: AbortSignal) => Promise<any>;
+    loadVisitors?: ClockVisitorLoader;
   } = $props();
   let day = $state('all'),
     currency = $state('RUB'),
@@ -69,13 +74,13 @@
     if (initial || !loader || untrack(() => loadedSummaries[key] !== undefined)) return;
     const controller = new AbortController();
     summaryBusy = true;
-    void untrack(() => loader({ clockDay: currentDay, clockResolution: resolution }, controller.signal))
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          const retained = Object.entries(untrack(() => loadedSummaries)).slice(-49);
-          loadedSummaries = { ...Object.fromEntries(retained), [key]: result.clockBuckets ?? [] };
-        }
-      })
+    const apply = (result: any) => {
+      if (controller.signal.aborted || !Array.isArray(result?.clockBuckets)) return;
+      const retained = Object.entries(untrack(() => loadedSummaries)).slice(-49);
+      loadedSummaries = { ...Object.fromEntries(retained), [key]: result.clockBuckets };
+    };
+    void untrack(() => loader({ clockDay: currentDay, clockResolution: resolution }, controller.signal, apply))
+      .then(apply)
       .catch((e) => {
         if (!controller.signal.aborted) summaryError = e.message;
       })
@@ -349,6 +354,9 @@
     .clock-controls {
       padding: 12px;
       gap: 10px;
+    }
+    .clock-controls label:first-child {
+      flex-basis: 100%;
     }
     .clock-caption {
       padding-left: 12px;
