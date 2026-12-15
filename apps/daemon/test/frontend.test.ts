@@ -230,3 +230,31 @@ test('delivery compresses JSON and immutable assets without caching private data
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('frontend serves the built standalone app manifest and install icons', async () => {
+  const frontend = createFrontend('apps/web/dist', 0, 'https://panel.test', {
+    bindHost: '127.0.0.1',
+    trustedProxies: [],
+  });
+  const port = await listen(frontend);
+  const get = (path: string) => callHttp(`http://127.0.0.1:${port}${path}`, { headers: { host: 'panel.test' } });
+  try {
+    assert.match(await (await get('/')).text(), /rel="manifest" href="\/manifest.webmanifest"/);
+    const response = await get('/manifest.webmanifest');
+    assert.match(response.headers.get('content-type') ?? '', /^application\/manifest\+json/);
+    const manifest = await response.json();
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.start_url, '/');
+    for (const size of [192, 512]) {
+      const icon = manifest.icons.find((entry: { sizes: string }) => entry.sizes === `${size}x${size}`);
+      assert.ok(icon);
+      const image = await get(icon.src);
+      assert.equal(image.headers.get('content-type'), 'image/png');
+      const bytes = Buffer.from(await image.arrayBuffer());
+      assert.equal(bytes.readUInt32BE(16), size);
+      assert.equal(bytes.readUInt32BE(20), size);
+    }
+  } finally {
+    await close(frontend);
+  }
+});
