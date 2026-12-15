@@ -303,3 +303,8 @@
     max-width: calc((100% - 16px) / 2);
   }
 }
+
+.login-logo {
+  margin-bottom: 10px;
+  border-radius: 50%;
+}
