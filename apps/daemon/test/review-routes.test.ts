@@ -38,6 +38,23 @@ test('compact people options and platform links cross the route contract', async
     assert.equal(options.statusCode, 200);
     assert.equal(options.json().items[0].id, id);
     assert.equal(options.json().selectedItem.id, id);
+    for (const path of ['options', 'page']) {
+      const first = await app.inject({ url: '/api/v1/persons/' + path });
+      assert.equal(first.statusCode, 200);
+      assert.equal(first.json().items[0].id, id);
+      const next = await app.inject({ url: '/api/v1/persons/' + path + '?offset=1&limit=1' });
+      assert.equal(next.statusCode, 200);
+      assert.deepEqual(next.json().items, []);
+    }
+    const ranking = await app.inject({
+      url: `/api/v1/persons/tops?by=observed_minutes&from=${at}&to=${at + 120000}`,
+    });
+    assert.equal(ranking.statusCode, 200);
+    assert.equal(ranking.json().length, 1);
+    assert.equal(ranking.json()[0].id, id);
+    const after = await app.inject({ url: `/api/v1/persons/tops?by=observed_minutes&from=${at + 120000}` });
+    assert.equal(after.statusCode, 200);
+    assert.deepEqual(after.json(), []);
     const links = await app.inject({ url: `/api/v1/persons/${id}/platform-links` });
     assert.equal(links.statusCode, 200);
     assert.deepEqual(links.json(), []);
