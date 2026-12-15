@@ -74,7 +74,8 @@ test(
         await page.setViewportSize({ width, height: 844 });
         await assertUiLayout(page);
       }
-      const midnight = Date.UTC(2026, 9, 21, 21),
+      const day = 86400000;
+      const midnight = Math.floor((Date.now() - 21 * 3600000 - 120000) / day) * day + 21 * 3600000,
         long = 'Очень длинное сообщение без обрезки. '.repeat(12),
         token = 'x'.repeat(180);
       const compactRows = [

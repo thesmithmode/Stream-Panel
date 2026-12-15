@@ -153,3 +153,81 @@ test('restart recovers an archive published before its queue registration and pr
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a missing local archive is recorded without blocking later uploads and uploads after restoration', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-queue-missing-')),
+    missing = 'stream-panel-2000-01-01T00-00-00-000Z-deadbeef.spbk',
+    present = 'stream-panel-2000-01-02T00-00-00-000Z-cafebabe.spbk',
+    objects = new Map<string, Buffer>(),
+    posts: string[] = [];
+  await mkdir(join(dir, 'backups'));
+  await writeFile(join(dir, 'service'), 'fixture');
+  await writeFile(join(dir, 'backups', present), 'present archive');
+  await writeFile(
+    join(dir, 'backup-state.json'),
+    JSON.stringify({
+      version: 1,
+      installationId: 'a'.repeat(32),
+      uploaded: [],
+      pending: [missing, present],
+      attempts: 2,
+      retryAt: 0,
+    }),
+  );
+  const request: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.includes('/bucket/')) return Response.json({ public: false });
+    if (url.pathname.includes('/object/list/')) {
+      const prefix = JSON.parse(String(init?.body)).prefix + '/';
+      return Response.json(
+        [...objects.keys()]
+          .filter((name) => name.startsWith(prefix))
+          .map((name) => ({ name: name.slice(prefix.length) })),
+      );
+    }
+    const name = url.pathname.split('/stream-panel-backups/')[1]!;
+    if (url.pathname.includes('/object/authenticated/'))
+      return objects.has(name) ? new Response(new Uint8Array(objects.get(name)!)) : Response.json({}, { status: 404 });
+    if (init?.method === 'DELETE') {
+      for (const key of JSON.parse(String(init.body)).prefixes) objects.delete(key);
+      return Response.json({});
+    }
+    posts.push(name);
+    objects.set(name, Buffer.from(init!.body as Uint8Array));
+    return Response.json({});
+  };
+  const backup = new BackupService(
+    dir,
+    { keyFile: join(dir, 'key'), serviceKeyFile: join(dir, 'service'), url: 'https://fixture.supabase.co' },
+    request,
+  );
+  try {
+    await backup.retryPending();
+    let state = JSON.parse(await readFile(join(dir, 'backup-state.json'), 'utf8'));
+    assert.deepEqual(state.pending, [missing]);
+    assert.deepEqual(state.uploaded, [present]);
+    assert.deepEqual(state.missingLocal, [missing]);
+    assert.equal(state.attempts, 0);
+    assert.equal(state.retryAt, 0);
+    assert.equal(backup.status.error, 'BACKUP_FILE_MISSING');
+    assert.equal(backup.status.cloud.state, 'error');
+    assert.equal(backup.status.cloud.filename, missing);
+    assert.equal(state.cloud.error, 'BACKUP_FILE_MISSING');
+    assert.ok(backup.status.cloud.lastSuccessAt);
+    assert.ok(posts.some((name) => name.endsWith('/' + present)));
+
+    await writeFile(join(dir, 'backups', missing), 'restored archive');
+    await backup.retryPending();
+    state = JSON.parse(await readFile(join(dir, 'backup-state.json'), 'utf8'));
+    assert.deepEqual(state.pending, []);
+    assert.deepEqual(state.missingLocal, []);
+    assert.ok(state.uploaded.includes(missing));
+    assert.ok(posts.some((name) => name.endsWith('/' + missing)));
+    assert.equal(backup.status.cloud.state, 'success');
+    assert.equal(state.cloud.error, '');
+    assert.equal(backup.status.error, '');
+  } finally {
+    await backup.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

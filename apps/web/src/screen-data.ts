@@ -1,4 +1,4 @@
-import { api, getProfile, getDataRevision, getServerRevision } from './api';
+import { api, getProfile, getDataRevision, getServerRevision, readWithPreview } from './api';
 const entries = new Map<string, { value: any; bytes: number }>();
 let bytes = 0,
   generation = 0;
@@ -7,7 +7,13 @@ export function clearScreenData() {
   entries.clear();
   bytes = 0;
 }
-export function screenData<T = unknown>(path: string, domain: string, signal?: AbortSignal, force = false): Promise<T> {
+export function screenData<T = unknown>(
+  path: string,
+  domain: string,
+  signal?: AbortSignal,
+  force = false,
+  preview?: (value: T, savedAt: number) => void,
+): Promise<T> {
   const epoch = generation,
     profile = getProfile(),
     revision = getDataRevision(profile),
@@ -15,7 +21,11 @@ export function screenData<T = unknown>(path: string, domain: string, signal?: A
     key = JSON.stringify([profile, domain, path, getDataRevision(profile), getServerRevision(profile, domain)]);
   const prior = entries.get(key);
   if (prior && !force) return Promise.resolve(prior.value);
-  return api<T>(path, undefined, signal, profile).then((value) => {
+  const task =
+    preview && !force && !prior
+      ? readWithPreview<T>(path, preview, signal, profile)
+      : api<T>(path, undefined, signal, profile);
+  return task.then((value) => {
     if (
       signal?.aborted ||
       epoch !== generation ||

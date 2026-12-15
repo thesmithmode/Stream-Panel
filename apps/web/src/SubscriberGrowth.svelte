@@ -194,6 +194,11 @@
     // A ready period swaps synchronously; an in-flight one keeps the entire previous view.
     loading = !entry.value;
     if (entry.value) apply(entry.value);
+    else if (!refresh) {
+      void entry.preview.then((saved) => {
+        if (saved && current === revision && !entry.value) apply(saved);
+      });
+    }
     void entry.promise.then(
       (result) => {
         if (current === revision) {

@@ -21,7 +21,7 @@
     scope?: string;
     streams: ComparisonStream[];
     totalCount?: number;
-    loadStreams?: (params: Record<string, number>, signal: AbortSignal) => Promise<any>;
+    loadStreams?: (params: Record<string, number>, signal: AbortSignal, preview?: (value: any) => void) => Promise<any>;
     timezone: string;
     onStream: (id: string) => void;
   } = $props();
@@ -42,7 +42,9 @@
     failure = '';
     if (!loader) return;
     const controller = new AbortController();
-    void loader({ streamOffset: current * pageSize, streamLimit: pageSize }, controller.signal)
+    void loader({ streamOffset: current * pageSize, streamLimit: pageSize }, controller.signal, (result) => {
+      if (Array.isArray(result?.streamComparison)) fetched = result.streamComparison;
+    })
       .then((result) => {
         if (!controller.signal.aborted) fetched = result.streamComparison ?? [];
       })

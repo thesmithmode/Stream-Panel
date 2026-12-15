@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from './api';
+  import { api, readWithPreview } from './api';
   import Help from './Help.svelte';
   import Icon from './Icon.svelte';
   let { personId, onChange }: { personId: string; onChange: () => Promise<void> } = $props();
@@ -13,7 +13,13 @@
   $effect(() => {
     const id = personId;
     let cancelled = false;
-    void api<Metadata>(`persons/${id}/metadata`)
+    void readWithPreview<Metadata>(`persons/${id}/metadata`, (value) => {
+      if (!cancelled) {
+        metadata = value;
+        tags = value.tags;
+        core = value.manualCore === null ? 'auto' : value.manualCore ? 'include' : 'exclude';
+      }
+    })
       .then((value) => {
         if (!cancelled) {
           metadata = value;

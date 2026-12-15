@@ -3,7 +3,7 @@
   import { timeAudience, clockLabel, type TimePerson, type Window, type TimeAudienceSummary } from './time-audience';
   import { platformClass } from './period';
   import Help from './Help.svelte';
-  import { ClockVisitors } from './clock-visitors';
+  import { ClockVisitors, type ClockVisitorLoader } from './clock-visitors';
   let {
     scope,
     revision,
@@ -25,7 +25,7 @@
     timezone?: string;
     summary?: TimeAudienceSummary[];
     deferredSummary?: boolean;
-    loadVisitors?: ((params: Record<string, string | number>, signal: AbortSignal) => Promise<any>) | undefined;
+    loadVisitors?: ClockVisitorLoader | undefined;
     onPerson: (id: string) => void;
     day?: string;
     resolution?: number;
@@ -86,7 +86,9 @@
     const controller = new AbortController();
     visitorBusy = true;
     void loader
-      .page(day, resolution, bucket.minute, offset)
+      .page(day, resolution, bucket.minute, offset, (page) => {
+        if (!controller.signal.aborted) visitorPage = page;
+      })
       .then((page) => {
         if (!controller.signal.aborted) visitorPage = page;
       })

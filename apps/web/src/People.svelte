@@ -9,7 +9,7 @@
   import { latestRequest } from './latest-request';
   import { platformClass } from './period';
   import DonorLinks from './DonorLinks.svelte';
-  import { api, getProfile, date, money, type Person, type PersonStats, type PersonTop } from './api';
+  import { api, getProfile, date, money, readWithPreview, type Person, type PersonStats, type PersonTop } from './api';
   import { formatDuration } from './duration';
   import PersonActivity from './PersonActivity.svelte';
   import { tick, untrack } from 'svelte';
@@ -55,6 +55,7 @@
   let detailTab = $state('overview'),
     detailLoading = $state(false),
     showDonorLinks = $state(false);
+  let selectionRequest = 0;
   const botFilter = $derived(includeBots ? 'all' : 'humans');
   const savedDirectory =
     history.state?.peopleDirectory?.profile === getProfile() ? history.state.peopleDirectory : undefined;
@@ -278,7 +279,21 @@
           limit: '50',
         });
         void directory.run(
-          (signal) => screenData<{ items: Person[]; total: number }>(`persons/page?${query}`, 'people', signal, forced),
+          (signal) =>
+            screenData<{ items: Person[]; total: number }>(
+              `persons/page?${query}`,
+              'people',
+              signal,
+              forced,
+              (result) => {
+                if (!signal.aborted) {
+                  pageRows = result.items;
+                  peopleTotal = result.total;
+                  peopleLoading = false;
+                  peopleLoaded = true;
+                }
+              },
+            ),
           (result) => {
             pageRows = result.items;
             peopleTotal = result.total;
@@ -325,9 +340,11 @@
     };
   });
   async function loadStats(id: string) {
+    const request = selectionRequest;
+    const requestedPeriod = period;
     const q = period ? `?period=${period}` : '';
     const value = await api<PersonStats>(`persons/${id}/stats${q}`);
-    if (selectedId === id) stats = value;
+    if (request === selectionRequest && selectedId === id && period === requestedPeriod) stats = value;
   }
   async function refreshPerson(id: string, notify = true) {
     const person = await api(`persons/${id}?events=false`);
@@ -338,6 +355,7 @@
     if (notify) await onChange();
   }
   async function select(id: string) {
+    const request = ++selectionRequest;
     if (selectedId !== id && initialId !== id) onSelect(id);
     if (selectedId !== id) {
       showDonorLinks = false;
@@ -350,10 +368,18 @@
     detailLoading = true;
     try {
       const [person, metrics] = await Promise.all([
-        api(`persons/${id}?events=false`),
-        api<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`),
+        readWithPreview<Person>(`persons/${id}?events=false`, (cached) => {
+          if (request === selectionRequest && selectedId === id && period === selectedSession) {
+            detail = cached;
+            name = cached.display_name;
+            detailLoading = false;
+          }
+        }),
+        readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, (cached) => {
+          if (request === selectionRequest && selectedId === id && period === selectedSession) stats = cached;
+        }),
       ]);
-      if (selectedId !== id) return;
+      if (request !== selectionRequest || selectedId !== id || period !== selectedSession) return;
       detail = person;
       name = detail.display_name;
       selectedIdentities = [];
@@ -361,9 +387,9 @@
       candidates = [];
       stats = metrics;
     } catch (e) {
-      if (selectedId === id) error = (e as Error).message;
+      if (request === selectionRequest && selectedId === id && period === selectedSession) error = (e as Error).message;
     } finally {
-      if (selectedId === id) detailLoading = false;
+      if (request === selectionRequest && selectedId === id && period === selectedSession) detailLoading = false;
     }
   }
   async function loadAudit() {

@@ -71,6 +71,7 @@ export class BackupService {
         local?: BackupChannelStatus;
         cloud?: BackupChannelStatus;
         schemaSignature?: string;
+        missingLocal?: string[];
       }
     | undefined;
   private ready() {
@@ -103,6 +104,14 @@ export class BackupService {
               typeof channel.error !== 'string')
           )
             throw new Error('BACKUP_STATE_INVALID');
+        if (
+          state.missingLocal !== undefined &&
+          (!Array.isArray(state.missingLocal) ||
+            !state.missingLocal.every((n: unknown) => typeof n === 'string' && backupFilename.test(n)))
+        )
+          throw new Error('BACKUP_STATE_INVALID');
+        // Older ledgers predate explicit missing-file evidence.
+        state.missingLocal ??= [];
         this.ledger = state;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('BACKUP_STATE_INVALID');
@@ -121,6 +130,7 @@ export class BackupService {
           pending,
           attempts: 0,
           retryAt: 0,
+          missingLocal: [],
         };
         await this.save();
       }
@@ -167,7 +177,25 @@ export class BackupService {
         this.status.lastSuccessAt = this.status.local.lastSuccessAt;
       }
       if (this.options.url && this.ledger!.cloud) this.status.cloud = this.ledger!.cloud;
+      this.reportMissingArchive();
     })());
+  }
+  private reportMissingArchive() {
+    const ledger = this.ledger!;
+    const filename = ledger.missingLocal?.find((name) => ledger.pending.includes(name));
+    if (!filename) return false;
+    this.status.state = 'partial';
+    this.status.error = 'BACKUP_FILE_MISSING';
+    this.status.cloud = { ...this.status.cloud, state: 'error', filename, error: 'BACKUP_FILE_MISSING' };
+    ledger.cloud = this.status.cloud;
+    return true;
+  }
+  private async recordMissingArchive(filename: string) {
+    const missing = (this.ledger!.missingLocal ??= []);
+    if (missing.includes(filename)) return;
+    missing.push(filename);
+    this.reportMissingArchive();
+    await this.save();
   }
   private save() {
     this.status.pendingUploads = this.ledger?.pending.length ?? 0;
@@ -227,23 +255,51 @@ export class BackupService {
           },
           this.request,
         );
-        for (const filename of [...this.ledger!.pending].sort().slice(0, 4)) {
+        let uploaded = 0;
+        for (const filename of [...this.ledger!.pending].sort()) {
+          if (uploaded === 4) break;
+          const path = join(this.dir, 'backups', filename);
+          try {
+            await lstat(path);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            await this.recordMissingArchive(filename);
+            continue;
+          }
           this.uploading = filename;
           try {
-            await cloud.uploadFile(filename, join(this.dir, 'backups', filename));
+            await cloud.uploadFile(filename, path);
+          } catch (error) {
+            // A file can disappear after the preflight check. Keep cloud/network
+            // errors on the ordinary backoff path unless the archive is now absent.
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            try {
+              await lstat(path);
+            } catch (localError) {
+              if ((localError as NodeJS.ErrnoException).code !== 'ENOENT') throw localError;
+              await this.recordMissingArchive(filename);
+              continue;
+            }
+            throw error;
           } finally {
             this.uploading = undefined;
           }
           this.ledger!.pending = this.ledger!.pending.filter((n) => n !== filename);
           this.ledger!.uploaded = [...new Set([...this.ledger!.uploaded, filename])];
+          uploaded++;
+          this.ledger!.missingLocal = (this.ledger!.missingLocal ?? []).filter((n) => n !== filename);
           this.ledger!.attempts = 0;
           this.ledger!.retryAt = 0;
           this.status.cloud = { state: 'success', lastSuccessAt: Date.now(), filename, error: '' };
           this.ledger!.cloud = this.status.cloud;
+          // A later upload updates lastSuccessAt but cannot resolve an earlier missing archive.
+          this.reportMissingArchive();
           await this.save();
         }
-        this.status.state = this.ledger!.pending.length ? 'pending' : 'uploaded';
-        this.status.error = '';
+        if (!this.reportMissingArchive()) {
+          this.status.state = this.ledger!.pending.length ? 'pending' : 'uploaded';
+          this.status.error = '';
+        }
         await this.purgeLocal(now);
       } catch (error) {
         const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'BACKUP_FAILED';

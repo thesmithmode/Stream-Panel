@@ -2003,6 +2003,37 @@ main {
     background: var(--surface);
     padding: 8px;
   }
+  .mobile-refresh-dialog .refresh-controls {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .mobile-refresh-dialog .refresh-toggle {
+    grid-column: 1 / -1;
+  }
+  .mobile-refresh-dialog .refresh-controls label {
+    display: grid;
+    grid-template-columns: 1fr;
+    font-size: 11px;
+  }
+  .mobile-refresh-dialog .refresh-controls label select {
+    width: 92px;
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .mobile-refresh-dialog .manual-refresh {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 48px;
+    justify-content: center;
+    padding: 10px 14px;
+  }
+  .mobile-refresh-dialog .manual-refresh span {
+    display: inline;
+  }
+  .refresh-last-success {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
   main {
     padding: 16px 12px calc(76px + env(safe-area-inset-bottom));
   }

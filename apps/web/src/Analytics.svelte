@@ -1,7 +1,8 @@
 <script lang="ts">
   import { readAnalyticsContext, writeAnalyticsContext } from './analytics-context';
   import { analyticsReport } from './analytics-load';
-  import { cachedAnalytics, loadAnalytics, summaryQuery } from './analytics-cache';
+  import { readViewed, viewedWrite } from './viewed-data';
+  import { cachedAnalytics, loadAnalytics, readAnalyticsSnapshot, summaryQuery } from './analytics-cache';
   import CategoryComparison from './CategoryComparison.svelte';
   import SectionTabs from './SectionTabs.svelte';
   import { onMount, untrack } from 'svelte';
@@ -125,6 +126,9 @@
     signal?: AbortSignal,
     endpoint = 'analytics',
     filters = data?.filters,
+    preview?: (value: any) => void,
+    scope = reportScope,
+    requestedProfile = profile,
   ) {
     if (!filters) throw new Error('Отчёт ещё не загружен');
     const q = new URLSearchParams(
@@ -139,25 +143,47 @@
         ...extra,
       }).map(([key, value]) => [key, String(value)]),
     );
-    return analyticsReport(
-      (signal) => api(`${endpoint}?${q}`, undefined, signal),
-      signal ?? new AbortController().signal,
-    );
+    const key = `report-page:${JSON.stringify([scope, endpoint, extra])}`;
+    const retain = viewedWrite(requestedProfile, key);
+    let settled = false;
+    if (preview)
+      void readViewed(requestedProfile, key).then((entry) => {
+        if (entry && !settled && !signal?.aborted) preview(entry.value);
+      });
+    try {
+      const result = await analyticsReport(
+        (signal) => api(`${endpoint}?${q}`, undefined, signal, requestedProfile),
+        signal ?? new AbortController().signal,
+      );
+      retain?.(result, !signal?.aborted);
+      return result;
+    } catch (error) {
+      retain?.(undefined, false);
+      throw error;
+    } finally {
+      settled = true;
+    }
   }
   const streamsLoader = $derived.by(() => {
-    const filters = data?.filters;
-    return (params: Record<string, string | number>, signal: AbortSignal) =>
-      reportPage({ panel: 'dynamics', ...params }, signal, 'analytics', filters);
+    const filters = data?.filters,
+      scope = reportScope,
+      requestedProfile = profile;
+    return (params: Record<string, string | number>, signal: AbortSignal, preview?: (value: any) => void) =>
+      reportPage({ panel: 'dynamics', ...params }, signal, 'analytics', filters, preview, scope, requestedProfile);
   });
   const visitorLoader = $derived.by(() => {
-    const filters = data?.filters;
-    return (params: Record<string, string | number>, signal: AbortSignal) =>
-      reportPage(params, signal, 'analytics/clock', filters);
+    const filters = data?.filters,
+      scope = reportScope,
+      requestedProfile = profile;
+    return (params: Record<string, string | number>, signal: AbortSignal, preview?: (value: any) => void) =>
+      reportPage(params, signal, 'analytics/clock', filters, preview, scope, requestedProfile);
   });
   const clockLoader = $derived.by(() => {
-    const filters = data?.filters;
-    return (params: Record<string, string | number>, signal: AbortSignal) =>
-      reportPage(params, signal, 'analytics/clock-summary', filters);
+    const filters = data?.filters,
+      scope = reportScope,
+      requestedProfile = profile;
+    return (params: Record<string, string | number>, signal: AbortSignal, preview?: (value: any) => void) =>
+      reportPage(params, signal, 'analytics/clock-summary', filters, preview, scope, requestedProfile);
   });
   $effect(() => {
     void search;
@@ -183,6 +209,10 @@
         { audienceOffset: offset, audienceSearch: term, audienceSort: sort, audienceCoreOnly: core ? 1 : 0 },
         controller.signal,
         'analytics/audience',
+        current.filters,
+        (result) => {
+          if (Array.isArray(result?.audience)) pagedAudience = result;
+        },
       )
         .then((result) => {
           if (!controller.signal.aborted) {
@@ -305,12 +335,18 @@
       q.set('attendanceOnly', '1');
       if (liveEnd && period !== 'custom') q.set('_period', String(period));
       const cached = cachedAnalytics(profile, q);
-      if (cached && id === requestId) {
-        data = cached;
+      const showCached = (value: typeof data) => {
+        if (!value || id !== requestId || signal?.aborted) return;
+        data = value;
         loadedPanel = panel;
         loadedScope = scope;
         loadedAudienceQuery = audienceQuery;
-      }
+      };
+      if (cached) showCached(cached);
+      else
+        void readAnalyticsSnapshot(profile, q).then((entry) => {
+          if (loadedScope !== scope || loadedPanel !== panel || !data) showCached(entry?.value);
+        });
       const result = await loadAnalytics(profile, q, force, signal);
       if (id === requestId) {
         if (
@@ -355,26 +391,30 @@
     }
     const lifetime = new AbortController();
     mounted = true;
-    const update = () => {
+    const update = (force: boolean) => {
       if (!document.hidden && navigator.onLine && !busy) {
         if (liveEnd) {
           const now = Date.now();
           if (typeof period === 'number') from = localInput(now - period * 86400000);
           const next = localInput(now);
-          if (next === to) void refresh(true, lifetime.signal);
+          if (next === to) void refresh(force, lifetime.signal);
           else to = next;
-        } else void refresh(true, lifetime.signal);
+        } else void refresh(force, lifetime.signal);
       }
     };
+    const dataChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ validated?: boolean; force?: boolean }>).detail;
+      update(!detail?.validated || detail.force === true);
+    };
     const clock = () => {
-      if (period !== 'all') update();
+      if (period !== 'all') update(true);
     };
     window.addEventListener('sp:clock-refresh', clock);
-    window.addEventListener('sp:data-refresh', update);
+    window.addEventListener('sp:data-refresh', dataChanged);
     return () => {
       lifetime.abort();
       requestId++;
-      window.removeEventListener('sp:data-refresh', update);
+      window.removeEventListener('sp:data-refresh', dataChanged);
       window.removeEventListener('sp:clock-refresh', clock);
     };
   });

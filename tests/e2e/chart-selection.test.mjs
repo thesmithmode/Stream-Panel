@@ -159,3 +159,44 @@ test('large count labels fit beside the stream plot on a narrow phone', { timeou
     await app.close();
   }
 });
+
+test('long stream chart pages round-trip and expose minute help and keyboard detail', { timeout: 60000 }, async () => {
+  const app = await application();
+  let browser;
+  try {
+    const start = Date.now() - 370 * 60000;
+    const id = await app.db.call('startSession', 'test-channel', 'long-stream', start, 'platform', start);
+    await app.db.call('streamSample', id, start, 'game', 'Game', '', 10);
+    await app.db.call('endSession', id, Date.now());
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(10000);
+    await goto(page, app.bootstrap());
+    await page.getByRole('button', { name: 'Стримы', exact: true }).click();
+    await page.locator(`[data-session-id="${id}"] .stream-open`).click();
+    await page.getByRole('button', { name: '1 мин', exact: true }).click();
+    const chart = page.locator('.trend-chart');
+    const earlier = chart.getByRole('button', { name: 'Раньше' });
+    const later = chart.getByRole('button', { name: 'Позже' });
+    const range = chart.locator('.chart-pages span');
+    const latest = await range.textContent();
+    assert.ok(await later.isDisabled());
+    await earlier.click();
+    assert.notEqual(await range.textContent(), latest);
+    assert.ok(await earlier.isDisabled());
+    await later.click();
+    assert.equal(await range.textContent(), latest);
+    await chart.getByRole('button', { name: 'Как читать график' }).click();
+    const help = chart.getByRole('dialog', { name: 'Как читать график' });
+    await help.waitFor();
+    assert.match(await help.textContent(), /Столбец: 1 мин/);
+    await page.keyboard.press('Escape');
+    await help.waitFor({ state: 'hidden' });
+    await chart.locator('.chart-bar').first().press('Enter');
+    await page.getByRole('region', { name: 'Детали выбранного столбца' }).waitFor();
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});
