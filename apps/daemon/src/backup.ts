@@ -177,23 +177,24 @@ export class BackupService {
         this.status.lastSuccessAt = this.status.local.lastSuccessAt;
       }
       if (this.options.url && this.ledger!.cloud) this.status.cloud = this.ledger!.cloud;
-      const missing = (this.ledger!.missingLocal ?? []).find((name) => this.ledger!.pending.includes(name));
-      if (missing) {
-        this.status.state = 'partial';
-        this.status.error = 'BACKUP_FILE_MISSING';
-        this.status.cloud = { ...this.status.cloud, state: 'error', filename: missing, error: 'BACKUP_FILE_MISSING' };
-      }
+      this.reportMissingArchive();
     })());
   }
-  private async recordMissingArchive(filename: string) {
+  private reportMissingArchive() {
     const ledger = this.ledger!;
-    const missing = (ledger.missingLocal ??= []);
-    if (missing.includes(filename)) return;
-    missing.push(filename);
+    const filename = ledger.missingLocal?.find((name) => ledger.pending.includes(name));
+    if (!filename) return false;
     this.status.state = 'partial';
     this.status.error = 'BACKUP_FILE_MISSING';
     this.status.cloud = { ...this.status.cloud, state: 'error', filename, error: 'BACKUP_FILE_MISSING' };
     ledger.cloud = this.status.cloud;
+    return true;
+  }
+  private async recordMissingArchive(filename: string) {
+    const missing = (this.ledger!.missingLocal ??= []);
+    if (missing.includes(filename)) return;
+    missing.push(filename);
+    this.reportMissingArchive();
     await this.save();
   }
   private save() {
@@ -291,11 +292,14 @@ export class BackupService {
           this.ledger!.retryAt = 0;
           this.status.cloud = { state: 'success', lastSuccessAt: Date.now(), filename, error: '' };
           this.ledger!.cloud = this.status.cloud;
+          // A later upload updates lastSuccessAt but cannot resolve an earlier missing archive.
+          this.reportMissingArchive();
           await this.save();
         }
-        const missing = (this.ledger!.missingLocal ?? []).filter((name) => this.ledger!.pending.includes(name));
-        this.status.state = missing.length ? 'partial' : this.ledger!.pending.length ? 'pending' : 'uploaded';
-        this.status.error = missing.length ? 'BACKUP_FILE_MISSING' : '';
+        if (!this.reportMissingArchive()) {
+          this.status.state = this.ledger!.pending.length ? 'pending' : 'uploaded';
+          this.status.error = '';
+        }
         await this.purgeLocal(now);
       } catch (error) {
         const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'BACKUP_FAILED';
