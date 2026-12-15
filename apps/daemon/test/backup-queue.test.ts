@@ -210,6 +210,10 @@ test('a missing local archive is recorded without blocking later uploads and upl
     assert.equal(state.attempts, 0);
     assert.equal(state.retryAt, 0);
     assert.equal(backup.status.error, 'BACKUP_FILE_MISSING');
+    assert.equal(backup.status.cloud.state, 'error');
+    assert.equal(backup.status.cloud.filename, missing);
+    assert.equal(state.cloud.error, 'BACKUP_FILE_MISSING');
+    assert.ok(backup.status.cloud.lastSuccessAt);
     assert.ok(posts.some((name) => name.endsWith('/' + present)));
 
     await writeFile(join(dir, 'backups', missing), 'restored archive');
@@ -219,6 +223,8 @@ test('a missing local archive is recorded without blocking later uploads and upl
     assert.deepEqual(state.missingLocal, []);
     assert.ok(state.uploaded.includes(missing));
     assert.ok(posts.some((name) => name.endsWith('/' + missing)));
+    assert.equal(backup.status.cloud.state, 'success');
+    assert.equal(state.cloud.error, '');
     assert.equal(backup.status.error, '');
   } finally {
     await backup.stop();
