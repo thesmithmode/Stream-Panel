@@ -123,3 +123,48 @@ test('donation overview shows zero for recent totals and preserves unlinked rows
     await app.close();
   }
 });
+
+test(
+  'donation totals reuse a partial snapshot and coalesce refreshes until fresh totals arrive',
+  { timeout: 60000 },
+  async () => {
+    const app = await application();
+    let browser;
+    const release = Promise.withResolvers();
+    try {
+      await seed(app);
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      page.setDefaultTimeout(8000);
+      let requests = 0;
+      await page.route('**/api/v1/donations/totals', async (route) => {
+        requests++;
+        if (requests === 1) return route.fulfill({ json: { totals: { RUB: '25000' } } });
+        await release.promise;
+        await route.fulfill({ json: { totals: { RUB: '35000' }, totals30: { RUB: '10000' } } });
+      });
+      await goto(page, app.bootstrap());
+      await navigate(page, 'Стримы');
+      const summary = page.getByRole('button', { name: 'Донаты за 30 дней и всё время' });
+      await summary.getByText('250,00 RUB', { exact: true }).waitFor();
+      await navigate(page, 'Обзор');
+      await summary.waitFor({ state: 'detached' });
+      await Promise.all([page.waitForRequest('**/api/v1/donations/totals'), navigate(page, 'Стримы')]);
+      await summary.getByText('250,00 RUB', { exact: true }).waitFor();
+      assert.equal(await summary.locator('strong').first().textContent(), '…');
+      await page.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('sp:data-refresh'));
+        window.dispatchEvent(new CustomEvent('sp:data-refresh'));
+      });
+      release.resolve();
+      await summary.getByText('350,00 RUB', { exact: true }).waitFor();
+      await summary.getByText('100,00 RUB', { exact: true }).waitFor();
+      assert.equal(requests, 2);
+      await saveCoverage(page);
+    } finally {
+      release.resolve();
+      await browser?.close();
+      await app.close();
+    }
+  },
+);
