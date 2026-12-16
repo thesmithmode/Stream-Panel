@@ -11,4 +11,19 @@ for candidate in public.ecr.aws/ubuntu/ubuntu:24.04 mirror.gcr.io/library/ubuntu
   if docker pull "$candidate"; then bootstrap_image="$candidate"; break; fi
 done
 [[ -n "$bootstrap_image" ]] || { echo 'No official Ubuntu registry available'; exit 1; }
-docker run --rm -e STREAM_PANEL_BOOTSTRAP_CONTAINER=true -v "$workspace:/work:ro" "$bootstrap_image" bash -c 'set -euo pipefail; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq python3 openssh-client sudo iproute2 util-linux passwd >/dev/null; python3 /work/tests/deploy/bootstrap-runtime.py'
+docker run --rm -i -e STREAM_PANEL_BOOTSTRAP_CONTAINER=true -v "$workspace:/work:ro" "$bootstrap_image" bash -s <<'CONTAINER'
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+install_dependencies() {
+  apt-get -o Acquire::http::No-Cache=true -o Acquire::Retries=3 update --error-on=any -qq &&
+    apt-get -o Acquire::Retries=3 install -y -qq python3 openssh-client sudo iproute2 util-linux passwd >/dev/null
+}
+if ! install_dependencies; then
+  # The security mirror can advertise a package that has already rotated out.
+  # Refresh all indexes from Canonical's archive, keeping noble-security enabled.
+  sed -i 's|security.ubuntu.com/ubuntu|archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+  rm -rf /var/lib/apt/lists/*
+  install_dependencies
+fi
+python3 /work/tests/deploy/bootstrap-runtime.py
+CONTAINER
