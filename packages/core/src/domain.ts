@@ -38,7 +38,8 @@ export function eventKey(event: Pick<EventInput, 'source' | 'accountId' | 'type'
   return JSON.stringify([event.source, event.accountId, event.type, event.externalId]);
 }
 
-const supportedCurrencies = new Set(['EUR', 'USD', 'RUB', 'BYN', 'KZT', 'UAH', 'BRL', 'TRY']);
+export const donationCurrencies = ['EUR', 'USD', 'RUB', 'BYN', 'KZT', 'UAH', 'BRL', 'TRY', 'PLN', 'UZS'] as const;
+const supportedCurrencies = new Set<string>(donationCurrencies);
 
 // Input must be a decimal string extracted before JSON numbers lose precision.
 // Never multiply JS floating-point money. Decimal values outside this contract fail closed.

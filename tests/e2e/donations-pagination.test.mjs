@@ -168,3 +168,32 @@ test(
     }
   },
 );
+
+test('a manual refresh while totals are loading reads the new revision once', { timeout: 30000 }, async () => {
+  const app = await application();
+  const release = Promise.withResolvers();
+  let browser;
+  try {
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(7000);
+    let requests = 0;
+    await page.route('**/api/v1/donations/totals', async (route) => {
+      const current = ++requests;
+      if (current === 1) await release.promise;
+      await route.fulfill({ json: { totals: { RUB: current === 1 ? '100' : '200' }, totals30: {} } });
+    });
+    await goto(page, app.bootstrap());
+    await Promise.all([page.waitForRequest('**/api/v1/donations/totals'), navigate(page, 'Стримы')]);
+    await page.locator('.manual-refresh:visible').click();
+    await page.locator('.manual-refresh:visible:enabled').waitFor();
+    release.resolve();
+    await page.getByText('2,00 RUB', { exact: true }).waitFor();
+    assert.equal(requests, 2);
+    await saveCoverage(page);
+  } finally {
+    release.resolve();
+    await browser?.close();
+    await app.close();
+  }
+});

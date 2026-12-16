@@ -87,3 +87,41 @@ test(
     }
   },
 );
+
+test('large UZS donations leave readable space for the donor on a narrow phone', async () => {
+  const app = await application();
+  let browser;
+  try {
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
+    page.setDefaultTimeout(7000);
+    await page.route('**/api/v1/donations?*', (route) =>
+      route.fulfill({
+        json: {
+          total: 1,
+          items: [
+            {
+              id: 'large',
+              originalActorName: 'Currency donor',
+              occurredAtMs: Date.now(),
+              amountMinor: '100000000',
+              currency: 'UZS',
+              rubAmountMinor: '684357',
+            },
+          ],
+        },
+      }),
+    );
+    await goto(page, app.bootstrap());
+    await page.getByRole('button', { name: 'Донаты', exact: true }).click();
+    const owner = page.locator('.donation-owner');
+    await owner.waitFor();
+    const box = await owner.boundingBox();
+    assert.ok(box.height < 60, JSON.stringify(box));
+    await assertUiLayout(page);
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});
