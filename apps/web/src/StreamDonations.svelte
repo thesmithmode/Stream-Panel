@@ -5,7 +5,7 @@
   import { isAudioDonation } from './labels';
   import { onMount, untrack } from 'svelte';
   import Icon from './Icon.svelte';
-  import { api, date, donationMoney } from './api';
+  import { api, date, donationMoney, rescanDonations } from './api';
   type Donation = {
     id: string;
     personId: string | null;
@@ -45,6 +45,7 @@
   let generation = 0,
     editorGeneration = 0;
   let connection = $state('');
+  let importError = $state('');
   const showAll = $derived(!sessionId);
   async function refresh(force = false) {
     const ticket = ++generation;
@@ -145,17 +146,17 @@
     busy = true;
     error = '';
     try {
-      await api('donationalerts/rescan?recent=1', {}, AbortSignal.timeout(60000));
+      importError = await rescanDonations();
       await changed();
     } catch (e) {
-      error = (e as Error).message;
+      importError = (e as Error).message;
     } finally {
       busy = false;
     }
   }
 </script>
 
-{#if showAll || (total ?? 0) > 0 || error}
+{#if showAll || (total ?? 0) > 0 || error || importError}
   <section class="panel stream-donations" aria-label={sessionId ? 'Донаты стрима' : 'Все донаты'}>
     <header
       ><h2
@@ -173,6 +174,7 @@
       {#if connection === 'disconnected' || connection === 'error'}<p class="small muted"
           >DonationAlerts не подключён. Проверьте «Интеграции».</p
         >{/if}
+      {#if importError}<p class="notice error" role="alert">{importError}</p>{/if}
       {#if error}<p class="notice error" role="alert">{error}</p>{/if}
       {#if error}<button class="outline small" disabled={loading} onclick={() => void refresh(true)}
           >Повторить загрузку</button
@@ -337,7 +339,7 @@
   }
   @media (max-width: 600px) {
     .donation-summary {
-      grid-template-columns: minmax(0, 1fr) minmax(0, auto) 44px;
+      grid-template-columns: minmax(36%, 1fr) minmax(0, auto) 44px;
     }
     .donation-owner {
       grid-column: 1;

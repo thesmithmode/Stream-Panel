@@ -1,6 +1,6 @@
 <script lang="ts">
   import { confirmAction } from './confirmation.svelte';
-  import { api } from './api';
+  import { api, rescanDonations } from './api';
   import { dateTime } from './format';
   import { statusLabel } from './labels';
   import Credentials from './Credentials.svelte';
@@ -216,6 +216,9 @@
     </header>
     <div class="settings-body">
       {@render syncInfo('donationalerts')}
+      {#if daLive && status.donationalerts.capabilities?.history && !error}
+        <p class="small muted">{status.donationalerts.capabilities.history}</p>
+      {/if}
       {#if daLive}
         <p class="small">
           {#if status.donationalerts.account}<strong>{status.donationalerts.account}</strong>{/if}
@@ -243,8 +246,8 @@
             disabled={busy}
             onclick={() =>
               run(async () => {
-                await api('donationalerts/rescan?recent=1', {}, AbortSignal.timeout(60000));
-                message = 'Данные о донатах обновлены.';
+                error = await rescanDonations();
+                if (!error) message = 'Данные о донатах обновлены.';
               })}>Обновить данные о донатах</button
           >
         </div>
