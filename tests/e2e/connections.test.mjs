@@ -11,6 +11,7 @@ test(
   { timeout: 45000 },
   async () => {
     let failDevice = true;
+    let tips = [];
     const p = await provider(
       (req, body) => {
         if (req.url.endsWith('/device')) {
@@ -44,7 +45,7 @@ test(
               },
             },
           };
-        if (req.url.includes('/donations')) return { data: { data: [], links: { next: null } } };
+        if (req.url.includes('/donations')) return { data: { data: tips, links: { next: null } } };
         if (req.url.endsWith('/centrifuge/subscribe'))
           return {
             data: {
@@ -154,6 +155,26 @@ test(
       assert.equal(JSON.stringify(publicStatus).includes('oauth-secret'), false);
       await da.getByRole('button', { name: 'Обновить данные о донатах' }).click();
       await page.getByRole('status').filter({ hasText: 'Данные о донатах обновлены' }).waitFor();
+      tips = [
+        { id: 501, amount: '2.34', currency: 'PLN', created_at: '2026-12-11 20:00:00', message: 'PLN replay' },
+        { id: 502, amount: '1', currency: 'XYZ', created_at: '2026-12-15 20:00:00' },
+      ];
+      await da.getByRole('button', { name: 'Обновить данные о донатах' }).click();
+      await page.getByRole('alert').filter({ hasText: 'XYZ' }).waitFor();
+      assert.equal(await page.getByText('Данные о донатах обновлены.').count(), 0);
+      await navigate(page, 'Донаты');
+      const list = page.getByRole('region', { name: 'Все донаты' });
+      await list.getByText('PLN replay', { exact: true }).waitFor();
+      await list.getByText(/2,34 PLN/).waitFor();
+      const refresh = list.getByRole('button', { name: 'Обновить донаты' });
+      const [request] = await Promise.all([page.waitForRequest('**/donationalerts/rescan'), refresh.click()]);
+      assert.equal(request.method(), 'POST');
+      await list.getByRole('alert').filter({ hasText: 'XYZ' }).waitFor();
+      tips[1].currency = 'PLN';
+      await refresh.click();
+      await list.getByText(/1,00 PLN/).waitFor();
+      assert.equal(await list.getByRole('alert').count(), 0);
+      await navigate(page, 'Интеграции');
       await da.getByRole('button', { name: 'Отключить', exact: true }).click();
       await acceptConfirmation(page, 'Отключить');
       await until(() => a.configuration.value.daAccessToken === '', 8000);

@@ -182,3 +182,128 @@ test('pending replay preserves high-precision IDs without another provider copy'
     await f.close();
   }
 });
+
+test('PLN imports through both transports and replays quarantined rows once, even with a warm list cache', async () => {
+  const tips = [
+    { ...row(31), currency: 'PLN' },
+    { ...row(32, base + hour), amount: '1.29', currency: 'PLN' },
+  ];
+  const f = await fixture(async () => Response.json({ data: [], links: { next: null } }));
+  try {
+    const sessions = [];
+    for (const [index, tip] of tips.entries()) {
+      const at = base + index * hour;
+      const session = await f.db.call('startSession', 'channel', String(tip.id), at - 60000, 'platform', at);
+      assert.ok(typeof session === 'string');
+      await f.db.call('endSession', session, at + 60000);
+      sessions.push(session);
+    }
+    for (const tip of tips)
+      await f.db.call('saveDonationImportFailure', 'owner', JSON.stringify(tip), 'UNSUPPORTED_CURRENCY', base);
+    assert.equal((await f.db.call('donations')).total, 0);
+    await f.c.scanHistory(true);
+    assert.equal(await f.db.call('pendingDonationImportCount', 'owner'), 0);
+    const list = await f.db.call('donations');
+    assert.equal(list.total, 2);
+    assert.deepEqual(
+      list.items.map((item) => item.sessionIds),
+      [[sessions[1]], [sessions[0]]],
+    );
+    assert.deepEqual(
+      list.items.map((item) => [item.currency, item.amountMinor]),
+      [
+        ['PLN', '129'],
+        ['PLN', '700'],
+      ],
+    );
+    for (const tip of tips)
+      assert.equal((await f.db.call('ingest', normalizeDonation(tip, 'owner', 'centrifugo'))).inserted, false);
+    await f.c.scanHistory();
+    assert.equal((await f.db.call('donations')).total, 2);
+    await f.db.call(
+      'saveExchangeRates',
+      '2026-10-10',
+      '2026-10-09',
+      [{ currency: 'PLN', nominal: 1, value: '20.0000' }],
+      base,
+    );
+    assert.deepEqual(
+      (await f.db.call('donations')).items.map((item) => item.rubAmountMinor),
+      ['2580', '14000'],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('manual requests wait for the background scan and report partial imports including the rejected currency', async () => {
+  let enter!: () => void, release!: () => void;
+  const started = new Promise<void>((resolve) => (enter = resolve));
+  const completion = new Promise<void>((resolve) => (release = resolve));
+  let requests = 0;
+  const f = await fixture(async () => {
+    requests++;
+    enter();
+    await completion;
+    return Response.json({
+      data: requests === 1 ? [] : [row(1), { ...row(2), currency: 'XYZ' }],
+      links: { next: null },
+    });
+  });
+  try {
+    const background = f.c.scanHistory(true);
+    await started;
+    const manual = f.c.scanHistory(true, true);
+    release();
+    assert.equal((await background)?.ok, true);
+    const result = await manual;
+    assert.equal(requests, 2);
+    assert.equal(result?.ok, false);
+    assert.equal(result?.pending, 1);
+    assert.match(result?.history ?? '', /XYZ/);
+    assert.equal((await f.db.call('donations')).total, 1);
+  } finally {
+    release();
+    await f.close();
+  }
+});
+
+test('all DonationAlerts currencies use the Moscow donation day and CBR nominal, including 10,000 UZS', async () => {
+  // Public DA /api/v1/currencies and CBR XML_daily.asp?date_req=15/12/2026.
+  // One nominal of each currency, rounded once to kopecks.
+  const quotes = [
+    ['USD', 1, '83.4818', '8348'],
+    ['EUR', 1, '90.3273', '9033'],
+    ['BYN', 1, '27.4738', '2747'],
+    ['KZT', 100, '17.7874', '1779'],
+    ['UAH', 10, '18.4526', '1845'],
+    ['BRL', 1, '14.5429', '1454'],
+    ['TRY', 10, '16.3482', '1635'],
+    ['PLN', 1, '20.1365', '2014'],
+    ['UZS', 10000, '68.4357', '6844'],
+  ] as const;
+  const at = Date.parse('2026-12-14T21:00:00Z');
+  const data = [
+    ...quotes.map(([currency, nominal], index) => ({ ...row(index + 1, at), currency, amount: String(nominal) })),
+    row(10, at),
+  ];
+  const f = await fixture(async () => Response.json({ data, links: { next: null } }));
+  try {
+    assert.equal((await f.c.scanHistory())?.ok, true);
+    assert.deepEqual(await f.db.call('pendingExchangeDates', at), ['2026-12-15']);
+    const rates = quotes.map(([currency, nominal, value]) => ({ currency, nominal, value }));
+    await f.db.call('saveExchangeRates', '2026-12-15', '2026-12-15', rates, at);
+    const list = await f.db.call('donations');
+    assert.equal(list.total, 10);
+    for (const [code, nominal, , expected] of quotes) {
+      const item = list.items.find((tip) => tip.currency === code)!;
+      assert.equal(item.amountMinor, String(nominal * 100));
+      assert.equal(item.rubAmountMinor, expected);
+      assert.equal(item.exchangeRateDate, '2026-12-15');
+    }
+    assert.equal(list.items.find((tip) => tip.currency === 'RUB')!.rubAmountMinor, '700');
+    assert.deepEqual(await f.db.call('pendingExchangeDates', at), []);
+  } finally {
+    await f.close();
+  }
+});

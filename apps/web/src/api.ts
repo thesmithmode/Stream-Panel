@@ -157,6 +157,7 @@ export async function api<T = unknown>(
   const persist = body === undefined && cacheableRead(path) ? viewedWrite(profile, path) : undefined;
   const result = await requestJson<T>(`/api/v1/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
+    ...(path === 'donationalerts/rescan' ? { timeoutMs: 60000 } : {}),
     headers:
       body === undefined
         ? { 'X-Stream-Panel-Profile': profile, ...(retained ? { 'If-None-Match': retained.etag } : {}) }
@@ -233,6 +234,10 @@ export async function api<T = unknown>(
       }
   }
   return result;
+}
+export async function rescanDonations() {
+  const result = await api<{ ok: boolean; history: string }>('donationalerts/rescan', {});
+  return result.ok ? '' : result.history || 'Импорт донатов не завершён.';
 }
 export function date(at: number | null) {
   return at === null ? 'Время неизвестно' : new Date(at).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });

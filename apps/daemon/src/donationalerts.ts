@@ -89,6 +89,8 @@ export function findDonation(value: unknown, depth = 0): unknown | null {
   return null;
 }
 
+type ImportResult = { ok: boolean; history: string; pending: number };
+
 export class DonationAlertsConnection implements ProviderConnection {
   status: ConnectionStatus = {
     state: 'disconnected',
@@ -99,7 +101,7 @@ export class DonationAlertsConnection implements ProviderConnection {
   private socket: WebSocket | null = null;
   private retry: NodeJS.Timeout | null = null;
   private history: NodeJS.Timeout | null = null;
-  private scanTask: Promise<void> | null = null;
+  private scanTask: Promise<ImportResult | void> | null = null;
   private recipient = '';
   private generation = 0;
   private httpTail = Promise.resolve();
@@ -400,42 +402,50 @@ export class DonationAlertsConnection implements ProviderConnection {
       throw error;
     }
   }
-  async scanHistory(automatic = false): Promise<void> {
+  async scanHistory(recent = false, waitForTurn = !recent): Promise<ImportResult | void> {
+    const generation = this.generation;
     while (this.scanTask) {
-      if (automatic) return;
+      if (!waitForTurn) return;
       await this.scanTask;
     }
-    if (this.stopped) return;
-    const task = this.scanHistoryNow(automatic);
+    if (this.stopped || generation !== this.generation) return;
+    const task = this.scanHistoryNow(recent);
     this.scanTask = task;
     try {
-      await task;
+      return await task;
     } finally {
       if (this.scanTask === task) this.scanTask = null;
     }
   }
-  private async scanHistoryNow(automatic: boolean): Promise<void> {
+  private async scanHistoryNow(recent: boolean): Promise<ImportResult | void> {
     if (this.stopped) return;
     const generation = this.generation;
     this.status.capabilities.history = 'Импорт…';
     try {
       if (this.stopped || generation !== this.generation) return;
       let complete = false;
-      let skippedRows = 0;
+      const unsupported = new Set<string>();
+      const recordFailure = (error: unknown, raw: unknown) => {
+        if (!(error instanceof Error) || error.message !== 'UNSUPPORTED_CURRENCY') return;
+        const code = string(object(raw).currency);
+        if (/^[A-Z]{3}$/.test(code)) unsupported.add(code);
+      };
       let cutoff: number | null = null,
         lastProviderTime = Infinity,
         ordered = true;
       const pending = await this.db.call('pendingDonationImports', this.recipient);
       if (this.stopped || generation !== this.generation) return;
       for (const row of pending) {
+        let raw: unknown;
         try {
-          const result = await this.importDonation(parse(row.serialized), 'rest', generation);
+          raw = parse(row.serialized);
+          const result = await this.importDonation(raw, 'rest', generation);
           if (!result) return;
           await this.db.call('removePendingDonation', this.recipient, row.id);
           if (this.stopped || generation !== this.generation) return;
-        } catch {
+        } catch (error) {
           if (this.stopped || generation !== this.generation) return;
-          skippedRows++;
+          recordFailure(error, raw);
         }
       }
       for (let page = 1; page <= 1000 && !this.stopped && generation === this.generation; page++) {
@@ -467,7 +477,7 @@ export class DonationAlertsConnection implements ProviderConnection {
           if (at === null || at > lastProviderTime) ordered = false;
           if (at !== null) lastProviderTime = at;
           const known = states.get(donationId(raw));
-          if (automatic && cutoff === null && known && !known.needsImport && known.occurredAtMs !== null)
+          if (recent && cutoff === null && known && !known.needsImport && known.occurredAtMs !== null)
             cutoff = Math.max(0, known.occurredAtMs - 48 * 3600000);
         }
         for (const raw of response.data) {
@@ -475,7 +485,7 @@ export class DonationAlertsConnection implements ProviderConnection {
             const result = await this.importDonation(raw, 'rest', generation, states.get(donationId(raw)) ?? null);
             if (!result || this.stopped || generation !== this.generation) return;
           } catch (error) {
-            skippedRows++;
+            recordFailure(error, raw);
             console.error('DA history row skipped', error instanceof Error ? error.message : error);
           }
         }
@@ -485,23 +495,26 @@ export class DonationAlertsConnection implements ProviderConnection {
           break;
         }
         if (!string(links.next)) throw new Error('DA_PAGINATION_UNKNOWN');
-        if (automatic && ordered && cutoff !== null && lastProviderTime < cutoff) {
+        if (recent && ordered && cutoff !== null && lastProviderTime < cutoff) {
           complete = true;
           break;
         }
       }
-      skippedRows = await this.db.call('pendingDonationImportCount', this.recipient);
+      const skippedRows = await this.db.call('pendingDonationImportCount', this.recipient);
       if (this.stopped || generation !== this.generation) return;
       this.status.lastSyncAt = Date.now();
-      this.status.capabilities.history = complete
+      const history = complete
         ? skippedRows
-          ? `Импорт неполный: пропущено записей ${skippedRows}`
+          ? `Импорт неполный: пропущено записей ${skippedRows}` +
+            (unsupported.size ? `. Валюта не поддерживается — ${[...unsupported].join(', ')}` : '')
           : 'Импорт доступных страниц завершён'
         : 'Импорт неполный (лимит/остановка)';
+      this.status.capabilities.history = history;
       if (this.status.state !== 'connected') {
         this.status.state = 'degraded';
         this.status.detail = 'REST работает; realtime не подтверждён';
       }
+      return { ok: complete && skippedRows === 0, history, pending: skippedRows };
     } catch (error) {
       if (this.stopped || generation !== this.generation) return;
       this.status.capabilities.history = 'Ошибка импорта';

@@ -106,7 +106,7 @@ test('person notes and donation reassignment preserve revisions and expose no im
     const donation = {
       personId: person.id,
       amount: '4.25',
-      currency: 'RUB',
+      currency: 'PLN',
       occurredAtMs: now,
       message: 'manual',
       sourceName: 'cash',
@@ -121,6 +121,7 @@ test('person notes and donation reassignment preserve revisions and expose no im
     assert.equal(updated.json().personId, second.id);
     assert.equal(updated.json().occurredAtMs, now);
     assert.equal(updated.json().amountMinor, '425');
+    assert.equal(updated.json().currency, 'PLN');
   } finally {
     await f.close();
   }
@@ -343,6 +344,7 @@ test('manual donation refresh awaits collection and propagates failure instead o
       assert.equal(recent, true);
       entered();
       await completion;
+      return { ok: true, history: 'done', pending: 0 };
     };
     const response = f.a.app
       .inject({ method: 'POST', url: '/api/v1/donationalerts/rescan?recent=1', headers: f.headers, payload: {} })
@@ -359,6 +361,13 @@ test('manual donation refresh awaits collection and propagates failure instead o
     assert.equal(finished, false);
     release();
     assert.equal((await response).statusCode, 200);
+    const rescan = () =>
+      f.a.app.inject({ method: 'POST', url: '/api/v1/donationalerts/rescan', headers: f.headers, payload: {} });
+    const partial = { ok: false, pending: 2, history: 'Импорт неполный' };
+    f.a.da.scanHistory = async () => partial;
+    assert.deepEqual((await rescan()).json(), partial);
+    f.a.da.scanHistory = async () => {};
+    assert.equal((await rescan()).json().error, 'DA_IMPORT_CANCELLED');
     f.a.da.scanHistory = async () => {
       throw new Error('DA_HTTP_403');
     };

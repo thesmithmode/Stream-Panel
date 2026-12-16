@@ -28,6 +28,11 @@ for profile in ('ruslan', 'gulnaz'):
     if db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (table,)).fetchone():
         row = db.execute(f"SELECT count(*),sum(occurred_at_ms IS NULL),sum(EXISTS(SELECT 1 FROM p_{profile}_event_sessions es WHERE es.event_id=e.id)) FROM {table} e WHERE source='donationalerts' AND type='donation'").fetchone()
         print(f'da stored={row[0]} untimed={row[1] or 0} linked_to_stream={row[2] or 0}')
+        pending = db.execute(f"""SELECT count(*), coalesce(sum(json_extract(payload_json,'$.error')='UNSUPPORTED_CURRENCY'),0)
+          FROM p_{profile}_provider_snapshots WHERE source='donationalerts' AND key='donation_unparsed'""").fetchone()
+        print(f'da pending_imports={pending[0]} unsupported_currency={pending[1]}')
+        if pending[0]:
+            print(f'::warning::DonationAlerts {profile} has {pending[0]} pending imports ({pending[1]} unsupported currency)')
         bounds = db.execute(f"SELECT min(started_at_ms),max(coalesce(ended_at_ms,started_at_ms)),count(*) FROM p_{profile}_sessions s WHERE NOT EXISTS(SELECT 1 FROM p_{profile}_session_tombstones t WHERE t.session_id=s.id)").fetchone()
         rows = db.execute(f"SELECT e.occurred_at_ms,c.occurred_at_ms,c.event_id,c.payload_json FROM {table} e LEFT JOIN p_{profile}_donation_corrections c ON c.event_id=e.id WHERE e.source='donationalerts' AND e.type='donation'").fetchall()
         facts = {'streams':bounds[2],'beforeRecordedHistory':0,'afterRecordedHistory':0,'withinHistoryBounds':0,'manualEditsWithEmptyTime':0,'emptyTimeUpdatesPreservedUnknown':0,'explicitTimeClears':0}
