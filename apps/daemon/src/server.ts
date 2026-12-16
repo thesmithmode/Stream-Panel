@@ -219,6 +219,7 @@ export async function createApplication(
       .update(
         JSON.stringify([
           configuration.publicView(),
+          da.status.capabilities.history,
           ...[twitch.status, youtube.status, youtubeSecondary.status, da.status].map(({ state, account, detail }) => ({
             state,
             account,
@@ -451,8 +452,9 @@ export async function createApplication(
   });
   app.post('/api/v1/donationalerts/rescan', async (request) => {
     if (!configuration.value.daAccessToken) throw new Error('DA_LOGIN_REQUIRED');
-    await da.scanHistory(string(object(request.query).recent) === '1');
-    return { ok: true, history: da.status.capabilities.history };
+    const result = await da.scanHistory(string(object(request.query).recent) === '1', true);
+    if (!result) throw new Error('DA_IMPORT_CANCELLED');
+    return result;
   });
   app.post('/api/v1/backup', async () => {
     const directory = join(dir, 'backups');

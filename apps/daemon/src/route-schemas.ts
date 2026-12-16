@@ -1,3 +1,4 @@
+import { donationCurrencies } from '../../../packages/core/src/domain.js';
 import type { FastifyInstance } from 'fastify';
 export function registerRouteSchemas(app: FastifyInstance) {
   const text = { type: 'string', maxLength: 256, minLength: 1 };
@@ -11,7 +12,7 @@ export function registerRouteSchemas(app: FastifyInstance) {
   const donationFields = {
     personId: { type: 'string', minLength: 1, maxLength: 512 },
     amount: { type: 'string', minLength: 1, maxLength: 50, pattern: '^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$' },
-    currency: { type: 'string', enum: ['RUB', 'USD', 'EUR', 'BYN', 'KZT', 'UAH', 'BRL', 'TRY'] },
+    currency: { type: 'string', enum: donationCurrencies },
     occurredAtMs: { type: ['integer', 'null'], minimum: 0 },
     message: { type: 'string', maxLength: 10000 },
     sourceName: { type: 'string', minLength: 1, maxLength: 200 },
