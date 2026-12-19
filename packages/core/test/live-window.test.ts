@@ -246,3 +246,32 @@ test('fixed recent cuts are exact even inside a single minute of the same active
   assert.equal(duration(now - 15000), 105000);
   assert.equal(duration(now - 45000), 75000);
 });
+
+test('live panel visitor invalidation preserves the legacy report identity in both cache orders', (t) => {
+  const store = new StreamStore(':memory:');
+  t.after(() => store.close());
+  const id = store.startSession('owner', 'mixed-clock', start, 'platform', start);
+  const read = (panel?: 'time') => {
+    for (let i = 0; i < 20; i++) {
+      const report = store.analytics({
+        fromMs: 0,
+        toMs: start + 3 * minute,
+        summaryOnly: true,
+        ...(panel ? { panel } : {}),
+      });
+      if (!report.preparing) return report.clockRevision;
+    }
+    assert.fail('report never settled');
+  };
+  const full = read();
+  const clock = read('time');
+  assert.ok(full && clock);
+  store.recordPoll(id, 'owner', {
+    startedAtMs: start,
+    completedAtMs: start + minute,
+    status: 'complete',
+    userIds: ['viewer'],
+  });
+  assert.notEqual(read('time'), clock);
+  assert.equal(read(), full);
+});
