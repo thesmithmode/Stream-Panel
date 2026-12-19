@@ -387,7 +387,7 @@ export class StreamStore {
   private rememberAlias(identityId: string, name: string, nowMs: number) {
     return this.links.rememberAlias(identityId, name, nowMs);
   }
-  splitIdentities(ids: string[], name: string, sourceRevision: number, nowMs: number) {
+  splitIdentities(ids: string[], name: string, sourceRevision: number, nowMs: number, expectedSource?: string) {
     const source = (
       this.db
         .prepare(
@@ -396,7 +396,7 @@ export class StreamStore {
         .get(ids[0], ids[0]) as { id: string } | undefined
     )?.id;
     return this.shareLinks(source ? { keep: source } : {}, () =>
-      this.links.splitIdentities(ids, name, sourceRevision, nowMs),
+      this.links.splitIdentities(ids, name, sourceRevision, nowMs, true, expectedSource),
     );
   }
   splits() {

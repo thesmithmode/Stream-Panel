@@ -237,3 +237,140 @@ test('a split keeps the section selected while waiting for the new person on mob
     await app.close();
   }
 });
+
+test('a failed metrics request does not hide a successfully loaded person', { timeout: 120000 }, async () => {
+  const app = await application();
+  let browser;
+  try {
+    await seed(app);
+    const [person] = await app.db.call('persons', '', false, 0);
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(15000);
+    await page.route(`**/api/v1/persons/${person.id}/stats*`, (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'metrics unavailable' }),
+      }),
+    );
+    await goto(page, app.bootstrap());
+    await navigate(page, 'Люди');
+    await page.locator(`.person-row[data-person-id="${person.id}"]`).click();
+    await page.locator('.person-detail h2').getByText(person.display_name, { exact: true }).waitFor();
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});
+
+test('a refreshed preview preserves account selection made while loading', { timeout: 120000 }, async () => {
+  const app = await application();
+  let browser;
+  let release;
+  let intercept;
+  let block = false;
+  const blocked = new Promise((resolve) => (intercept = resolve));
+  const waiting = new Promise((resolve) => (release = resolve));
+  try {
+    await seed(app);
+    const [person, other] = await app.db.call('persons', '', false, 0);
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(15000);
+    await page.route(`**/api/v1/persons/${person.id}?events=false`, async (route) => {
+      if (!block) return route.continue();
+      intercept();
+      await waiting;
+      await route.continue();
+    });
+    await goto(page, app.bootstrap());
+    await navigate(page, 'Люди');
+    await page.locator(`.person-row[data-person-id="${person.id}"]`).click();
+    await page.locator('.person-detail h2').waitFor();
+    await page.locator(`.person-row[data-person-id="${other.id}"]`).click();
+    await page.locator('.person-detail h2').getByText(other.display_name, { exact: true }).waitFor();
+    block = true;
+    await page.locator(`.person-row[data-person-id="${person.id}"]`).click();
+    await blocked;
+    await page.locator('.person-tab-wrap').getByRole('tab', { name: 'Аккаунты', exact: true }).click();
+    const checkbox = page.locator('.identity-account input[type=checkbox]').first();
+    await checkbox.check();
+    const name = page.locator('.person-detail input').first();
+    await name.fill('Новое имя в процессе ввода');
+    const response = page.waitForResponse((r) => r.url().endsWith(`/api/v1/persons/${person.id}?events=false`));
+    release();
+    await (await response).finished();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await checkbox.isChecked(), true);
+    assert.equal(await name.inputValue(), 'Новое имя в процессе ввода');
+    await page.route(`**/api/v1/persons/${person.id}?events=false`, async (route) => {
+      const current = await route.fetch();
+      await route.fulfill({ response: current, json: { ...(await current.json()), identities: [] } });
+    });
+    await page.evaluate(() =>
+      window.dispatchEvent(new CustomEvent('sp:data-refresh', { detail: { validated: true } })),
+    );
+    await checkbox.waitFor({ state: 'detached' });
+    assert.equal(await page.getByLabel('Имя нового человека').count(), 0);
+    await saveCoverage(page);
+  } finally {
+    release?.();
+    await browser?.close();
+    await app.close();
+  }
+});
+
+for (const kind of ['refresh', 'candidates']) {
+  test(`a failed background ${kind} cannot show an error on another card`, { timeout: 120000 }, async () => {
+    const app = await application();
+    let browser;
+    let release;
+    let intercept;
+    let block = false;
+    const blocked = new Promise((resolve) => (intercept = resolve));
+    const waiting = new Promise((resolve) => (release = resolve));
+    try {
+      await seed(app);
+      const [person, other] = await app.db.call('persons', '', false, 0);
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      page.setDefaultTimeout(15000);
+      const path = `/api/v1/persons/${person.id}${kind === 'refresh' ? '?events=false' : '/candidates?details=1'}`;
+      await page.route('**' + path, async (route) => {
+        if (!block) return route.continue();
+        intercept();
+        await waiting;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'OLD_REFRESH_FAILED' }),
+        });
+      });
+      await goto(page, app.bootstrap());
+      await navigate(page, 'Люди');
+      await page.locator(`.person-row[data-person-id="${person.id}"]`).click();
+      await page.locator('.person-detail h2').getByText(person.display_name, { exact: true }).waitFor();
+      block = true;
+      if (kind === 'candidates') await page.getByRole('tab', { name: 'Аккаунты', exact: true }).click();
+      else
+        await page.evaluate(() =>
+          window.dispatchEvent(new CustomEvent('sp:data-refresh', { detail: { validated: true } })),
+        );
+      await blocked;
+      await page.locator(`.person-row[data-person-id="${other.id}"]`).click();
+      await page.locator('.person-detail h2').getByText(other.display_name, { exact: true }).waitFor();
+      const response = page.waitForResponse((r) => r.url().endsWith(path));
+      release();
+      await (await response).finished();
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.getByText('OLD_REFRESH_FAILED', { exact: false }).count(), 0);
+      await saveCoverage(page);
+    } finally {
+      release?.();
+      await browser?.close();
+      await app.close();
+    }
+  });
+}

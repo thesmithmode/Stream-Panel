@@ -74,6 +74,8 @@
     busy = $state(false),
     sortBy = $state<'default' | 'messages' | 'donations' | 'observed_minutes'>(savedDirectory?.sort ?? 'default');
   const accounts = $derived(personAccounts(detail?.identities ?? [], detail?.display_name ?? ''));
+  const isChecked = (ids: string[]) => ids.every((id) => selectedIdentities.includes(id));
+  const checkedIdentities = $derived(accounts.flatMap(({ ids }) => (isChecked(ids) ? ids : [])));
   let platformLinks = $state<PlatformLink[]>([]);
   const platformLinkScope = $derived(
     detail ? JSON.stringify([detail.id, detail.identities.map((i: any) => [i.id, i.source, i.external_id])]) : '',
@@ -207,17 +209,24 @@
       .join(' · ');
   }
   $effect(() => {
-    if (detailTab === 'accounts' && detail)
-      untrack(() => {
-        void loadAudit().catch((e) => (error = e.message));
-        const id = detail.id;
-        candidates = [];
-        void screenData<typeof candidates>(`persons/${id}/candidates?details=1`, 'classifications')
-          .then((value) => {
-            if (selectedId === id) candidates = value;
-          })
-          .catch((e) => (error = e.message));
-      });
+    if (detailTab !== 'accounts' || !detail) return;
+    const id = detail.id;
+    let active = true;
+    const reportError = (e: Error) => {
+      if (active) error = e.message;
+    };
+    untrack(() => {
+      void loadAudit(() => active).catch(reportError);
+      candidates = [];
+      void screenData<typeof candidates>(`persons/${id}/candidates?details=1`, 'classifications')
+        .then((value) => {
+          if (active) candidates = value;
+        })
+        .catch(reportError);
+    });
+    return () => {
+      active = false;
+    };
   });
   $effect(() => {
     const key = JSON.stringify([search, period, sortBy, botFilter]);
@@ -310,38 +319,41 @@
     error = '';
     stats = null;
     detail = null;
+    selectedIdentities = [];
+    splitName = '';
+    target = '';
+    candidates = [];
     detailLoading = true;
-    try {
-      const [person, metrics] = await Promise.all([
-        readWithPreview<Person>(`persons/${id}?events=false`, (cached) => {
-          if (isCurrent()) {
-            detail = cached;
-            name = cached.display_name;
-            detailLoading = false;
-          }
-        }),
-        readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, (cached) => {
-          if (isCurrent()) stats = cached;
-        }),
-      ]);
+    const showPerson = (person: Person) => {
       if (!isCurrent()) return;
+      if (!detail || name === detail.display_name) name = person.display_name;
       detail = person;
-      name = detail.display_name;
-      selectedIdentities = [];
-      target = '';
-      candidates = [];
-      stats = metrics;
+      detailLoading = false;
+    };
+    const showStats = (metrics: PersonStats) => {
+      if (isCurrent()) stats = metrics;
+    };
+    try {
+      await Promise.all([
+        readWithPreview<Person>(`persons/${id}?events=false`, showPerson).then(showPerson),
+        readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, showStats)
+          .then(showStats)
+          .catch((e) => {
+            if (isCurrent()) error = (e as Error).message;
+          }),
+      ]);
     } catch (e) {
       if (isCurrent()) error = (e as Error).message;
     } finally {
       if (isCurrent()) detailLoading = false;
     }
   }
-  async function loadAudit() {
+  async function loadAudit(isCurrent = () => true) {
     const [joined, separated] = await Promise.all([
       api<MembershipRecord[]>('merges'),
       api<MembershipRecord[]>('splits'),
     ]);
+    if (!isCurrent()) return;
     merges = [
       ...joined.map((row) => ({ ...row, kind: 'merge' as const })),
       ...separated.map((row) => ({ ...row, kind: 'split' as const })),
@@ -390,8 +402,14 @@
       forceDirectory = !(event instanceof CustomEvent) || !event.detail?.validated || !!event.detail.force;
       rankRefresh++;
       const affected = event instanceof CustomEvent && event.detail?.affectedPeople;
-      if (selectedId && (!affected || affected.includes(selectedId)))
-        void refreshPerson(selectedId, false).catch((e) => (error = e.message));
+      if (selectedId && (!affected || affected.includes(selectedId))) {
+        const request = selectionGate.currentRequest(),
+          id = selectedId,
+          requestedPeriod = period;
+        void refreshPerson(id, false).catch((e) => {
+          if (selectionGate.isCurrent(request, id, requestedPeriod)) error = e.message;
+        });
+      }
     };
     window.addEventListener('sp:data-refresh', update);
     return () => window.removeEventListener('sp:data-refresh', update);
@@ -593,7 +611,7 @@
               ><label class="identity-row"
                 ><input
                   type="checkbox"
-                  checked={identity.ids.every((id) => selectedIdentities.includes(id))}
+                  checked={isChecked(identity.ids)}
                   onchange={(event) => selectAccount(identity.ids, event.currentTarget.checked)}
                 /><strong class:twitch={identity.source === 'twitch'} class:youtube={identity.source === 'youtube'}
                   >{identity.display_name}</strong
@@ -610,14 +628,14 @@
                 name={identity.display_name}
               /></div
             >{/each}
-          {#if selectedIdentities.length}<div class="inline">
+          {#if checkedIdentities.length}<div class="inline">
               <input aria-label="Имя нового человека" placeholder="Имя нового человека" bind:value={splitName} /><button
                 class="outline"
                 disabled={busy || !splitName.trim()}
                 onclick={() => {
                   const personId = detail.id,
                     revision = detail.revision,
-                    identityIds = [...selectedIdentities],
+                    identityIds = [...checkedIdentities],
                     newName = splitName;
                   void operation(async () => {
                     if (
@@ -628,6 +646,7 @@
                     )
                       return;
                     const result = await api<{ id: string }>('persons/split', {
+                      sourceId: personId,
                       identityIds,
                       name: newName,
                       revision,
