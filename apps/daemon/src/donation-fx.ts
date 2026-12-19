@@ -52,12 +52,14 @@ export function startDonationFx(
           onError();
           continue;
         }
+        let failures = 0;
         for (const day of days) {
           if (stopped || !enabled()) break;
           try {
             const { effectiveDay, rates } = await load(day);
             if (stopped || !enabled()) break;
             await runtime.db.call('saveExchangeRates', day, effectiveDay, rates, Date.now());
+            failures = 0;
           } catch {
             onError();
             if (!stopped && enabled()) {
@@ -67,6 +69,8 @@ export function startDonationFx(
                 onError();
               }
             }
+            // Skip a broken date, but don't exhaust the entire batch during an outage.
+            if (++failures >= 2) break;
           }
         }
       }

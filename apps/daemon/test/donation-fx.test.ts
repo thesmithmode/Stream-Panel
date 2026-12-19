@@ -140,6 +140,40 @@ test('one date failure does not block later dates or profiles', async (t) => {
     t.mock.timers.reset();
   }
 });
+test('a rate outage stops after two consecutive failures per profile and does not defer untried days', async () => {
+  const days = Array.from({ length: 10 }, (_, i) => '2026-10-' + (29 - i));
+  const attempted: string[] = [],
+    deferred: string[] = [],
+    saved: string[] = [];
+  const runtimes = [days, [day]].map((dates) => ({
+    db: {
+      call: async (method: string, value: string) => {
+        if (method === 'pendingExchangeDates') return dates;
+        if (method === 'deferExchangeDate') deferred.push(value);
+        if (method === 'saveExchangeRates') saved.push(value);
+      },
+    },
+  }));
+  const stop = startDonationFx(
+    () => runtimes as any,
+    () => true,
+    () => {},
+    async (date) => {
+      attempted.push(date);
+      if (date === days[1] || date === day) return result;
+      throw Error('CBR_UNAVAILABLE');
+    },
+  );
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(attempted, [...days.slice(0, 4), day]);
+    assert.deepEqual(deferred, [days[0], days[2], days[3]]);
+    assert.deepEqual(saved, [days[1], day]);
+  } finally {
+    stop();
+  }
+});
+
 test('disabling during a CBR request prevents both saving and deferring', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let enabled = false,
