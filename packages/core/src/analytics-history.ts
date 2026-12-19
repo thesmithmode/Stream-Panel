@@ -3,7 +3,7 @@ import { classifyCore, coreSessions, normalizeCoreOptions } from './core-classif
 import { HistoryTree } from './history-tree.js';
 import { streamFold } from './history-fold.js';
 import { analyticsStreamCacheSchema } from './schema.js';
-import { StreamFacts, liveReportEnd } from './stream-facts.js';
+import { StreamFacts } from './stream-facts.js';
 import { latestFollowerChecksSql, latestFollowerSnapshotsSql } from './follower-queries.js';
 import { dateTimeFormatter } from './date-time-formatter.js';
 import { streamInsights, InsightAccumulator, type InsightCard } from './insights.js';
@@ -266,7 +266,7 @@ export class AnalyticsHistory {
       ...(options.membershipOnly ? { membershipOnly: true } : {}),
       members: session.members ?? null,
       from: Math.max(options.fromMs, session.started_at_ms),
-      to: session.ended_at_ms === null ? liveReportEnd(options.toMs) : Math.min(options.toMs, session.ended_at_ms),
+      to: session.ended_at_ms === null ? options.toMs : Math.min(options.toMs, session.ended_at_ms),
       source: options.source ?? 'all',
       category: options.category ?? '',
       timezone: options.timezone ?? 'Europe/Moscow',
@@ -578,7 +578,8 @@ export class AnalyticsHistory {
     }
     return { pending: (this.statement('SELECT count(*) n FROM analytics_jobs').get() as { n: number }).n };
   }
-  private warming: { revision: string; categories: string[]; index: number; targetRevision: string } | undefined;
+  private warming:
+    { revision: string; categories: string[]; index: number; targetRevision: string; toMs: number } | undefined;
   private background = false;
   private warmReport(options: AnalyticsOptions) {
     this.background = true;
@@ -629,13 +630,14 @@ export class AnalyticsHistory {
         : [];
       this.warming = {
         revision: structure,
+        toMs: current.toMs,
         categories: ['', ...categories.map((c) => c.id)],
         index: 0,
         targetRevision: revision,
       };
     }
     const job = this.warming,
-      report = this.warmReport({ ...current, category: job.categories[job.index]! });
+      report = this.warmReport({ ...current, toMs: job.toMs, category: job.categories[job.index]! });
     if (report.preparing) return { preparing: true, ready: report.ready ?? 0, total: report.total ?? 1 };
     // Advance only the unfinished report; do not reread/clone all completed
     // categories on every background slice. Yield between ready reports too.
@@ -864,6 +866,7 @@ export class AnalyticsHistory {
     // Presentation and pagination reuse the same prepared facts and workspace.
     const {
       panel: _panel,
+      movingEnd: _movingEnd,
       streamFrom: _streamFrom,
       streamTo: _streamTo,
       streamOffset: _streamOffset,
@@ -927,9 +930,7 @@ export class AnalyticsHistory {
     // multi-step history calculation every time a new message arrives.
     const liveRevision =
       address?.liveRevision ??
-      JSON.stringify(
-        sessions.filter((s) => s.ended_at_ms === null).map((s) => [s.id, s.revision, liveReportEnd(options.toMs)]),
-      );
+      JSON.stringify(sessions.filter((s) => s.ended_at_ms === null).map((s) => [s.id, s.revision, options.toMs]));
     if (!address) {
       if (this.addresses.size >= 16) this.addresses.delete(this.addresses.keys().next().value!);
       this.addresses.set(addressKey, { sessions, canonical, fingerprint, liveRevision });
@@ -1085,9 +1086,9 @@ export class AnalyticsHistory {
     }
     const now = Date.now();
     this.pruneJobs(now);
-    // Distinct live cutoffs can be requested concurrently (e.g. warmer and
-    // foreground). Never continue another window's iterator on a page request.
-    const jobKey = live ? fingerprint + ':' + liveReportEnd(options.toMs) : fingerprint;
+    // Fixed cutoffs may run concurrently. A moving request advances its cutoff
+    // while polling, so finish the snapshot that started its preparation.
+    const jobKey = live && !options.movingEnd ? fingerprint + ':' + options.toMs : fingerprint;
     let job = this.jobs.get(jobKey);
     if (!job) {
       // Each browser/filter keeps its own progress, with a bounded LRU budget.

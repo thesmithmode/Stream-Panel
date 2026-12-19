@@ -12,6 +12,8 @@ import { streamMetrics } from './stream-metrics.js';
 import { windowsFromLinks, sessionBreaks } from './session-windows.js';
 import { PersonBots, databaseBotExclusions, manualBotPeopleSql } from './person-bots.js';
 export interface AnalyticsOptions {
+  /** The caller advances toMs with the current time between preparation polls. */
+  movingEnd?: boolean;
   /** Internal attendance roster; never accepted from an HTTP query. */
   membershipOnly?: boolean;
   /** Internal, server-selected rolling membership; never accepted from query input. */

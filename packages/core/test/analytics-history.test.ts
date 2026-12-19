@@ -7,6 +7,33 @@ import { AnalyticsWorkspace } from '../src/analytics-workspace.js';
 import { audienceAnalytics } from '../src/analytics.js';
 const base = Date.UTC(2026, 9, 1),
   minute = 60000;
+test('live stream reports respect distinct cutoffs within the current second', (t) => {
+  const now = base + minute + 900;
+  t.mock.method(Date, 'now', () => now);
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'cutoffs', base, 'platform', base);
+    s.ingest({
+      source: 'twitch',
+      accountId: 'owner',
+      externalId: 'between-cutoffs',
+      type: 'chat.message',
+      actor: { externalId: 'viewer', displayName: 'Viewer' },
+      occurredAtMs: base + minute + 500,
+      receivedAtMs: now,
+      sourceTime: null,
+      timeQuality: 'provider',
+      transport: 'eventsub',
+      payload: { count: 1 },
+    });
+    const history = (s as any).history as AnalyticsHistory;
+    const opts = { fromMs: base, toMs: base + minute + 200, sessionId: id, ownerId: 'owner' };
+    assert.equal(history.streamReport(opts).summary.messages, 0);
+    assert.equal(history.streamReport({ ...opts, toMs: now }).summary.messages, 1);
+  } finally {
+    s.close();
+  }
+});
 test('live stream report cache does not expose its retained report for caller mutation', (t) => {
   const now = base + minute;
   t.mock.method(Date, 'now', () => now);

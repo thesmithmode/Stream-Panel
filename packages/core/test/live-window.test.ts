@@ -6,6 +6,27 @@ import { AnalyticsHistory } from '../src/analytics-history.js';
 const start = Date.UTC(2026, 9, 1, 12);
 const minute = 60_000;
 
+for (const mode of ['foreground', 'warm']) {
+  test(`a moving current-time ${mode} request completes multi-step preparation`, (t) => {
+    const store = new StreamStore(':memory:');
+    t.after(() => store.close());
+    const id = store.startSession('owner', 'moving', start, 'platform', start);
+    store.streamSample(id, start, 'game', 'Game', 'Live', 11);
+    let now = start + minute;
+    t.mock.method(Date, 'now', () => now);
+    let cpu = 0;
+    t.mock.method(performance, 'now', () => (cpu += 300));
+    for (let i = 0; i < 30; i++, now += 1000) {
+      const report =
+        mode === 'warm'
+          ? store.warmAnalytics({ fromMs: 0, toMs: now })
+          : store.analytics({ fromMs: 0, toMs: now, movingEnd: true, summaryOnly: true, panel: 'dynamics' });
+      if (!report.preparing) return;
+    }
+    assert.fail('moving requests never finished preparing');
+  });
+}
+
 for (const mode of ['stream', 'history', 'restart', 'partial']) {
   test(mode + ' advances the live interval without new provider events', (t) => {
     let now = start + minute + (mode === 'partial' ? 1000 : 0);
