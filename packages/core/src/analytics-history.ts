@@ -968,9 +968,16 @@ export class AnalyticsHistory {
           filters: { ...hit.value.filters, fromMs: options.fromMs, toMs: options.toMs },
         });
     }
-    const output = (value: Report) => {
-      if (projectionKey && !value.preparing) this.projections.set(projectionKey, value);
-      return value;
+    const output = (value: Report, revision = liveRevision) => {
+      if (!projectionKey || value.preparing) return value;
+      // The full report has a stable identity. Live panel drill-downs also
+      // depend on the visitors and cutoff of the snapshot that produced them.
+      const page =
+        live && value.clockRevision
+          ? { ...value, clockRevision: createHash('sha256').update(fingerprint).update(revision).digest('hex') }
+          : value;
+      if (revision === liveRevision) this.projections.set(projectionKey, page);
+      return page;
     };
 
     const retained = this.completed.get(fingerprint);
@@ -1116,9 +1123,7 @@ export class AnalyticsHistory {
         ? { filters: validation.filters, ...next.value, stage: 'aggregate' }
         : { ...validation, ...next.value, stage: 'aggregate' };
     this.jobs.delete(jobKey);
-    next.value.clockRevision = live
-      ? createHash('sha256').update(fingerprint).update(job.liveRevision).digest('hex')
-      : fingerprint;
+    next.value.clockRevision = fingerprint;
     try {
       const value = clockOnly
         ? this.clockResult(next.value, job.workspace, options)
@@ -1142,7 +1147,7 @@ export class AnalyticsHistory {
       this.completed.set(fingerprint, next.value, { workspace: job.workspace, liveRevision: job.liveRevision });
       // A caller can finish its snapshot after a write. Do not publish
       // that page under the newer revision seen by the last polling request.
-      return clockOnly || job.liveRevision !== liveRevision ? value : output(value as Report);
+      return clockOnly ? value : output(value as Report, job.liveRevision);
     } catch (error) {
       job.workspace.dispose();
       throw error;
