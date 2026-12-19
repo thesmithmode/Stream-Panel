@@ -22,7 +22,7 @@ test('a completed split does not steal the card selected while it was saving', {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.setDefaultTimeout(15000);
     await page.route('**/api/v1/persons/split', async (route) => {
-      splitIntercepted();
+      splitIntercepted(route.request().postDataJSON());
       await release;
       await route.continue();
     });
@@ -34,7 +34,7 @@ test('a completed split does not steal the card selected while it was saving', {
     await page.getByLabel('Имя нового человека').fill('Отдельная карточка');
     await page.getByRole('button', { name: 'Разъединить выбранные', exact: true }).click();
     await page.locator('dialog .danger').click();
-    await intercepted;
+    const payload = await intercepted;
 
     await page.locator(`.person-row[data-person-id="${other.id}"]`).click();
     await page.locator('.person-detail h2').getByText(other.display_name, { exact: true }).waitFor();
@@ -42,6 +42,10 @@ test('a completed split does not steal the card selected while it was saving', {
     await page.getByText('Отдельная карточка', { exact: true }).waitFor();
     await page.locator('.person-detail h2').getByText(other.display_name, { exact: true }).waitFor();
     assert.equal(await page.locator('.person-detail h2').innerText(), other.display_name);
+    await page.getByRole('tab', { name: 'Аккаунты', exact: true }).click();
+    await page.locator('.identity-account input[type="checkbox"]').first().check();
+    assert.equal(await page.getByLabel('Имя нового человека').inputValue(), '');
+    assert.equal(payload.sourceId, source.id);
     await saveCoverage(page);
   } finally {
     allowSplit?.();

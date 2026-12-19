@@ -489,7 +489,14 @@ export class IdentityLinks {
       .run(identityId, name, candidateKey(name), nowMs, nowMs);
   }
 
-  splitIdentities(ids: string[], name: string, sourceRevision: number, nowMs: number, manualName = true): string {
+  splitIdentities(
+    ids: string[],
+    name: string,
+    sourceRevision: number,
+    nowMs: number,
+    manualName = true,
+    expectedSource?: string,
+  ): string {
     assertTimestamp(nowMs);
     if (!ids.length || new Set(ids).size !== ids.length || !name.trim() || name.length > 200)
       throw new Error('INVALID_SPLIT');
@@ -503,7 +510,11 @@ export class IdentityLinks {
         if (all.length !== ids.length || new Set(all.map((row) => row.personId)).size !== 1)
           throw new Error('INVALID_SPLIT');
         const source = all[0]!.personId;
-        if (this.personRevision(source) !== sourceRevision) throw new Error('REVISION_CONFLICT');
+        if (
+          (expectedSource !== undefined && expectedSource !== source) ||
+          this.personRevision(source) !== sourceRevision
+        )
+          throw new Error('REVISION_CONFLICT');
         const target = randomUUID();
         this.db.prepare('INSERT INTO persons VALUES (?, ?, 1)').run(target, name.trim());
         if (manualName) this.db.prepare('INSERT OR IGNORE INTO person_names VALUES (?)').run(target);

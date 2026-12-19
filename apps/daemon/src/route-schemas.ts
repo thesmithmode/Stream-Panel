@@ -67,6 +67,7 @@ export function registerRouteSchemas(app: FastifyInstance) {
     ),
     '/api/v1/persons/split': body(
       {
+        sourceId: text,
         identityIds: {
           type: 'array',
           items: text,

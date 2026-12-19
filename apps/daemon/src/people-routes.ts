@@ -227,7 +227,14 @@ export function registerPeopleRoutes(
     const b = object(request.body);
     if (!Array.isArray(b.identityIds) || b.identityIds.length > 1000) throw new Error('INVALID_SPLIT');
     return {
-      id: await db.call('splitIdentities', b.identityIds.map(string), string(b.name), Number(b.revision), Date.now()),
+      id: await db.call(
+        'splitIdentities',
+        b.identityIds.map(string),
+        string(b.name),
+        Number(b.revision),
+        Date.now(),
+        b.sourceId === undefined ? undefined : string(b.sourceId),
+      ),
     };
   });
   app.get('/api/v1/splits', async () => db.call('splits'));
