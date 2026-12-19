@@ -7,6 +7,7 @@
   import { screenData } from './screen-data';
   import SectionTabs from './SectionTabs.svelte';
   import { latestRequest } from './latest-request';
+  import { createPersonSelectionGate } from './person-selection';
   import { platformClass } from './period';
   import DonorLinks from './DonorLinks.svelte';
   import { api, getProfile, date, money, readWithPreview, type Person, type PersonStats, type PersonTop } from './api';
@@ -44,8 +45,8 @@
     onSection: (section: string) => void;
     period?: string;
     initialId?: string;
-    onSelect: (id: string) => void;
-    onChange: () => Promise<void>;
+    onSelect: (id: string, section?: string) => void;
+    onChange: (affectedPeople?: string[]) => Promise<void>;
   } = $props();
   function selectAccount(ids: string[], checked: boolean) {
     selectedIdentities = checked
@@ -55,7 +56,7 @@
   let detailTab = $state('overview'),
     detailLoading = $state(false),
     showDonorLinks = $state(false);
-  let selectionRequest = 0;
+  const selectionGate = createPersonSelectionGate();
   const botFilter = $derived(includeBots ? 'all' : 'humans');
   const savedDirectory =
     history.state?.peopleDirectory?.profile === getProfile() ? history.state.peopleDirectory : undefined;
@@ -179,6 +180,7 @@
     forceDirectory = false;
   let directoryKey = untrack(() => JSON.stringify([search, period, sortBy, botFilter]));
   function clearSelection() {
+    selectionGate.clear();
     selectedId = '';
     detail = null;
     stats = null;
@@ -279,28 +281,32 @@
     };
   });
   async function loadStats(id: string) {
-    const request = selectionRequest;
+    const request = selectionGate.currentRequest();
     const requestedPeriod = period;
     const q = period ? `?period=${period}` : '';
     const value = await api<PersonStats>(`persons/${id}/stats${q}`);
-    if (request === selectionRequest && selectedId === id && period === requestedPeriod) stats = value;
+    if (selectionGate.isCurrent(request, id, requestedPeriod)) stats = value;
   }
   async function refreshPerson(id: string, notify = true) {
+    const request = selectionGate.currentRequest();
+    const requestedPeriod = period;
     const person = await api(`persons/${id}?events=false`);
-    if (selectedId === id) {
+    if (selectionGate.isCurrent(request, id, requestedPeriod)) {
       detail = person;
       await loadStats(id);
     }
     if (notify) await onChange();
   }
-  async function select(id: string) {
-    const request = ++selectionRequest;
-    if (selectedId !== id && initialId !== id) onSelect(id);
+  async function select(id: string, section?: string) {
+    const requestedPeriod = period;
+    const request = selectionGate.begin(id, requestedPeriod);
+    const isCurrent = () => selectionGate.isCurrent(request, selectedId, period);
+    if (selectedId !== id && initialId !== id) onSelect(id, section);
     if (selectedId !== id) {
       showDonorLinks = false;
     }
     selectedId = id;
-    selectedSession = period;
+    selectedSession = requestedPeriod;
     error = '';
     stats = null;
     detail = null;
@@ -308,17 +314,17 @@
     try {
       const [person, metrics] = await Promise.all([
         readWithPreview<Person>(`persons/${id}?events=false`, (cached) => {
-          if (request === selectionRequest && selectedId === id && period === selectedSession) {
+          if (isCurrent()) {
             detail = cached;
             name = cached.display_name;
             detailLoading = false;
           }
         }),
         readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, (cached) => {
-          if (request === selectionRequest && selectedId === id && period === selectedSession) stats = cached;
+          if (isCurrent()) stats = cached;
         }),
       ]);
-      if (request !== selectionRequest || selectedId !== id || period !== selectedSession) return;
+      if (!isCurrent()) return;
       detail = person;
       name = detail.display_name;
       selectedIdentities = [];
@@ -326,9 +332,9 @@
       candidates = [];
       stats = metrics;
     } catch (e) {
-      if (request === selectionRequest && selectedId === id && period === selectedSession) error = (e as Error).message;
+      if (isCurrent()) error = (e as Error).message;
     } finally {
-      if (request === selectionRequest && selectedId === id && period === selectedSession) detailLoading = false;
+      if (isCurrent()) detailLoading = false;
     }
   }
   async function loadAudit() {
@@ -341,32 +347,33 @@
       ...separated.map((row) => ({ ...row, kind: 'split' as const })),
     ].sort((a, b) => b.created_at_ms - a.created_at_ms);
   }
-  async function operation(action: () => Promise<void>) {
+  async function operation(action: () => Promise<{ id: string; affected: string[] } | void>) {
+    const request = selectionGate.currentRequest();
     busy = true;
     error = '';
     try {
-      const editingTab = detailTab;
-      await action();
-      detailTab = editingTab;
-      onSection(detailTab);
-      await onChange();
-      await loadAudit();
+      const result = await action();
+      if (!result) return;
+      // Preserve the current section only when the operation itself changes the card.
+      if (selectionGate.isCurrent(request, selectedId, period)) await select(result.id, detailTab);
+      await onChange(result.affected);
+      if (detailTab !== 'accounts') await loadAudit();
     } catch (e) {
       error = (e as Error).message;
     } finally {
       busy = false;
     }
   }
-  async function merge() {
-    const other = target ? await api<Person>(`persons/${encodeURIComponent(target)}?events=false`) : null;
-    if (!other || !detail) return;
+  async function merge(source: Person, targetId: string) {
+    const other = targetId ? await api<Person>(`persons/${encodeURIComponent(targetId)}?events=false`) : null;
+    if (!other) return;
     await api('persons/merge', {
-      sourceId: detail.id,
+      sourceId: source.id,
       targetId: other.id,
-      sourceRevision: detail.revision,
+      sourceRevision: source.revision,
       targetRevision: other.revision,
     });
-    await select(other.id);
+    return { id: other.id, affected: [source.id, other.id] };
   }
   $effect(() => {
     const id = initialId,
@@ -382,7 +389,9 @@
     const update = (event: Event) => {
       forceDirectory = !(event instanceof CustomEvent) || !event.detail?.validated || !!event.detail.force;
       rankRefresh++;
-      if (selectedId) void refreshPerson(selectedId, false).catch((e) => (error = e.message));
+      const affected = event instanceof CustomEvent && event.detail?.affectedPeople;
+      if (selectedId && (!affected || affected.includes(selectedId)))
+        void refreshPerson(selectedId, false).catch((e) => (error = e.message));
     };
     window.addEventListener('sp:data-refresh', update);
     return () => window.removeEventListener('sp:data-refresh', update);
@@ -559,14 +568,19 @@
               <input bind:value={name} /><button
                 class="outline"
                 disabled={busy}
-                onclick={() =>
-                  operation(async () => {
-                    await api(`persons/${detail.id}/rename`, { name });
-                    await select(detail.id);
-                  })}>Сохранить</button
+                onclick={() => {
+                  const personId = detail.id,
+                    newName = name;
+                  void operation(async () => {
+                    await api(`persons/${personId}/rename`, { name: newName });
+                    return { id: personId, affected: [personId] };
+                  });
+                }}
               >
-            </div></label
-          >
+                Сохранить
+              </button>
+            </div>
+          </label>
 
           <h3
             >Связанные аккаунты <Help
@@ -600,8 +614,12 @@
               <input aria-label="Имя нового человека" placeholder="Имя нового человека" bind:value={splitName} /><button
                 class="outline"
                 disabled={busy || !splitName.trim()}
-                onclick={() =>
-                  operation(async () => {
+                onclick={() => {
+                  const personId = detail.id,
+                    revision = detail.revision,
+                    identityIds = [...selectedIdentities],
+                    newName = splitName;
+                  void operation(async () => {
                     if (
                       !(await confirmAction(
                         'Разъединить аккаунты?',
@@ -610,13 +628,16 @@
                     )
                       return;
                     const result = await api<{ id: string }>('persons/split', {
-                      identityIds: selectedIdentities,
-                      name: splitName,
-                      revision: detail.revision,
+                      identityIds,
+                      name: newName,
+                      revision,
                     });
-                    await select(result.id);
-                  })}>Разъединить выбранные</button
+                    return { id: result.id, affected: [personId, result.id] };
+                  });
+                }}
               >
+                Разъединить выбранные
+              </button>
             </div>{/if}
           {#if candidates.length}<section class="possible-matches" aria-label="Возможные совпадения">
               <h3>Возможные совпадения</h3>
@@ -653,12 +674,17 @@
             <button
               class="primary"
               disabled={busy || !target}
-              onclick={() =>
-                operation(async () => {
+              onclick={() => {
+                const source = detail,
+                  targetId = target;
+                void operation(async () => {
                   if (await confirmAction('Объединить людей?', 'Аккаунты и история обеих карточек будут объединены.'))
-                    await merge();
-                })}>Объединить</button
+                    return merge(source, targetId);
+                });
+              }}
             >
+              Объединить
+            </button>
           </div>
           {#if target}<p class="small muted">
               Все события и наблюдения этих групп будут связаны. Содержимое событий сохранится; отмена доступна ниже.
@@ -675,8 +701,9 @@
                   ><button
                     class="outline small"
                     disabled={busy || merge.undone_at_ms !== null}
-                    onclick={() =>
-                      operation(async () => {
+                    onclick={() => {
+                      const personId = selectedId;
+                      void operation(async () => {
                         if (
                           !(await confirmAction(
                             'Отменить изменение связей?',
@@ -685,9 +712,12 @@
                         )
                           return;
                         await api(`${merge.kind === 'split' ? 'splits' : 'merges'}/${merge.id}/undo`, {});
-                        await select(selectedId);
-                      })}>Отменить</button
+                        return { id: personId, affected: [merge.source_person_id, merge.target_person_id] };
+                      });
+                    }}
                   >
+                    Отменить
+                  </button>
                 </div>{/each}
             </section>{/if}
         {:else if detailTab === 'donations'}

@@ -247,7 +247,7 @@
       };
       void screenData<TitleHistory>(
         `sessions/${current}/metadata`,
-        'stream:' + current,
+        'streamFacts:' + current,
         controller.signal,
         false,
         applyMetadata,
@@ -271,7 +271,7 @@
     };
     void screenData<Supplement>(
       `sessions/${encodeURIComponent(current)}/supplementary-chat`,
-      'stream:' + current,
+      'streamFacts:' + current,
       controller.signal,
       false,
       applySupplement,

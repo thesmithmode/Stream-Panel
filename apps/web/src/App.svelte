@@ -11,6 +11,7 @@
   import { readRoute, routeUrl, type HistoryMode, type View } from './route';
   import { moscowDay, type CalendarDay } from '../../../packages/core/src/stream-calendar';
   import { screenData } from './screen-data';
+  import { PanelCache } from './panel-cache';
   import { authorizeViewedData, readViewed, viewedStorageUnavailable } from './viewed-data';
   import { PROFILES } from '../../../packages/core/src/profiles';
   import { ConnectionError } from './request';
@@ -85,9 +86,7 @@
   const allowedProfiles = $derived<readonly Profile[]>(user?.allowedProfiles ?? PROFILES);
   $effect(() => {
     if (!authorized) {
-      clearAnalyticsCache();
-      screens.clear();
-      statuses.clear();
+      clearCachedScreens();
     }
   });
   let changes = $state<Changes | null>(null);
@@ -108,28 +107,17 @@
     scopeMount = $state(0);
   let outdated = $state(false);
   let refreshTask: { epoch: number; task: Promise<void>; controller: AbortController } | null = null;
-  // Retain the shell as well as the reports: remounting a cached report must not
-  // wait for changes/status first. Revalidate in the background on every visit.
-  // A status belongs to one authenticated profile, not to an individual route.
-  // Never restore an older connection or config when going back to a warm screen.
-  const statuses = new Map<Profile, { value: any; version: string; checkedAt: number; changes: Changes }>();
-  const statusKey = (c: Changes) => JSON.stringify([c.connectionRevision, c.configRevision, c.dataEpoch]);
-  const screens = new Map<
-    string,
-    {
-      revision: number;
-      changes: Changes | null;
-      sessions: Session[];
-      summary: Summary;
-      calendarDays: CalendarDay[] | null;
-    }
-  >();
-  const screenKey = () => JSON.stringify([profile, tab, sessionFilter, sessionPage, inCalendar() ? calendarDay : null]);
-  function rememberScreen() {
-    const key = screenKey();
-    screens.delete(key);
-    screens.set(key, { revision: getDataRevision(profile), changes, sessions, summary, calendarDays });
-    while (screens.size > 24) screens.delete(screens.keys().next().value!);
+  const cache = new PanelCache<AuthStatus>();
+  const screenScope = () => ({
+    profile,
+    tab: tab as View,
+    session: sessionFilter,
+    page: sessionPage,
+    day: inCalendar() ? calendarDay : null,
+  });
+  function clearCachedScreens() {
+    clearAnalyticsCache();
+    cache.clear();
   }
   function saveRoute(replace = false) {
     const url = routeUrl({
@@ -158,19 +146,19 @@
       comparison = [];
     }
     if (resetPage) sessionPage = 0;
+    sessions = [];
     refreshTask?.controller.abort();
     busy = false;
     scopeReady = false;
     summary = { messages: 0, donations: 0, totals: {}, chatters: null, lastPollAtMs: null, events: 0 };
-    const saved = screens.get(screenKey());
-    const cachedStatus = statuses.get(profile);
+    const saved = cache.restore(screenScope(), getDataRevision(profile));
+    const cachedStatus = cache.status(profile);
     status = cachedStatus?.value ?? null;
-    if (saved && saved.revision === getDataRevision(profile)) {
+    if (saved) {
       ({ changes, sessions, summary, calendarDays } = saved);
       historyPending = false;
       scopeReady = true;
     } else if (tab === 'sessions') {
-      sessions = [];
       changes = cachedStatus?.changes ?? null;
       scopeReady = retainedHistory || status !== null;
     } else if (status !== null && viewRequests(tab as View, sessionFilter).length === 1) {
@@ -324,7 +312,7 @@
     ['connections', 'Интеграции'],
     ['settings', 'Настройки'],
   ] as const;
-  async function refresh(fresh = false, initialStatus?: AuthStatus) {
+  async function refresh(fresh = false, initialStatus?: AuthStatus, affectedPeople?: string[]) {
     const current = epoch;
     if (refreshTask?.epoch === current) {
       if (!fresh) return refreshTask.task;
@@ -346,12 +334,8 @@
           !previous ||
           screenVersion(tab as View, sessionFilter, previous, peoplePeriod) !==
             screenVersion(tab as View, sessionFilter, next, peoplePeriod);
-      // Storage and backup health have no revision in /changes.
-      const lastStatus = statuses.get(profile);
       const connectionsChanged =
-        lastStatus?.version !== statusKey(next) ||
-        Date.now() - lastStatus.checkedAt >= 300000 ||
-        (!previous && (tab === 'settings' || tab === 'connections'));
+        cache.needsStatus(profile, next, Date.now()) || (!previous && (tab === 'settings' || tab === 'connections'));
       const subscribersChanged =
         !previous ||
         previous.versions.subscribers !== next.versions.subscribers ||
@@ -408,12 +392,7 @@
         authorizeCache();
       }
       if (status) status = { ...status, sync: next.sync, twitchIntervalTime: next.twitchIntervalTime };
-      statuses.set(profile, {
-        value: status,
-        version: statusKey(next),
-        checkedAt: values.status ? Date.now() : (lastStatus?.checkedAt ?? 0),
-        changes: next,
-      });
+      cache.updateStatus(profile, next, status, values.status ? Date.now() : undefined);
       changes = next;
       outdated = isOutdatedRelease(next.release);
       sessions = values.sessions ?? sessions;
@@ -435,10 +414,15 @@
       error = '';
       if (!historyError) {
         lastSuccessfulRefresh = Date.now();
-        if (!comparison.length) rememberScreen();
+        if (!comparison.length)
+          cache.save(screenScope(), getDataRevision(profile), { changes: next, sessions, summary, calendarDays });
       }
       if (changed || fresh)
-        window.dispatchEvent(new CustomEvent('sp:data-refresh', { detail: { validated: true, force: fresh } }));
+        window.dispatchEvent(
+          new CustomEvent('sp:data-refresh', {
+            detail: { validated: true, force: fresh, initial: !previous, affectedPeople },
+          }),
+        );
       if (!previous || previous.versions.activity !== next.versions.activity)
         window.dispatchEvent(new Event('sp:stream-bands-refresh'));
       if (subscribersChanged || fresh) window.dispatchEvent(new Event('sp:subscribers-refresh'));
@@ -634,11 +618,8 @@
     if (tab === 'stream' && !destination) tab = 'sessions';
     setProfile(next);
     profile = next;
-    status = null;
-    sessions = [];
-    personId = sessionFilter = '';
+    personId = '';
     error = '';
-    summary = { messages: 0, donations: 0, totals: {}, chatters: null, lastPollAtMs: null, events: 0 };
     sessionFilter = destination ?? '';
     clearScope();
     saveRoute();
@@ -740,19 +721,13 @@
       epoch++;
       authorized = false;
       refreshTask?.controller.abort();
-      clearAnalyticsCache();
-      screens.clear();
-      statuses.clear();
+      clearCachedScreens();
       user = null;
-      status = null;
-      sessions = [];
       clearScope();
     };
     const profileDenied = (event: Event) => {
       const denied = (event as CustomEvent<Profile>).detail;
-      clearAnalyticsCache();
-      screens.clear();
-      statuses.clear();
+      clearCachedScreens();
       if (denied !== profile) return;
       authorizationLost();
       void initialize();
@@ -1075,7 +1050,7 @@
               onChange={async (mode, presentationOnly) => {
                 if (status) {
                   status = { ...status, twitchIntervalTime: mode };
-                  const cached = statuses.get(profile);
+                  const cached = cache.status(profile);
                   if (cached) cached.value = status;
                 }
                 if (!presentationOnly)
@@ -1091,12 +1066,12 @@
               initialId={personId}
               section={routeSection}
               onSection={sectionChanged}
-              onSelect={(id) => {
+              onSelect={(id, section = 'overview') => {
                 personId = id;
-                routeSection = 'overview';
+                routeSection = section;
                 saveRoute();
               }}
-              onChange={() => refresh(true)}
+              onChange={(affected) => refresh(true, undefined, affected)}
             />
           {:else if tab === 'sessions' && comparison.length}
             <ComparisonPanel

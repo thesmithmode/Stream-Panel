@@ -401,7 +401,7 @@
     const lifetime = new AbortController();
     mounted = true;
     const update = (force: boolean) => {
-      if (!document.hidden && navigator.onLine && !busy) {
+      if (!document.hidden && navigator.onLine) {
         if (liveEnd) {
           const now = Date.now();
           if (typeof period === 'number') from = localInput(now - period * 86400000);
@@ -412,7 +412,8 @@
       }
     };
     const dataChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ validated?: boolean; force?: boolean }>).detail;
+      const detail = (event as CustomEvent<{ validated?: boolean; force?: boolean; initial?: boolean }>).detail;
+      if (busy && detail?.initial && !detail.force) return;
       if (!detail?.validated) bumpReadRevision(profile);
       update(!detail?.validated || detail.force === true);
     };

@@ -4,12 +4,17 @@ import { assertTimestamp, candidateKey } from './domain.js';
 import { botExclusionSet } from './bots.js';
 import { unionSpans } from './analytics.js';
 import { donorRanking } from './donation-statistics.js';
-import { sessionWindows, windowsFromLinks } from './session-windows.js';
+import { sessionWindows } from './session-windows.js';
 import { presenceMinutes, pollCoveredMinutes, type PresencePoll } from './presence.js';
+import { ObservedMinuteQueries } from './observed-minute-queries.js';
 
 /** Read model for audience/history; never owns collectors or mutations. */
 export class AudienceQueries {
-  constructor(private readonly db: Database.Database) {}
+  private readonly observed: ObservedMinuteQueries;
+
+  constructor(private readonly db: Database.Database) {
+    this.observed = new ObservedMinuteQueries(db);
+  }
 
   personOptions(
     search = '',
@@ -80,9 +85,8 @@ export class AudienceQueries {
     if (by === 'observed_minutes') {
       // Overlapping polls have to be unioned before sorting. Only load people with confirmed polls.
       const candidates = page(0, -1);
-      const observations = this.batchObserved(
+      const observations = this.observed.batchObserved(
         candidates.map((row) => String(row.id)),
-        undefined,
         undefined,
         fromMs,
       );
@@ -705,74 +709,6 @@ export class AudienceQueries {
     return { observedMinutes: observed.size, firstObservedMs, lastObservedMs };
   }
 
-  /** Load presence once, then union minute buckets in memory. Query count is independent of people/streams. */
-  private batchObserved(personIds?: readonly string[], sessionId?: string, beforeMs?: number, fromMs = 0) {
-    const now = Date.now(),
-      ids = personIds ? JSON.stringify(personIds) : null;
-    const polls = this.db
-      .prepare(
-        `SELECT DISTINCT i.person_id,p.session_id,p.started_at_ms,p.completed_at_ms,s.started_at_ms AS stream_start,s.ended_at_ms AS stream_end
-      FROM presence_polls p JOIN presence_members m ON m.poll_id=p.id JOIN identities i ON i.id=m.identity_id JOIN sessions s ON s.id=p.session_id
-      WHERE p.status='complete' AND p.completed_at_ms>=${fromMs} AND (? IS NOT NULL OR s.kind='platform') AND (? IS NULL OR i.person_id IN(SELECT value FROM json_each(?))) AND (? IS NULL OR p.session_id=?)`,
-      )
-      .all(sessionId ?? null, ids, ids, sessionId ?? null, sessionId ?? null) as {
-      person_id: string;
-      session_id: string;
-      started_at_ms: number;
-      completed_at_ms: number;
-      stream_start: number;
-      stream_end: number | null;
-    }[];
-    const links = this.db
-      .prepare('SELECT session_id,started_at_ms,ended_at_ms FROM platform_streams WHERE (? IS NULL OR session_id=?)')
-      .all(sessionId ?? null, sessionId ?? null) as {
-      session_id: string;
-      started_at_ms: number;
-      ended_at_ms: number | null;
-    }[];
-    const bySession = new Map<string, typeof links>();
-    for (const link of links) {
-      const rows = bySession.get(link.session_id) ?? [];
-      rows.push(link);
-      bySession.set(link.session_id, rows);
-    }
-    const windows = new Map<string, { fromMs: number; toMs: number; spans: { from: number; to: number }[] }>();
-    const result = new Map<
-      string,
-      Map<string, { minutes: Set<number>; first: number | null; last: number | null; startedAt: number }>
-    >();
-    for (const poll of polls) {
-      let w = windows.get(poll.session_id);
-      if (!w) {
-        const rangeStart = Math.max(fromMs, Math.floor(poll.stream_start / 60000) * 60000),
-          toMs = Math.min(Math.ceil((poll.stream_end ?? now) / 60000) * 60000, beforeMs ?? Infinity);
-        w = {
-          fromMs: rangeStart,
-          toMs,
-          spans: windowsFromLinks(bySession.get(poll.session_id) ?? [], rangeStart, toMs),
-        };
-        windows.set(poll.session_id, w);
-      }
-      if (w.toMs <= w.fromMs) continue;
-      const person = result.get(poll.person_id) ?? new Map();
-      result.set(poll.person_id, person);
-      const observation = person.get(poll.session_id) ?? {
-        minutes: new Set<number>(),
-        first: null,
-        last: null,
-        startedAt: poll.stream_start,
-      };
-      person.set(poll.session_id, observation);
-      for (const minute of pollCoveredMinutes(poll.started_at_ms, poll.completed_at_ms, w.fromMs, w.toMs))
-        if (w.spans.some((span) => minute < span.to && minute + 60000 > span.from)) {
-          observation.minutes.add(minute);
-          observation.first = observation.first === null ? minute : Math.min(observation.first, minute);
-          observation.last = observation.last === null ? minute : Math.max(observation.last, minute);
-        }
-    }
-    return result;
-  }
-
   private analyticsExclusions(excludedBotLogins: readonly string[] | false = []): ReadonlySet<string> {
     const keys = new Set(botExclusionSet(excludedBotLogins));
     const json = JSON.stringify([...keys]);
@@ -945,16 +881,14 @@ export class AudienceQueries {
       firstObservedMs = bounds.first_ms;
       lastObservedMs = bounds.last_ms;
     }
-    const sessions = this.db
-      .prepare(
-        `SELECT id, started_at_ms, ended_at_ms FROM sessions
-         WHERE kind='platform' AND coalesce(ended_at_ms,${Date.now()})>${fromMs} ORDER BY started_at_ms DESC`,
-      )
-      .all() as {
-      id: string;
-      started_at_ms: number;
-      ended_at_ms: number | null;
-    }[];
+    const recordedStreams = (
+      this.db
+        .prepare(
+          `SELECT count(*) AS n FROM sessions
+         WHERE kind='platform' AND coalesce(ended_at_ms,?)>?`,
+        )
+        .get(Date.now(), fromMs) as { n: number }
+    ).n;
     const followedAtMs = (
       this.db
         .prepare(
@@ -968,15 +902,9 @@ export class AudienceQueries {
     const attended = new Set(youtube.sessionIds);
     let offsetSum = 0;
     let offsetSessions = 0;
-    const observations = excludedPerson
-      ? new Map()
-      : (this.batchObserved([personId], undefined, undefined, fromMs).get(personId) ?? new Map());
-    const beforeFollow =
-      followedAtMs === null || excludedPerson
-        ? new Map()
-        : (this.batchObserved([personId], undefined, followedAtMs, fromMs).get(personId) ?? new Map());
-    for (const [id, obs] of observations) {
-      observedBeforeFollowMinutes += beforeFollow.get(id)?.minutes.size ?? 0;
+    const windows = excludedPerson ? undefined : this.observed.forPerson(personId, fromMs, followedAtMs);
+    for (const [id, obs] of windows?.observations ?? []) {
+      observedBeforeFollowMinutes += windows?.before?.get(id)?.minutes.size ?? 0;
       if (obs.minutes.size) {
         attended.add(id);
         observedSum += obs.minutes.size;
@@ -1005,8 +933,8 @@ export class AudienceQueries {
       sessionsWithAttendance: attended.size,
       estimatedChatMinutes: youtube.estimatedChatMinutes,
       totalObservedMinutes: observedSum,
-      recordedStreams: sessions.length,
-      attendanceRatio: sessions.length ? attended.size / sessions.length : null,
+      recordedStreams,
+      attendanceRatio: recordedStreams ? attended.size / recordedStreams : null,
       followedAtMs,
       watchingSinceMs: excludedPerson
         ? null
@@ -1058,9 +986,8 @@ export class AudienceQueries {
              ORDER BY poll_count DESC, p.display_name`,
           )
           .all(botJson) as Record<string, unknown>[];
-        const observations = this.batchObserved(
+        const observations = this.observed.batchObserved(
           rows.map((row) => String(row.id)),
-          undefined,
           undefined,
           fromMs,
         );
@@ -1090,7 +1017,7 @@ export class AudienceQueries {
         WHERE poll.session_id=? AND poll.status='complete' AND ${this.notBotClause('i')}`,
         )
         .all(sessionId, botJson) as Record<string, unknown>[];
-      const observations = this.batchObserved(
+      const observations = this.observed.batchObserved(
         candidates.map((row) => String(row.id)),
         sessionId,
       );
@@ -1175,7 +1102,7 @@ export class AudienceQueries {
             .all(selectedIds, sid, sid, botJson) as { person_id: string; n: number }[]);
     const messages = new Map(counts.map((row) => [row.person_id, row.n]));
     const observations = sessionId
-      ? this.batchObserved(
+      ? this.observed.batchObserved(
           rows.map((row) => String(row.id)),
           sessionId,
         )

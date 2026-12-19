@@ -17,24 +17,29 @@
   const recordDate = (at: number) => new Date(at).toLocaleDateString('ru-RU', { timeZone: timezone });
   onMount(() => {
     let alive = true,
-      pending = false;
+      pending = false,
+      sequence = 0;
     const refresh = async (force = false) => {
-      if (pending) return;
+      const current = ++sequence;
       pending = true;
       try {
         const value = await loadOverview(profile, force);
-        if (alive) {
+        if (alive && current === sequence) {
           data = value;
           savedAt = null;
           error = '';
         }
       } catch (e) {
-        if (alive && !(e instanceof ConnectionError)) error = (e as Error).message;
+        if (alive && current === sequence && !(e instanceof ConnectionError)) error = (e as Error).message;
       } finally {
-        pending = false;
+        if (current === sequence) pending = false;
       }
     };
-    const update = () => void refresh(true);
+    const update = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      // The first /changes check can finish after the initial read starts.
+      if (!pending || !detail?.initial || detail.force) void refresh(true);
+    };
     void readViewed<OverviewTotals>(profile, 'overview').then((entry) => {
       if (alive && data === null && entry && typeof entry.value?.streams === 'number' && entry.value.totals) {
         data = entry.value;
