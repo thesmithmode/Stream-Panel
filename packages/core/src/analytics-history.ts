@@ -3,7 +3,7 @@ import { classifyCore, coreSessions, normalizeCoreOptions } from './core-classif
 import { HistoryTree } from './history-tree.js';
 import { streamFold } from './history-fold.js';
 import { analyticsStreamCacheSchema } from './schema.js';
-import { StreamFacts } from './stream-facts.js';
+import { StreamFacts, liveReportEnd } from './stream-facts.js';
 import { latestFollowerChecksSql, latestFollowerSnapshotsSql } from './follower-queries.js';
 import { dateTimeFormatter } from './date-time-formatter.js';
 import { streamInsights, InsightAccumulator, type InsightCard } from './insights.js';
@@ -11,10 +11,11 @@ import { mergeClockActivity, type ClockActivity } from './clock-activity.js';
 import { AnalyticsWorkspace } from './analytics-workspace.js';
 import { AnalyticsReportCache } from './analytics-report-cache.js';
 import { HistoryTimeline } from './history-timeline.js';
+import { LiveStreamReportCache } from './live-stream-report-cache.js';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { serialize } from 'node:v8';
+import { ReportMemory } from './report-memory.js';
 import { statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -97,60 +98,11 @@ export class AnalyticsHistory {
     }
     return statement;
   }
-  private readonly completed = new Map<
-    string,
-    { value: Report; bytes: number; workspace?: AnalyticsWorkspace<Person>; liveRevision?: string; savedKey?: string }
-  >();
-  private completedBytes = 0;
-  private remember(
-    key: string,
-    value: Report,
-    workspace?: AnalyticsWorkspace<Person>,
-    liveRevision?: string,
-    savedKey?: string,
-  ) {
-    const limit = this.cachePolicy.maxCompletedBytes ?? 16 * 1024 * 1024,
-      bytes = serialize(value).byteLength;
-    if (bytes > limit) {
-      workspace?.dispose();
-      return;
-    }
-    const previous = this.completed.get(key);
-    if (previous) {
-      previous.workspace?.dispose();
-      this.completedBytes -= previous.bytes;
-      this.completed.delete(key);
-    }
-    while (this.completed.size >= 16 || this.completedBytes + bytes > limit) {
-      const oldest = this.completed.keys().next().value!;
-      this.completedBytes -= this.completed.get(oldest)!.bytes;
-      this.completed.get(oldest)!.workspace?.dispose();
-      this.completed.delete(oldest);
-    }
-    this.completed.set(key, {
-      value: structuredClone(value),
-      bytes,
-      ...(workspace ? { workspace } : {}),
-      ...(liveRevision ? { liveRevision } : {}),
-      ...(savedKey ? { savedKey } : {}),
-    });
-    this.completedBytes += bytes;
+  private readonly completed: ReportMemory<Report, AnalyticsWorkspace<Person>>;
+  get completedBytes() {
+    return this.completed.bytes;
   }
-  private projections = new Map<string, { value: Report; bytes: number }>();
-  private projectionBytes = 0;
-  private rememberProjection(key: string, value: Report) {
-    const bytes = serialize(value).byteLength;
-    if (bytes > 4 * 1024 * 1024) return;
-    this.projectionBytes -= this.projections.get(key)?.bytes ?? 0;
-    this.projections.delete(key);
-    while (this.projections.size >= 16 || this.projectionBytes + bytes > 8 * 1024 * 1024) {
-      const first = this.projections.keys().next().value!;
-      this.projectionBytes -= this.projections.get(first)!.bytes;
-      this.projections.delete(first);
-    }
-    this.projections.set(key, { value: structuredClone(value), bytes });
-    this.projectionBytes += bytes;
-  }
+  private readonly projections = new ReportMemory<Report>(16, 8 * 1024 * 1024, 4 * 1024 * 1024);
   private readonly jobs = new Map<
     string,
     {
@@ -180,6 +132,7 @@ export class AnalyticsHistory {
       maxReportBytes?: number;
     } = {},
   ) {
+    this.completed = new ReportMemory(16, cachePolicy.maxCompletedBytes ?? 16 * 1024 * 1024);
     db.exec(analyticsStreamCacheSchema);
     if (!db.prepare("SELECT revision FROM ui_revisions WHERE domain='analyticsPresentation'").get())
       db.transaction(() => db.exec(analyticsPresentationSchema)).immediate();
@@ -191,16 +144,12 @@ export class AnalyticsHistory {
   }
   close() {
     this.memberships.clear();
-    this.membershipBytes = 0;
     this.addresses.clear();
     this.projections.clear();
-    this.projectionBytes = 0;
     this.liveStreams.clear();
     for (const job of this.jobs.values()) job.workspace.dispose();
     this.jobs.clear();
-    for (const entry of this.completed.values()) entry.workspace?.dispose();
     this.completed.clear();
-    this.completedBytes = 0;
   }
   private page(value: Report, workspace: AnalyticsWorkspace<Person> | undefined, options: AnalyticsOptions): Report {
     // Project before cloning or crossing the worker boundary. The complete cached
@@ -287,14 +236,7 @@ export class AnalyticsHistory {
         return;
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'ANALYTICS_WORKSPACE_LIMIT') throw error;
-        const retained = [...this.completed].find(([, entry]) => entry.workspace);
-        if (retained) {
-          const [key, entry] = retained;
-          entry.workspace!.dispose();
-          this.completedBytes -= entry.bytes;
-          this.completed.delete(key);
-          continue;
-        }
+        if (this.completed.releaseWorkspace()) continue;
         const pending = [...this.jobs].find(([, job]) => job.workspace !== workspace);
         if (pending) {
           pending[1].workspace.dispose();
@@ -319,17 +261,12 @@ export class AnalyticsHistory {
   }
   private key(options: AnalyticsOptions, session: Session): string {
     const fields = {
-      ...(session.ended_at_ms === null
-        ? { liveScope: options.toMs % 60000 === 0 ? 'minute-boundary' : 'partial-minute' }
-        : {}),
+      ...((options.regularThresholdPercent ?? 80) !== 80 ? { threshold: options.regularThresholdPercent } : {}),
       format: 13,
       ...(options.membershipOnly ? { membershipOnly: true } : {}),
       members: session.members ?? null,
       from: Math.max(options.fromMs, session.started_at_ms),
-      to:
-        session.ended_at_ms === null && options.toMs >= Date.now() - 120000
-          ? 'live'
-          : Math.min(options.toMs, session.ended_at_ms ?? options.toMs),
+      to: session.ended_at_ms === null ? liveReportEnd(options.toMs) : Math.min(options.toMs, session.ended_at_ms),
       source: options.source ?? 'all',
       category: options.category ?? '',
       timezone: options.timezone ?? 'Europe/Moscow',
@@ -539,25 +476,23 @@ export class AnalyticsHistory {
     }
     return { preparing: ready < sessions.length, ready, total: sessions.length };
   }
-  private liveStreams = new Map<string, { revision: string; report: Report }>();
+  private readonly liveStreams = new LiveStreamReportCache<Report>();
+  private liveReport(options: AnalyticsOptions, session: Session, present?: (snapshot: Report) => Report) {
+    const key = session.id + ':' + this.key(options, session);
+    const revision = String(session.revision);
+    return (
+      this.liveStreams.get(key, revision, present) ??
+      this.liveStreams.set(key, revision, this.build(options, session), present)
+    );
+  }
   streamReport(options: AnalyticsOptions): Report {
     const session = this.sessions(options).find((s) => s.id === options.sessionId);
     if (!session) return audienceAnalytics(this.db, options);
-    const global = 0,
-      key = this.key(options, session),
-      revision = `${global}:${session.revision}`,
-      live = this.liveStreams.get(key),
-      cached =
-        session.ended_at_ms === null && live?.revision === revision
-          ? live.report
-          : this.cached(options, session, global);
+    if (session.ended_at_ms === null) return this.liveReport(options, session);
+    const cached = this.cached(options, session, 0);
     if (cached) return cached;
     const report = this.build(options, session);
-    this.save(options, session, global, report);
-    if (session.ended_at_ms === null) {
-      while (this.liveStreams.size >= 12) this.liveStreams.delete(this.liveStreams.keys().next().value!);
-      this.liveStreams.set(key, { revision, report });
-    }
+    this.save(options, session, 0, report);
     return report;
   }
   recordMetrics(id: string, excludedLogins: string[] | false) {
@@ -773,8 +708,7 @@ export class AnalyticsHistory {
       ? this.projection(this.sessionReport(options), options)
       : this.resolve(options, options.summaryOnly ?? false);
   }
-  private memberships = new Map<string, { people: string[]; bytes: number }>();
-  private membershipBytes = 0;
+  private readonly memberships = new ReportMemory<string[]>(8, 4 * 1024 * 1024);
   private rollingMembership(
     options: AnalyticsOptions,
     cachedOnly = false,
@@ -825,7 +759,7 @@ export class AnalyticsHistory {
       .digest('hex');
     const retained = this.memberships.get(membershipKey);
     if (retained)
-      return { preparing: false, options: { ...options, rollingCore: undefined, corePeople: retained.people } };
+      return { preparing: false, options: { ...options, rollingCore: undefined, corePeople: retained.value } };
     if (cachedOnly) return { ...analyticsMetadata(options), preparing: true };
     const corePeople: string[] = [];
     for (let offset = 0; ; offset += 100) {
@@ -841,16 +775,7 @@ export class AnalyticsHistory {
       if (!report.audiencePage || offset + 100 >= report.audiencePage.total) break;
     }
     corePeople.sort();
-    const bytes = serialize(corePeople).byteLength;
-    if (bytes <= 4 * 1024 * 1024) {
-      while (this.memberships.size >= 8 || this.membershipBytes + bytes > 4 * 1024 * 1024) {
-        const key = this.memberships.keys().next().value!;
-        this.membershipBytes -= this.memberships.get(key)!.bytes;
-        this.memberships.delete(key);
-      }
-      this.memberships.set(membershipKey, { people: corePeople, bytes });
-      this.membershipBytes += bytes;
-    }
+    this.memberships.set(membershipKey, corePeople);
     return { preparing: false, options: { ...options, rollingCore: undefined, corePeople } };
   }
   cachedStreamPreview(options: AnalyticsOptions): Report | undefined {
@@ -870,8 +795,11 @@ export class AnalyticsHistory {
       `SELECT s.id,s.started_at_ms,s.ended_at_ms,coalesce((SELECT sum(v.activity+v.money) FROM analytics_fact_versions v WHERE v.session_id=s.id OR v.session_id IN(SELECT member_id FROM session_groups WHERE group_id=s.id)),0) AS revision,(SELECT json_group_array(member_id) FROM session_groups WHERE group_id=s.id) members FROM sessions s WHERE s.id=? AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)`,
     ).get(options.sessionId) as Session | undefined;
     if (!session) return cachedOnly ? undefined : audienceAnalytics(this.db, options);
-    if (session.ended_at_ms === null)
-      return cachedOnly ? undefined : this.facts.present(this.streamReport(options), options);
+    if (session.ended_at_ms === null) {
+      if (cachedOnly) return;
+      if (session.started_at_ms >= options.toMs) return audienceAnalytics(this.db, options);
+      return this.liveReport(options, session, (report) => this.facts.present(report, options));
+    }
     const canonical = {
       ...options,
       fromMs: Math.max(options.fromMs, session.started_at_ms),
@@ -901,8 +829,7 @@ export class AnalyticsHistory {
       .digest('hex');
     const retained = this.completed.get(key);
     if (retained) {
-      this.completed.delete(key);
-      this.completed.set(key, retained);
+      this.completed.touch(key);
       return this.facts.present(retained.value, options);
     }
     const saved = this.reportCache.get(key, !cachedOnly);
@@ -910,7 +837,7 @@ export class AnalyticsHistory {
     const value = saved ?? this.facts.read(canonical, session.id, session.started_at_ms, session.ended_at_ms);
     if (!saved && (this.cachePolicy.availableBytes?.() ?? Infinity) >= 1024 * 1024 * 1024)
       this.reportCache.save(key, scope, value);
-    this.remember(key, value);
+    this.completed.set(key, value);
     return this.facts.present(value, options);
   }
   report(options: AnalyticsOptions): Report {
@@ -934,47 +861,32 @@ export class AnalyticsHistory {
       throw new Error('INVALID_ANALYTICS_FILTER');
     validateAnalyticsOptions(options);
     options = normalizeCoreOptions(options);
+    // Presentation and pagination reuse the same prepared facts and workspace.
     const {
-      panel: ap,
-      streamFrom: sf,
-      streamTo: st,
-      streamOffset: so,
-      streamLimit: sl,
-      audienceOffset: ao,
-      audienceSearch: asearch,
-      audienceSort: asort,
-      audienceCoreOnly: ac,
-      clockDay: cd,
-      clockMinute: cm,
-      clockResolution: cr,
-      clockOffset: co,
-      clockBatch: cb,
-      clockCompact: cc,
-      attendanceOnly: att,
-      ...addressOptions
+      panel: _panel,
+      streamFrom: _streamFrom,
+      streamTo: _streamTo,
+      streamOffset: _streamOffset,
+      streamLimit: _streamLimit,
+      audienceOffset: _audienceOffset,
+      audienceSearch: _audienceSearch,
+      audienceSort: _audienceSort,
+      audienceCoreOnly: _audienceCoreOnly,
+      clockDay: _clockDay,
+      clockMinute: _clockMinute,
+      clockResolution: _clockResolution,
+      clockOffset: _clockOffset,
+      clockBatch: _clockBatch,
+      clockCompact: _clockCompact,
+      attendanceOnly: _attendanceOnly,
+      ...baseOptions
     } = options;
-    void ap;
-    void sf;
-    void st;
-    void so;
-    void sl;
-    void ao;
-    void asearch;
-    void asort;
-    void ac;
-    void cd;
-    void cm;
-    void cr;
-    void co;
-    void cb;
-    void cc;
-    void att;
     const version = this.statement(
       "SELECT domain,revision FROM ui_revisions WHERE domain IN('analyticsActivity','donations','follows','analyticsPresentation') ORDER BY domain",
     ).all();
     const addressKey = JSON.stringify([
       historical,
-      addressOptions,
+      baseOptions,
       version,
       this.statement('SELECT revision FROM analytics_global_revision').get(),
     ]);
@@ -985,41 +897,6 @@ export class AnalyticsHistory {
       (end, session) => Math.max(end, session.ended_at_ms ?? options.toMs),
       options.fromMs,
     );
-    const {
-      panel,
-      streamFrom,
-      streamTo,
-      streamOffset,
-      streamLimit,
-      audienceOffset,
-      audienceSearch,
-      audienceSort,
-      audienceCoreOnly,
-      clockDay,
-      clockMinute,
-      clockResolution,
-      clockOffset,
-      clockBatch,
-      clockCompact,
-      attendanceOnly,
-      ...baseOptions
-    } = options;
-    void panel;
-    void streamFrom;
-    void streamTo;
-    void streamOffset;
-    void streamLimit;
-    void audienceOffset;
-    void audienceSearch;
-    void audienceSort;
-    void audienceCoreOnly;
-    void clockDay;
-    void clockMinute;
-    void clockResolution;
-    void clockOffset;
-    void clockBatch;
-    void clockCompact;
-    void attendanceOnly;
     const canonical = address?.canonical ?? {
       ...baseOptions,
       source: options.source ?? 'all',
@@ -1046,9 +923,13 @@ export class AnalyticsHistory {
           ]),
         )
         .digest('hex');
+    // Provider events invalidate completed pages, but should not restart a
+    // multi-step history calculation every time a new message arrives.
     const liveRevision =
       address?.liveRevision ??
-      JSON.stringify(sessions.filter((s) => s.ended_at_ms === null).map((s) => [s.id, s.revision]));
+      JSON.stringify(
+        sessions.filter((s) => s.ended_at_ms === null).map((s) => [s.id, s.revision, liveReportEnd(options.toMs)]),
+      );
     if (!address) {
       if (this.addresses.size >= 16) this.addresses.delete(this.addresses.keys().next().value!);
       this.addresses.set(addressKey, { sessions, canonical, fingerprint, liveRevision });
@@ -1061,6 +942,8 @@ export class AnalyticsHistory {
             this.statement("SELECT revision FROM ui_revisions WHERE domain='donations'").get(),
             options.panel,
             options.clockDay,
+            options.clockMinute,
+            options.clockOffset,
             options.clockResolution,
             options.clockCompact,
             options.audienceOffset,
@@ -1068,7 +951,10 @@ export class AnalyticsHistory {
             options.audienceSort,
             options.audienceCoreOnly,
             options.attendanceOnly,
-            options.streamFrom,
+            options.streamFrom ??
+              (options.panel === 'dynamics' && options.streamOffset === undefined
+                ? options.toMs - 31 * 86400000
+                : null),
             options.streamTo,
             options.streamOffset,
             options.streamLimit,
@@ -1083,7 +969,7 @@ export class AnalyticsHistory {
         });
     }
     const output = (value: Report) => {
-      if (projectionKey && !value.preparing) this.rememberProjection(projectionKey, value);
+      if (projectionKey && !value.preparing) this.projections.set(projectionKey, value);
       return value;
     };
 
@@ -1103,8 +989,7 @@ export class AnalyticsHistory {
             workspace,
             options,
           );
-        this.completed.delete(fingerprint);
-        this.completed.set(fingerprint, cached);
+        this.completed.touch(fingerprint);
         const youtube =
           options.source !== 'twitch' && options.youtubeAccount
             ? (this.statement(
@@ -1145,7 +1030,7 @@ export class AnalyticsHistory {
       // Rolling requests with unchanged effective stream bounds reuse the
       // decoded report after restart, too. Saved membership is checked on
       // every hit: durable eviction must never turn a cached page empty.
-      this.remember(fingerprint, saved, undefined, undefined, fingerprint);
+      this.completed.set(fingerprint, saved, { savedKey: fingerprint });
       const workspace = new AnalyticsWorkspace<Person>(this.db, fingerprint);
       try {
         const value = { ...saved, filters: { ...saved.filters, fromMs: options.fromMs, toMs: options.toMs } };
@@ -1185,7 +1070,7 @@ export class AnalyticsHistory {
     if (!historical && sessions.length <= 200) {
       try {
         const value = audienceAnalytics(this.db, options);
-        if (!live) this.remember(fingerprint, value);
+        if (!live) this.completed.set(fingerprint, value);
         return output(this.page(value, undefined, options));
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'ANALYTICS_RANGE_TOO_LARGE') throw error;
@@ -1193,7 +1078,10 @@ export class AnalyticsHistory {
     }
     const now = Date.now();
     this.pruneJobs(now);
-    let job = this.jobs.get(fingerprint);
+    // Distinct live cutoffs can be requested concurrently (e.g. warmer and
+    // foreground). Never continue another window's iterator on a page request.
+    const jobKey = live ? fingerprint + ':' + liveReportEnd(options.toMs) : fingerprint;
+    let job = this.jobs.get(jobKey);
     if (!job) {
       // Each browser/filter keeps its own progress, with a bounded LRU budget.
       while (this.jobs.size >= 4) {
@@ -1211,15 +1099,15 @@ export class AnalyticsHistory {
         validation,
       };
     }
-    this.jobs.delete(fingerprint);
-    this.jobs.set(fingerprint, job);
+    this.jobs.delete(jobKey);
+    this.jobs.set(jobKey, job);
     job.touchedAt = now;
     const validation = job.validation;
     let next: IteratorResult<Progress, Report>;
     try {
       next = job.iterator.next();
     } catch (error) {
-      this.jobs.delete(fingerprint);
+      this.jobs.delete(jobKey);
       job.workspace.dispose();
       throw error;
     }
@@ -1227,8 +1115,10 @@ export class AnalyticsHistory {
       return clockOnly
         ? { filters: validation.filters, ...next.value, stage: 'aggregate' }
         : { ...validation, ...next.value, stage: 'aggregate' };
-    this.jobs.delete(fingerprint);
-    next.value.clockRevision = fingerprint;
+    this.jobs.delete(jobKey);
+    next.value.clockRevision = live
+      ? createHash('sha256').update(fingerprint).update(job.liveRevision).digest('hex')
+      : fingerprint;
     try {
       const value = clockOnly
         ? this.clockResult(next.value, job.workspace, options)
@@ -1249,8 +1139,10 @@ export class AnalyticsHistory {
           .digest('hex');
         this.reportCache.save(fingerprint, scope, next.value, job.workspace, !this.background);
       }
-      this.remember(fingerprint, next.value, job.workspace, job.liveRevision);
-      return clockOnly ? value : output(value as Report);
+      this.completed.set(fingerprint, next.value, { workspace: job.workspace, liveRevision: job.liveRevision });
+      // A caller can finish its snapshot after a write. Do not publish
+      // that page under the newer revision seen by the last polling request.
+      return clockOnly || job.liveRevision !== liveRevision ? value : output(value as Report);
     } catch (error) {
       job.workspace.dispose();
       throw error;

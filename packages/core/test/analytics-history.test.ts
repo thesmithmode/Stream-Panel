@@ -7,6 +7,23 @@ import { AnalyticsWorkspace } from '../src/analytics-workspace.js';
 import { audienceAnalytics } from '../src/analytics.js';
 const base = Date.UTC(2026, 9, 1),
   minute = 60000;
+test('live stream report cache does not expose its retained report for caller mutation', (t) => {
+  const now = base + minute;
+  t.mock.method(Date, 'now', () => now);
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'live-cache', base, 'platform', base);
+    s.streamSample(id, base, 'game', 'Game', '', 11);
+    const history = (s as any).history as AnalyticsHistory;
+    const opts = { fromMs: base, toMs: base + 3 * minute, sessionId: id, ownerId: 'owner' };
+    const original = history.streamReport(opts);
+    const expectedMessages = original.summary.messages;
+    original.summary.messages = 999;
+    assert.equal(history.streamReport(opts).summary.messages, expectedMessages);
+  } finally {
+    s.close();
+  }
+});
 test('rolling roster retains more than a page of people and manual overrides without repeating report preparation', (t) => {
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);

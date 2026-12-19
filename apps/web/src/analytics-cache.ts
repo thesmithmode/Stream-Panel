@@ -87,12 +87,19 @@ function snapshotKey(profile: string, q: URLSearchParams) {
   params.sort();
   return JSON.stringify([profile, params.toString()]);
 }
+function reportRevision(profile: string, q: URLSearchParams) {
+  const session = q.get('session');
+  return getServerRevision(
+    profile,
+    session ? 'stream:' + session : q.get('_period') === 'all' ? 'liveReport' : 'report',
+  );
+}
 function key(profile: string, q: URLSearchParams) {
   return JSON.stringify([
     snapshotKey(profile, q),
     ['7', '30'].includes(q.get('_period') ?? '') ? [q.get('from'), q.get('to')] : null,
     getDataRevision(profile),
-    getServerRevision(profile, q.get('session') ? 'stream:' + q.get('session') : 'report'),
+    reportRevision(profile, q),
   ]);
 }
 export function cachedAnalytics(profile: string, q: URLSearchParams) {
@@ -163,9 +170,7 @@ export function loadAnalytics(
     snapshots.delete(snapshot);
     snapshots.set(snapshot, result);
     while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value!);
-    entry.until = getServerRevision(profile, q.get('session') ? 'stream:' + q.get('session') : 'report')
-      ? Infinity
-      : Date.now() + 60000;
+    entry.until = reportRevision(profile, q) ? Infinity : Date.now() + 60000;
     return result;
   })().catch((error) => {
     persist?.(undefined, false);

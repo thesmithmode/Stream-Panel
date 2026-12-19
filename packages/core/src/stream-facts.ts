@@ -11,6 +11,13 @@ import { audienceAnalytics, type AnalyticsOptions } from './analytics.js';
 import { timePatterns } from './time-patterns.js';
 import { latestFollowerSnapshotsSql } from './follower-queries.js';
 type Report = ReturnType<typeof audienceAnalytics>;
+/** Moving live requests share the current partial minute only. A complete
+ * minute and an explicit historical cutoff must never reuse that snapshot. */
+export function liveReportEnd(toMs: number) {
+  const now = Date.now();
+  return toMs % 60000 !== 0 && now - toMs < 1000 && toMs <= now ? 'partial:' + Math.floor(toMs / 60000) : toMs;
+}
+
 /** Durable fact projections are independent of expendable rendered responses. */
 export class StreamFacts {
   private readonly db: Database.Database;
@@ -156,11 +163,10 @@ export class StreamFacts {
     };
     const members = this.db.prepare('SELECT member_id FROM session_groups WHERE group_id=? ORDER BY member_id').all(id);
     const fields = {
-      ...(end === null ? { liveScope: q.toMs % 60000 === 0 ? 'minute-boundary' : 'partial-minute' } : {}),
       format: 7,
       members,
       from: q.fromMs,
-      to: end === null && q.toMs >= Date.now() - 120000 ? 'live' : q.toMs,
+      to: end === null ? liveReportEnd(q.toMs) : q.toMs,
       source: q.source ?? 'all',
       category: q.category ?? '',
       timezone: q.timezone ?? 'Europe/Moscow',

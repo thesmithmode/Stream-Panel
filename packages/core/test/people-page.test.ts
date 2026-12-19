@@ -151,7 +151,46 @@ test('ranked pages keep exact rubles, pending donations and distinct observed mi
       1,
     );
     assert.equal(store.personsPage('', ['custom-bot'], 0, 0, 10, 'bots', 'observed_minutes').total, 1);
+    // The overlap is one minute, and the period boundary excludes the first poll.
+    const boundary = store.personsPage('', ['custom-bot'], at + 60000, 0, 10, 'humans', 'observed_minutes');
+    assert.deepEqual(
+      boundary.items.map((person) => [person.display_name, person.observedMinutes]),
+      [['b', 1]],
+    );
+    const top = store.personsTop('observed_minutes', undefined, ['custom-bot'], 10, at + 60000);
+    assert.deepEqual(
+      top.map((person) => [person.display_name, person.observedMinutes]),
+      [['b', 1]],
+    );
     assert.throws(() => store.personsPage('', ['custom-bot'], 0, 0, 10, 'all', 'donations', 'bad'), /INVALID_CURRENCY/);
+  } finally {
+    store.close();
+  }
+});
+
+test('observed minute rankings break equal scores by display name consistently', () => {
+  const store = new StreamStore(':memory:');
+  try {
+    const at = Date.UTC(2026, 8, 24, 10);
+    const session = store.startSession('owner', 'rank ties', at, 'platform', at);
+    store.recordPoll(session, 'owner', {
+      startedAtMs: at,
+      completedAtMs: at + 59999,
+      status: 'complete',
+      userIds: ['z-viewer', 'a-viewer'],
+    });
+    store.endSession(session, at + 60000);
+
+    const page = store.personsPage('', [], 0, 0, 10, 'humans', 'observed_minutes');
+    const top = store.personsTop('observed_minutes');
+    assert.deepEqual(
+      page.items.map((person) => person.display_name),
+      ['a-viewer', 'z-viewer'],
+    );
+    assert.deepEqual(
+      top.map((person) => person.display_name),
+      ['a-viewer', 'z-viewer'],
+    );
   } finally {
     store.close();
   }
