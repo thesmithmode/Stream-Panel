@@ -422,8 +422,12 @@
           ><span class="avatar sr-only">{person.display_name.slice(0, 1).toUpperCase()}</span><span
             ><strong class={platformClass(person.sources)} class:youtube-secondary={person.youtubeSecondary}
               >{person.display_name}</strong
-            ><small class:sr-only={!person.sources?.includes(',')}>{sourcesLabel(person.sources)}</small></span
-          >{#if sortBy !== 'default'}<span class="count">{rankLabel(person)}</span>{/if}</button
+            ><small class:sr-only={sortBy === 'default' || !person.sources?.includes(',')}
+              >{sourcesLabel(person.sources)}</small
+            ></span
+          >{#if sortBy !== 'default'}<span class="count">{rankLabel(person)}</span>{:else}<span class="row-source"
+              >{sourcesLabel(person.sources)}</span
+            ><Icon name="arrow" size={16} />{/if}</button
         >{/each}
     </div>
     {#if peopleTotal > 50}<div class="people-pages" aria-label="Страницы людей">
@@ -782,9 +786,21 @@
     text-align: center;
     font-size: 12px;
   }
+  .row-source {
+    color: var(--muted);
+    max-width: 48%;
+    text-align: right;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .person-row :global(svg) {
+    flex-shrink: 0;
+    color: var(--muted);
+  }
   .people-pages button {
     min-width: 0;
-    min-height: 40px;
+    min-height: 44px;
   }
   .possible-matches {
     margin: 0.75rem 0 1rem;
@@ -819,6 +835,7 @@
   }
   .possible-match button {
     flex: none;
+    min-height: 40px;
   }
   .possible-match small {
     color: var(--muted);
@@ -982,6 +999,39 @@
     }
     .person-detail > header {
       padding-top: 4px;
+      flex-wrap: wrap;
+    }
+    .person-detail > header h2 {
+      flex-basis: 100%;
+    }
+    .people-directory .tops-tabs button {
+      min-height: 44px;
+    }
+    .person-detail .person-scroll button {
+      min-height: 44px;
+    }
+    .person-detail .person-scroll :global(.inline) {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .person-detail .person-scroll :global(.inline > *) {
+      width: 100%;
+      min-width: 0;
+    }
+    .person-detail .person-scroll :global(.donor-links form),
+    .person-detail .person-scroll :global(.person-donations form) {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .person-detail .person-scroll :global(.donor-links form > *),
+    .person-detail .person-scroll :global(.person-donations form > *) {
+      width: 100%;
+      min-width: 0;
+    }
+    .account-follow-history summary {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
     }
     .person-scroll {
       overflow: visible;

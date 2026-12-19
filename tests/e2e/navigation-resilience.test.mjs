@@ -92,7 +92,9 @@ test(
       await ranking.getByRole('button', { name: 'Viewer', exact: true }).click();
       await page.getByRole('heading', { name: 'Viewer', exact: true }).waitFor();
       await page.goBack();
-      await page.locator('.stream-kpis').waitFor();
+      await ranking.getByRole('button', { name: 'Viewer', exact: true }).waitFor();
+      assert.equal(await page.locator('.stream-kpis').count(), 1);
+      assert.equal(await page.locator('.stream-kpis > div:visible').count(), 0);
       assert.equal(await page.locator('.stream-kpis > div').filter({ hasText: 'Донаты' }).count(), 0);
       await page.goBack();
       await page.getByRole('tab', { name: 'Итоги', exact: true }).waitFor();

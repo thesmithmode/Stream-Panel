@@ -6,7 +6,8 @@
   import CategoryComparison from './CategoryComparison.svelte';
   import SectionTabs from './SectionTabs.svelte';
   import { onMount, untrack } from 'svelte';
-  import { api, money, sameResponse, mergeResponseBlocks } from './api';
+  import { api, bumpReadRevision, getProfile, money, sameResponse, mergeResponseBlocks } from './api';
+  import { cachedScreenData, screenData } from './screen-data';
   import { analyticsView, loadAnalyticsView, saveAnalyticsView } from './analytics-view';
   import Insights from './Insights.svelte';
   import Help from './Help.svelte';
@@ -143,6 +144,11 @@
         ...extra,
       }).map(([key, value]) => [key, String(value)]),
     );
+    const path = `${endpoint}?${q}`;
+    const cacheDays = endpoint === 'analytics' && requestedProfile === getProfile();
+    // A validated memory hit needs neither an IndexedDB preview nor a new write.
+    const cached = cacheDays && cachedScreenData(path, 'report');
+    if (cached) return cached;
     const key = `report-page:${JSON.stringify([scope, endpoint, extra])}`;
     const retain = viewedWrite(requestedProfile, key);
     let settled = false;
@@ -152,7 +158,10 @@
       });
     try {
       const result = await analyticsReport(
-        (signal) => api(`${endpoint}?${q}`, undefined, signal, requestedProfile),
+        (signal) =>
+          cacheDays && requestedProfile === getProfile()
+            ? screenData(path, 'report', signal)
+            : api(path, undefined, signal, requestedProfile),
         signal ?? new AbortController().signal,
       );
       retain?.(result, !signal?.aborted);
@@ -404,10 +413,11 @@
     };
     const dataChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ validated?: boolean; force?: boolean }>).detail;
+      if (!detail?.validated) bumpReadRevision(profile);
       update(!detail?.validated || detail.force === true);
     };
     const clock = () => {
-      if (period !== 'all') update(true);
+      if (liveEnd && period !== 'all' && localInput(Date.now()) !== to) update(false);
     };
     window.addEventListener('sp:clock-refresh', clock);
     window.addEventListener('sp:data-refresh', dataChanged);

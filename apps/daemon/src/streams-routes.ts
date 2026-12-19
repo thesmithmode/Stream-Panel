@@ -153,12 +153,16 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
         options.streamPreview && request.routeOptions.url === '/api/v1/analytics'
           ? await db.call('cachedStreamPreview', options)
           : undefined;
-      const result =
-        saved ??
-        (await db.call(
-          request.routeOptions.url === '/api/v1/analytics/clock' ? 'clockAudience' : 'analytics',
-          options,
-        ));
+      // A cold history can take many worker slices. Group short slices into one
+      // round trip, while still yielding the worker between calls. Never consume a
+      // stream preview here: the client displays it before requesting the full report.
+      const operation = request.routeOptions.url === '/api/v1/analytics/clock' ? 'clockAudience' : 'analytics';
+      const deadline = performance.now() + 450;
+      let result = saved ?? (await db.call(operation, options));
+      for (let step = 1; step < 8 && result.preparing && !options.streamPreview; step++) {
+        if (reply.raw.destroyed || performance.now() >= deadline) break;
+        result = await db.call(operation, options);
+      }
       if (
         request.routeOptions.url === '/api/v1/analytics/clock-summary' &&
         'clockBuckets' in result &&

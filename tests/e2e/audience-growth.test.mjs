@@ -63,6 +63,14 @@ test(
       assert.equal(await chart.locator('svg g').count(), 61);
       assert.equal(await chart.locator('.daily-bar').count(), 55);
       assert.equal(await chart.getByRole('button', { name: 'Предыдущие дни', exact: true }).count(), 0);
+      const previous = chart.getByRole('button', { name: 'Предыдущий день с эфиром' });
+      const next = chart.getByRole('button', { name: 'Следующий день с эфиром' });
+      assert.equal(await next.isDisabled(), true);
+      assert.ok((await previous.boundingBox()).height >= 44);
+      await previous.click();
+      assert.match(await chart.locator('.growth-selection').textContent(), /06\.11\.2026/);
+      await next.click();
+      assert.match(await chart.locator('.growth-selection').textContent(), /07\.11\.2026/);
       await chart.getByLabel('Источник динамики').selectOption('twitch');
       await chart.locator('svg g[data-missing="false"]').first().click();
       assert.match(await chart.locator('.growth-selection').textContent(), /Средний онлайн: 0/);
@@ -109,6 +117,17 @@ test(
       await page.waitForFunction(() => document.querySelectorAll('.audience-growth svg g').length === 61);
       await range(/14\.09\.2026–13\.11\.2026/);
       assert.equal(await chart.locator('.daily-bar').count(), 55);
+      await navigate(page, 'Обзор');
+      await page.locator('.channel-metrics').waitFor();
+      const windows = [];
+      page.on('request', (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === '/api/v1/analytics' && url.searchParams.has('streamFrom')) windows.push(url.search);
+      });
+      await navigate(page, 'Аналитика');
+      await range(/14\.09\.2026–13\.11\.2026/);
+      assert.equal(await chart.locator('.daily-bar').count(), 55);
+      assert.equal(windows.length, 0, 'returning to a validated date window reuses its complete series');
       await page.route('**/api/v1/analytics?*', async (route) => {
         const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } }),
           data = await response.json();
@@ -132,6 +151,7 @@ test(
       await page.waitForFunction(
         () => document.querySelectorAll('.audience-growth svg g')[50]?.getAttribute('data-missing') === 'true',
       );
+      assert.ok(windows.length > 0, 'an explicit refresh revalidates the series');
       assert.equal(await chart.locator('g[data-missing="true"] .daily-bar').count(), 0);
       await page.unrouteAll({ behavior: 'wait' });
       await chart.locator('svg g[data-missing="false"]').first().focus();

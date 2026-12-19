@@ -14,7 +14,7 @@
 >
 {#if open}
   <section {id} class="integration-guide" aria-label={`Подключение ${provider}`}>
-    <p class="small">Сначала выберите профиль слева снизу. Подключайте аккаунт его владельца.</p>
+    <p class="small">Проверьте выбранный профиль и подключите аккаунт его владельца.</p>
     <ol>
       {#if provider === 'Twitch'}
         <li

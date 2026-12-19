@@ -51,10 +51,22 @@ test(
       await page.getByRole('button', { name: 'Донаты', exact: true }).click();
       const donations = page.getByRole('region', { name: 'Все донаты' });
       await page.getByText('Загружаем донаты…', { exact: true }).waitFor();
+      assert.equal(await donations.getAttribute('aria-busy'), 'true');
       assert.equal(await donations.locator('header h2 span').count(), 0, 'unknown count stays hidden while loading');
       await donations.getByText('Donation 0', { exact: true }).waitFor();
+      assert.equal(await donations.getAttribute('aria-busy'), 'false');
       assert.equal(await donations.locator('header h2 span').textContent(), '12');
       assert.equal(await donations.locator('[data-donation-id]').count(), 10);
+      const pager = donations.locator('.donation-list > .actions'),
+        pagerButtons = await pager.getByRole('button').all();
+      for (const button of pagerButtons) {
+        const box = await button.boundingBox();
+        assert.ok(box && box.height >= 44, 'mobile pagination controls have a 44px touch target');
+      }
+      assert.ok(
+        await donations.evaluate((element) => element.scrollWidth <= element.clientWidth),
+        'donation list fits the mobile viewport without horizontal scrolling',
+      );
 
       let failPage = true;
       await page.route('**/api/v1/donations?*', async (route) => {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Session } from './api';
-  import { money } from './api';
+  import { money, num } from './format';
   import { formatDuration } from './duration';
   import { sessionGroup } from './session-group';
   import { compactStreamRange as streamRange } from './stream-time';
@@ -67,6 +67,12 @@
     selecting = true;
     selected = checked ? [...selected, { id, kind, ended_at_ms }] : selected.filter((s) => s.id !== id);
   }
+  const lastPair = $derived(
+    sessions
+      .filter((s) => s.ended_at_ms !== null)
+      .slice(0, 2)
+      .reverse(),
+  );
   function selection() {
     selecting = !choosing;
     if (!selecting) selected = [];
@@ -75,7 +81,16 @@
 
 <section class="stream-history" aria-label="История стримов">
   <div class="history-toolbar"
-    ><span>История эфиров</span><button class="text-button" aria-pressed={choosing} onclick={selection}
+    >{#if mode !== 'calendar' && page === 0 && lastPair.length === 2 && !choosing}
+      <button
+        class="text-button compare-latest"
+        disabled={busy || pending}
+        onclick={() => {
+          selected = lastPair.map(({ id, kind, ended_at_ms }) => ({ id, kind, ended_at_ms }));
+          oncompare();
+        }}>Сравнить два последних</button
+      >
+    {:else}<span>История эфиров</span>{/if}<button class="text-button" aria-pressed={choosing} onclick={selection}
       >{choosing ? 'Отмена' : 'Выбрать'}</button
     ></div
   >
@@ -141,9 +156,10 @@
     {@const durationMs = session.durationMs ?? (session.ended_at_ms ?? Date.now()) - session.started_at_ms}
     {@const platforms =
       session.platforms?.map((p) => (p === 'twitch' ? 'Twitch' : 'YouTube')).join(' · ') || 'Источник неизвестен'}
-    {@const average =
-      (session.viewerKnownMean ?? session.viewerMean)?.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) ?? '—'}
-    {@const peak = (session.viewerKnownPeak ?? session.viewerPeak)?.toLocaleString('ru-RU') ?? '—'}
+    {@const mean = session.viewerKnownMean ?? session.viewerMean}
+    {@const average = mean == null ? '—' : num(mean)}
+    {@const maximum = session.viewerKnownPeak ?? session.viewerPeak}
+    {@const peak = maximum == null ? '—' : num(maximum, 0)}
     {@const donations =
       Object.entries(session.donationTotals ?? {})
         .map(([c, a]) => money(a, c))
@@ -271,6 +287,25 @@
 </section>
 
 <style>
+  .stream-card:not(:has(details[open])) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 166px;
+  }
+  .history-toolbar button {
+    min-height: 44px;
+  }
+  .history-toolbar .compare-latest {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .stream-card .stream-selection {
+    min-height: 44px;
+    margin: 0;
+  }
+  .stream-selection input {
+    height: 19px;
+    width: 19px;
+  }
   .selection-toolbar {
     border: 1px solid var(--border);
     background: var(--surface);
@@ -391,7 +426,7 @@
   }
   .history-row .stream-selection {
     margin: 0;
-    min-width: 24px;
+    min-width: 44px;
     min-height: 44px;
     justify-content: center;
   }
@@ -423,6 +458,69 @@
     }
     .line-duration {
       text-align: left;
+    }
+  }
+  @media (max-width: 720px) {
+    .stream-history .history-toolbar {
+      margin: 2px 0;
+    }
+    .history-toolbar {
+      gap: 8px;
+    }
+    .history-toolbar .text-button {
+      font-size: clamp(13px, 3.55vw, 15px);
+    }
+    .history-pages {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .history-pages span {
+      grid-column: 1/-1;
+      grid-row: 1;
+      text-align: center;
+    }
+    .history-pages button {
+      min-height: 44px;
+      padding-inline: 4px;
+    }
+    .selection-toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 4;
+    }
+    .stream-card .stream-card-metrics {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px 5px;
+    }
+    .stream-card .stream-card-metrics > div {
+      grid-column: span 2;
+    }
+    .stream-card .stream-card-metrics > div:nth-child(3) {
+      border-top: 0;
+      padding: 0;
+    }
+    .stream-card .stream-card-metrics > div:nth-child(n + 4) {
+      grid-column: span 3;
+    }
+    .stream-card .stream-card-metrics dt {
+      font-size: clamp(11px, 3.1vw, 13px);
+    }
+    .stream-card .stream-card-metrics dd {
+      font-size: clamp(14px, 4vw, 16px);
+    }
+    .stream-card .stream-card-metrics > div:nth-child(-n + 3) {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .stream-card .stream-card-metrics > div:nth-child(4) dd {
+      color: var(--teal);
+    }
+  }
+  @media (max-height: 520px) {
+    .selection-toolbar {
+      position: static;
     }
   }
 </style>

@@ -767,7 +767,7 @@
       padding: 0 12px 4px;
     }
     .phone-donation-sort button {
-      min-height: 36px;
+      min-height: 44px;
       font-size: 12px;
     }
     .phone-donation-sort button[aria-pressed='true'] {

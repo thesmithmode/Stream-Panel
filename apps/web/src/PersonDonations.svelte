@@ -101,7 +101,7 @@
   const value = (row: Donation) => (/^\d+$/.test(row.amountMinor) ? donationMoney(row) : 'Сумма неизвестна');
 </script>
 
-<section aria-label="Донаты человека">
+<section class="person-donations" aria-label="Донаты человека" aria-busy={loading}>
   <h3>Донаты · {total}</h3>
   {#if error}<p role="alert">{error}</p>{/if}{#if conflict}<button
       class="outline"
@@ -165,6 +165,10 @@
 <style>
   section {
     margin: 1rem 0;
+    min-width: 0;
+  }
+  article {
+    min-width: 0;
   }
   form {
     display: flex;
@@ -183,6 +187,11 @@
     justify-content: space-between;
     flex-wrap: wrap;
   }
+  .donation-heading > strong {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   .donation-message {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -191,9 +200,32 @@
     margin: 0.4rem 0.4rem 0.4rem 0;
   }
   .pagination {
-    display: flex;
-    gap: 0.6rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 0.5rem;
     align-items: center;
-    flex-wrap: wrap;
+    margin-block: 0.75rem;
+  }
+  .pagination > button {
+    min-width: 44px;
+    min-height: 44px;
+    margin: 0;
+    padding-inline: 8px;
+    white-space: normal;
+  }
+  .pagination > button:last-child {
+    justify-self: end;
+  }
+  .pagination > span {
+    white-space: nowrap;
+    text-align: center;
+  }
+  @media (max-width: 380px) {
+    .pagination {
+      column-gap: 4px;
+    }
+    .pagination > span {
+      font-size: 11px;
+    }
   }
 </style>
