@@ -17,8 +17,14 @@
     message = $state(''),
     error = $state('');
   let saved: Record<string, unknown> = {};
+  let loadAttempt = $state(0),
+    loadError = $state('');
   $effect(() => {
+    loadAttempt;
     rules = null;
+    loadError = '';
+    error = '';
+    message = '';
     let cancelled = false;
     void api<Record<string, unknown>>('settings', undefined, undefined, profile)
       .then((value) => {
@@ -28,7 +34,7 @@
         }
       })
       .catch((e) => {
-        if (!cancelled) error = e.message;
+        if (!cancelled) loadError = e.message;
       });
     return () => {
       cancelled = true;
@@ -151,7 +157,13 @@
         >
       </fieldset>
       <button class="primary" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'}</button>
-    </form>{:else}<p class="settings-body" role="status">Загружаем настройки…</p>{/if}
+    </form>
+  {:else if loadError}
+    <div class="settings-body">
+      <p class="notice error" role="alert">{loadError}</p>
+      <button class="outline" onclick={() => loadAttempt++}>Повторить загрузку</button>
+    </div>
+  {:else}<p class="settings-body" role="status">Загружаем настройки…</p>{/if}
   {#if message}<p class="settings-body" role="status">{message}</p>{/if}{#if error}<p
       class="settings-body notice error"
       role="alert">{error}</p

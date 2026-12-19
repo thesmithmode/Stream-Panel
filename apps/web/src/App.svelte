@@ -101,6 +101,17 @@
   const inCalendar = () => tab === 'sessions' && historyMode === 'calendar';
   let selectedSessions = $state<Pick<Session, 'id' | 'ended_at_ms' | 'kind'>[]>([]);
   let comparison = $state<string[]>([]);
+  $effect(() => {
+    if (tab !== 'sessions' || comparison.length) return;
+    const selection = history.state?.streamSelection;
+    if (selection?.url !== location.search || selection.profile !== profile) return;
+    // Back restores the pre-comparison selection. Keep that entry in sync
+    // when the user then changes or cancels it.
+    history.replaceState(
+      { ...history.state, streamSelection: { ...selection, items: $state.snapshot(selectedSessions) } },
+      '',
+    );
+  });
   let epoch = 0;
   let scopeReady = $state(false),
     connectionLost = $state(false),
@@ -473,11 +484,11 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
     void action(async () => {}, false);
   }
-  function loadHistoryScope(keepMonth = false) {
+  function loadHistoryScope(keepMonth = false, replace = false) {
     epoch++;
     if (!keepMonth) calendarDays = null;
     clearScope(false, true);
-    saveRoute();
+    saveRoute(replace);
     void action(async () => {}, false);
   }
   function setHistoryMode(mode: HistoryMode) {
@@ -519,9 +530,7 @@
     }
     if (comparison.length) {
       comparison = [];
-      saveRoute(true);
-      historyPending = true;
-      void action(async () => {}, false);
+      loadHistoryScope(false, true);
       return;
     }
     // A direct link has no in-app predecessor. Return to its natural parent.

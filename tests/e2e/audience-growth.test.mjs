@@ -53,9 +53,14 @@ test(
         await ready();
         assert.match(await chart.locator('.growth-range').textContent(), expected);
       };
-      await setFilter(page, 'Период аналитики', 'all');
-      await page.waitForFunction(() => document.querySelectorAll('.audience-growth svg g').length === 61);
-      await range(/14\.09\.2026–13\.11\.2026/);
+      const fullRange = async () => {
+        await page.waitForFunction(() => document.querySelectorAll('.audience-growth svg g').length === 61, null, {
+          polling: 100,
+          timeout: 30000,
+        });
+        await range(/14\.09\.2026–13\.11\.2026/);
+      };
+      await fullRange();
       assert.equal(
         await chart.getByRole('button', { name: 'Весь период', exact: true }).getAttribute('aria-pressed'),
         'true',
@@ -114,8 +119,7 @@ test(
       );
       assert.ok((await chart.locator('svg g').count()) <= 8);
       await setFilter(page, 'Период аналитики', 'all');
-      await page.waitForFunction(() => document.querySelectorAll('.audience-growth svg g').length === 61);
-      await range(/14\.09\.2026–13\.11\.2026/);
+      await fullRange();
       assert.equal(await chart.locator('.daily-bar').count(), 55);
       await navigate(page, 'Обзор');
       await page.locator('.channel-metrics').waitFor();
