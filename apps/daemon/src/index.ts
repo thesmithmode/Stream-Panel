@@ -119,14 +119,24 @@ const collectorStartup = createCollectorStartup({
   onStarted: () => {
     // Promotion can clear maintenance between scheduler ticks; recheck backup immediately.
     void runBackup();
+    stopAnalyticsWarming = startAnalyticsWarmer(
+      () => hosted.runtimes.values(),
+      () => !closing && collectorStartup.started,
+      () => console.error('Historical analytics preparation failed'),
+    );
+    stopDonationFx = startDonationFx(
+      () => hosted.runtimes.values(),
+      () => !closing && collectorStartup.started,
+      () => console.error('CBR rates unavailable; donations preserved, historical conversion will retry'),
+    );
+    stopEventRetention = startEventRetention(
+      () => hosted.runtimes.values(),
+      () => !closing && collectorStartup.started,
+      () => console.error('Recent event cleanup failed'),
+    );
   },
   onError: (error) => console.error('Collector startup failed; will retry', error),
 });
-await runInitialCollectorAttempt(
-  collectorStartup.attempt,
-  () => collectorStartup.started,
-  () => void runBackup(),
-);
 // Check persisted due time and retry backoff; collecting platforms is independent.
 const backupTimer = setInterval(() => {
   if (!closing) void runBackup();
@@ -144,21 +154,9 @@ const heartbeatTimer = setInterval(() => {
         .call('collectionLifecycle', 'heartbeat', Date.now())
         .catch(() => console.error('Collector heartbeat failed'));
 }, 30000);
-const stopAnalyticsWarming = startAnalyticsWarmer(
-  () => hosted.runtimes.values(),
-  () => !closing && collectorStartup.started,
-  () => console.error('Historical analytics preparation failed'),
-);
-const stopDonationFx = startDonationFx(
-  () => hosted.runtimes.values(),
-  () => !closing && collectorStartup.started,
-  () => console.error('CBR rates unavailable; donations preserved, historical conversion will retry'),
-);
-const stopEventRetention = startEventRetention(
-  () => hosted.runtimes.values(),
-  () => !closing && collectorStartup.started,
-  () => console.error('Recent event cleanup failed'),
-);
+let stopAnalyticsWarming = () => {},
+  stopDonationFx = () => {},
+  stopEventRetention = () => {};
 const timer = setInterval(() => void collectorStartup.attempt(), 2000);
 const shutdown = async (code = 0) => {
   if (closing) return;
@@ -193,6 +191,14 @@ for (const runtime of hosted.runtimes.values())
   });
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => void shutdown());
+
+await runInitialCollectorAttempt(
+  collectorStartup.attempt,
+  () => collectorStartup.started,
+  () => {
+    if (!closing) void runBackup();
+  },
+);
 
 // Readiness includes installed signal handlers, so immediate shutdown closes SQLite.
 console.log(`Stream Panel server listening on ${network.bindHost}:${port}`);

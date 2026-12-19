@@ -260,6 +260,7 @@ test(
       c = start(dir, port, { STREAM_PANEL_BACKUP_KEY_FILE: join(dir, 'missing-private-key') });
       await c.ready();
       assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+      await c.diagnostics(/Backup failed; see protected status/);
       c.child.kill('SIGTERM');
       const result = await c.exit;
       assert.equal(result.code, 0);
@@ -695,3 +696,41 @@ test(
     }
   },
 );
+
+test('shutdown deadline covers a stalled initial collector start', { timeout: 20000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-initial-stall-'));
+  let server;
+  try {
+    const preload = `
+      import {isMainThread} from 'node:worker_threads';
+      if (isMainThread) {
+        const { StoreClient } = await import(${JSON.stringify(new URL('../../dist/apps/daemon/src/db.js', import.meta.url).href)});
+        const call = StoreClient.prototype.call;
+        StoreClient.prototype.call = function(...args) {
+          if (args[0]==='collectionLifecycle' && args[1]==='start') {
+            console.error('fixture: initial collector start pending');
+            return new Promise(()=>{});
+          }
+          return call.apply(this,args);
+        };
+        const schedule = globalThis.setTimeout;
+        globalThis.setTimeout = (fn, delay, ...args) =>
+          schedule(fn, delay === 10000 ? 200 : delay, ...args);
+      }
+    `;
+    server = start(dir, await freePort(), {}, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
+    await server.diagnostics(/fixture: initial collector start pending/);
+    server.child.kill('SIGTERM');
+    const watchdog = setTimeout(() => server.child.kill('SIGKILL'), 3000);
+    const result = await server.exit;
+    clearTimeout(watchdog);
+    assert.equal(result.signal, null, 'shutdown handlers must already be installed');
+    assert.equal(result.code, 1, 'stalled startup must report incomplete shutdown');
+  } finally {
+    if (server) {
+      server.child.kill('SIGKILL');
+      await server.exit;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
