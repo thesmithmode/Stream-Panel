@@ -98,6 +98,7 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
             (field === 'streamLimit' && Number(q[field]) > 100))
         )
           throw Error('INVALID_ANALYTICS_FILTER');
+      const now = Date.now();
       const options: AnalyticsOptions = {
         rollingCore: true,
         coreWindowDays: defaults.coreWindowDays,
@@ -112,7 +113,8 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
         ...(string(q.mode) === 'summary' ? { summaryOnly: true } : {}),
         ...(string(q.insights) === '1' ? { includeInsights: true } : {}),
         fromMs: sessionId ? 0 : Number(q.from),
-        toMs: sessionId ? Date.now() : Math.min(Number(q.to), Date.now()),
+        toMs: sessionId ? now : Math.min(Number(q.to), now),
+        ...(sessionId || Number(q.to) > now ? { movingEnd: true } : {}),
         source,
         category: string(q.category),
         ...(q.audienceOffset === undefined ? {} : { audienceOffset: Number(q.audienceOffset) }),

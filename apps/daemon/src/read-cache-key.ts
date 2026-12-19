@@ -19,7 +19,15 @@ export function readCacheKey(method: string, args: unknown[], now = Date.now()):
   if (method === 'donationPeriodTotals') key.push(Math.floor(now / READ_CACHE_TTL_MS));
   if ((method === 'analytics' || method === 'clockAudience') && args[0] && typeof args[0] === 'object') {
     const options = args[0] as Record<string, unknown>;
-    key[0] = { ...normalizeCoreOptions(options), toMs: moving(options.toMs) };
+    // Only the route knows whether the cutoff advances. A fixed endpoint can
+    // be just milliseconds behind now, including a completed minute.
+    key[0] = {
+      ...normalizeCoreOptions(options),
+      toMs:
+        options.movingEnd && typeof options.toMs === 'number'
+          ? { tick: Math.floor(options.toMs / READ_CACHE_TTL_MS) }
+          : options.toMs,
+    };
   }
   if (method === 'persons' || method === 'personsPage') key[2] = rolling(args[2]);
   if (method === 'personsTop') key[4] = rolling(args[4]);
