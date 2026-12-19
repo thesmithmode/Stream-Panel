@@ -35,15 +35,16 @@ class WatchdogTests(unittest.TestCase):
   self.assertEqual(self.run_once(snapshot(live_at=NOW-MIN),healthy=False),'restart')
   self.assertEqual(self.restarts,[NOW])
  def test_alive_but_not_collecting_restarts(self):
-  self.assertEqual(self.run_once(snapshot(live_at=NOW-5*MIN)),'restart')
-  self.run_once(snapshot(live_at=NOW-MIN,heartbeat_at=NOW-3*MIN),now=NOW+16*MIN)
-  self.assertEqual(self.restarts,[NOW,NOW+16*MIN])
- def test_youtube_has_bounded_observation_grace(self):
+  self.assertEqual(self.run_once(snapshot(live_at=NOW-5*MIN)),'ok')
+  self.assertEqual(self.run_once(snapshot(live_at=NOW-MIN,heartbeat_at=NOW-3*MIN),now=NOW+16*MIN),'restart')
+  self.assertEqual(self.restarts,[NOW+16*MIN])
+ def test_stale_youtube_observation_is_diagnostic_not_service_restart(self):
   snap=snapshot(live_at=NOW-5*MIN)
   snap['profiles']['ruslan']['live'][0]['platform']='youtube'
   self.assertEqual(self.run_once(snap),'ok')
   snap['profiles']['ruslan']['live'][0]['observedAt']=NOW-11*MIN
-  self.assertEqual(self.run_once(snap),'restart')
+  self.assertEqual(self.run_once(snap),'ok')
+  self.assertEqual(self.restarts,[])
  def test_stopped_collectors_and_inactive_service_restart(self):
   self.assertEqual(self.run_once(snapshot(live_at=NOW-MIN,running=False)),'restart')
   self.assertEqual(self.run_once(snapshot(live_at=NOW-MIN),now=NOW+20*MIN,started=None),'restart')

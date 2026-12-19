@@ -3,6 +3,7 @@
   import { setServerVersions, bumpReadRevision, getAuthorizationRevision, getDataRevision } from './api';
   import { clearAnalyticsCache } from './analytics-cache';
   import DonationTotal from './DonationTotal.svelte';
+  import ComparisonPanel from './ComparisonPanel.svelte';
   import StreamHistory from './StreamHistory.svelte';
   import PeriodSelect from './PeriodSelect.svelte';
   import { onMount, tick } from 'svelte';
@@ -98,7 +99,8 @@
   let historyError = $state(false);
   const calendarMonth = $derived(calendarDay.slice(0, 7));
   const inCalendar = () => tab === 'sessions' && historyMode === 'calendar';
-  let selectedSessions = $state<string[]>([]);
+  let selectedSessions = $state<Pick<Session, 'id' | 'ended_at_ms' | 'kind'>[]>([]);
+  let comparison = $state<string[]>([]);
   let epoch = 0;
   let scopeReady = $state(false),
     connectionLost = $state(false),
@@ -134,7 +136,7 @@
       section: routeSection,
       returnTo,
       period: tab === 'people' ? peoplePeriod : undefined,
-      ...(tab === 'sessions' ? { historyMode, page: sessionPage } : {}),
+      ...(tab === 'sessions' ? { historyMode, page: sessionPage, compare: comparison } : {}),
       ...(inCalendar() ? { month: calendarMonth, day: calendarDay } : {}),
     });
     saveNavigation(url, replace);
@@ -147,7 +149,10 @@
     if (!keepHistoryMounted) calendarDays = null;
     changes = null;
     lastSuccessfulRefresh = null;
-    selectedSessions = [];
+    if (!keepHistoryMounted) {
+      selectedSessions = [];
+      comparison = [];
+    }
     if (resetPage) sessionPage = 0;
     refreshTask?.controller.abort();
     busy = false;
@@ -218,6 +223,11 @@
     setProfile(selected);
     profile = selected;
     clearScope(false);
+    if (!denied && tab === 'sessions') {
+      comparison = route.compare ?? [];
+      const selection = history.state?.streamSelection;
+      if (selection?.url === location.search && selection.profile === profile) selectedSessions = selection.items;
+    }
   }
   function reportFailure(e: unknown) {
     if (e instanceof ConnectionError) {
@@ -325,7 +335,8 @@
       const previous = changes,
         changed =
           !previous ||
-          screenVersion(tab as View, sessionFilter, previous) !== screenVersion(tab as View, sessionFilter, next);
+          screenVersion(tab as View, sessionFilter, previous, peoplePeriod) !==
+            screenVersion(tab as View, sessionFilter, next, peoplePeriod);
       const connectionsChanged = !previous || previous.connectionRevision !== next.connectionRevision;
       const subscribersChanged =
         !previous ||
@@ -391,7 +402,12 @@
         historyPending = false;
         historyError = values.sessions === null || (calendar && values.calendar === null);
       }
-      selectedSessions = selectedSessions.filter((id) => sessions.some((s) => s.id === id));
+      if (history && selectedSessions.length && values.sessions) {
+        selectedSessions = selectedSessions.map((item) => {
+          const session = sessions.find((s) => s.id === item.id);
+          return session ? { id: session.id, ended_at_ms: session.ended_at_ms, kind: session.kind } : item;
+        });
+      }
       if (values.summary && (previous || !scopeReady || JSON.stringify(values.summary) !== JSON.stringify(summary)))
         summary = values.summary;
       scopeReady = true;
@@ -497,6 +513,11 @@
       history.back();
       return;
     }
+    if (comparison.length) {
+      comparison = [];
+      saveRoute(true);
+      return;
+    }
     // A direct link has no in-app predecessor. Return to its natural parent.
     if (tab === 'people' && personId) {
       personId = '';
@@ -517,8 +538,20 @@
     routeSection = section;
     saveRoute();
   }
+  function compareSelected() {
+    history.replaceState(
+      {
+        ...history.state,
+        streamSelection: { url: location.search, profile, items: $state.snapshot(selectedSessions) },
+      },
+      '',
+    );
+    comparison = selectedSessions.map((s) => s.id);
+    saveRoute();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
   async function mergeSelected() {
-    const ids = [...selectedSessions],
+    const ids = selectedSessions.map((s) => s.id),
       current = epoch;
     if (
       !(await confirmAction(
@@ -1021,6 +1054,19 @@
               }}
               onChange={() => refresh(true)}
             />
+          {:else if tab === 'sessions' && comparison.length}
+            <ComparisonPanel
+              ids={comparison}
+              onbase={(id) => {
+                comparison = [id, ...comparison.filter((other) => other !== id)];
+                saveRoute(true);
+              }}
+              onopen={(id) => {
+                sessionFilter = id;
+                navigate('stream');
+              }}
+              onclose={goBack}
+            />
           {:else if tab === 'sessions'}
             <DonationTotal open={() => navigate('donations')} />
             <StreamHistory
@@ -1044,6 +1090,7 @@
                 sessionFilter = id;
                 navigate('stream');
               }}
+              oncompare={compareSelected}
               onmerge={() => action(mergeSelected)}
               onunmerge={(id) => void action(() => unmergeSession(id))}
               ondelete={(id) =>
@@ -1057,6 +1104,7 @@
                   )
                     return;
                   await api(`sessions/${id}/delete`, {});
+                  selectedSessions = selectedSessions.filter((s) => s.id !== id);
                 })}
               validUrl={isConfirmedPlatformUrl}
             />

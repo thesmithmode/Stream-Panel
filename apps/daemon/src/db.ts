@@ -199,16 +199,18 @@ export class StoreClient {
     if (
       this.lane === 'facts' &&
       this.path !== ':memory:' &&
-      [
-        'analytics',
-        'insights',
-        'clockAudience',
-        'warmAnalytics',
-        'advanceAnalytics',
-        'channelOverview',
-        'followerChanges',
-        'followingAnalytics',
-      ].includes(method)
+      ((method === 'personsPage' && args[6] && args[6] !== 'default') ||
+        [
+          'analytics',
+          'compareSessions',
+          'insights',
+          'clockAudience',
+          'warmAnalytics',
+          'advanceAnalytics',
+          'channelOverview',
+          'followerChanges',
+          'followingAnalytics',
+        ].includes(method))
     ) {
       const analytics = await this.analyticalClient();
       return analytics.call(...request);

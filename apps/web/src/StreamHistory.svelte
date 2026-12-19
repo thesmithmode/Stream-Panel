@@ -26,12 +26,13 @@
     onpage,
     onopen,
     onmerge,
+    oncompare,
     onunmerge,
     ondelete,
     validUrl,
   }: {
     sessions: Session[];
-    selected?: string[];
+    selected?: Pick<Session, 'id' | 'kind' | 'ended_at_ms'>[];
     busy?: boolean;
     page: number;
     mode: HistoryMode;
@@ -45,6 +46,7 @@
     onpage: (page: number) => void;
     onopen: (id: string) => void;
     onmerge: () => Promise<void>;
+    oncompare: () => void;
     onunmerge: (id: string) => void;
     ondelete: (id: string) => void;
     validUrl: (entry: { platform: string; url: string }) => boolean;
@@ -59,19 +61,22 @@
   const fullDate = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'long' });
   const metrics = ['Длительность', 'Средние зрители', 'Пик зрителей', 'Донаты', 'Сообщения'];
   let selecting = $state(false);
-  function toggle(id: string, checked: boolean) {
-    selected = checked ? [...selected, id] : selected.filter((s) => s !== id);
+  const active = $derived(selected.some((s) => s.ended_at_ms === null));
+  const choosing = $derived(selecting || selected.length > 0);
+  function toggle({ id, kind, ended_at_ms }: Session, checked: boolean) {
+    selecting = true;
+    selected = checked ? [...selected, { id, kind, ended_at_ms }] : selected.filter((s) => s.id !== id);
   }
   function selection() {
-    selecting = !selecting;
+    selecting = !choosing;
     if (!selecting) selected = [];
   }
 </script>
 
 <section class="stream-history" aria-label="История стримов">
   <div class="history-toolbar"
-    ><span>История эфиров</span><button class="text-button" aria-pressed={selecting} onclick={selection}
-      >{selecting ? 'Отмена' : 'Выбрать'}</button
+    ><span>История эфиров</span><button class="text-button" aria-pressed={choosing} onclick={selection}
+      >{choosing ? 'Отмена' : 'Выбрать'}</button
     ></div
   >
   <div class="history-modes" role="group" aria-label="Вид истории эфиров">
@@ -83,10 +88,21 @@
     <StreamCalendar day={calendarDay} counts={calendarDays} {onday} />
     <h2 class="history-date">Эфиры за {fullDate.format(Date.parse(calendarDay + 'T00:00:00Z'))}</h2>
   {/if}
-  {#if selecting}<div class="selection-toolbar"
-      ><span>Выбрано: {selected.length}</span><button
+  {#if choosing}<div class="selection-toolbar"
+      ><span>Выбрано: {selected.length}</span>
+      <button
         class="primary"
-        disabled={busy || selected.length < 2}
+        disabled={busy || selected.length < 2 || selected.length > 4 || active}
+        onclick={oncompare}>Сравнить</button
+      >
+      <Help
+        id="compare-help"
+        label="О сравнении эфиров"
+        text="Выберите от двух до четырёх завершённых эфиров. Сравнение ведётся с первым выбранным эфиром. Его можно сменить в таблице."
+      />
+      <button
+        class="outline"
+        disabled={busy || selected.length < 2 || selected.some((s) => s.kind !== 'platform')}
         onclick={async () => {
           await onmerge();
           if (!selected.length) selecting = false;
@@ -180,13 +196,13 @@
           {/if}
         {/if}</a
       >
-      {#if selecting && session.kind === 'platform'}<label class="stream-selection"
+      {#if choosing && (session.kind === 'platform' || session.ended_at_ms !== null)}<label class="stream-selection"
           ><input
             type="checkbox"
             aria-label="Выбрать стрим"
-            checked={selected.includes(session.id)}
+            checked={selected.some((s) => s.id === session.id)}
             disabled={busy}
-            onchange={(event) => toggle(session.id, event.currentTarget.checked)}
+            onchange={(event) => toggle(session, event.currentTarget.checked)}
           />{#if mode !== 'list'}Выбрать{/if}</label
         >{/if}
       <ActionMenu variant="stream-actions" label={`Действия: ${session.primaryTitle || 'стрим'}`} title="Детали эфира"

@@ -1,3 +1,4 @@
+import { compareStreams, type ComparisonSettings } from './stream-comparison.js';
 import { SupplementaryChat } from './supplementary-chat.js';
 import { DonationFx, type CbrRate } from './donation-fx.js';
 import { CurrentChatQueries } from './current-chat.js';
@@ -123,6 +124,23 @@ export class StreamStore {
       limit,
       this.queries.botJson(excludedBotLogins),
       range,
+    );
+  }
+  compareSessions(ids: string[], settings: ComparisonSettings = {}) {
+    if (
+      !Array.isArray(ids) ||
+      ids.length < 2 ||
+      ids.length > 4 ||
+      ids.some((id) => typeof id !== 'string' || !id || id.length > 256)
+    )
+      throw Error('INVALID_SESSION_COMPARISON');
+    const roots = ids.map((id) => this.groups.root(id));
+    if (new Set(roots).size !== ids.length) throw Error('INVALID_SESSION_COMPARISON');
+    return compareStreams(
+      this.history,
+      roots,
+      this.streams.sessions(roots, 0, 4, this.botJson(settings.excludedLogins)),
+      settings,
     );
   }
   mergeSessions(ids: string[]) {
@@ -360,6 +378,9 @@ export class StreamStore {
   candidatePersons(name: string) {
     return this.links.candidatePersons(name);
   }
+  personMatches(personId: string) {
+    return this.links.personMatches(personId);
+  }
   eventCount(personId?: string) {
     return this.links.eventCount(personId);
   }
@@ -397,8 +418,10 @@ export class StreamStore {
     offset = 0,
     limit = 50,
     botFilter = 'humans',
+    by = 'default',
+    currency = 'RUB',
   ) {
-    const page = this.queries.personsPage(search, excludedBotLogins, fromMs, offset, limit, botFilter);
+    const page = this.queries.personsPage(search, excludedBotLogins, fromMs, offset, limit, botFilter, by, currency);
     return {
       ...page,
       items: new SupplementaryChat(this.db).decorate(
@@ -640,6 +663,9 @@ export class StreamStore {
   }
   pendingExchangeDates(now: number) {
     return new DonationFx(this.db).pendingDates(now);
+  }
+  deferExchangeDate(day: string, now: number) {
+    return new DonationFx(this.db).defer(day, now);
   }
   saveExchangeRates(day: string, effectiveDay: string, rates: CbrRate[], now: number) {
     return new DonationFx(this.db).save(day, effectiveDay, rates, now);

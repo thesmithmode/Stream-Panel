@@ -229,7 +229,7 @@ export class StreamSessions {
   }
 
   sessions(
-    sessionId?: string,
+    sessionId?: string | string[],
     offset = 0,
     limit = 100,
     botJson = '[]',
@@ -245,12 +245,11 @@ export class StreamSessions {
           (SELECT title FROM platform_streams p WHERE p.session_id=s.id AND trim(title)<>'' ORDER BY CASE platform WHEN 'twitch' THEN 0 ELSE 1 END,last_observed_at_ms DESC,account_id,external_id LIMIT 1) AS primaryTitle,
           (SELECT json_group_array(platform) FROM (SELECT DISTINCT platform FROM platform_streams p WHERE p.session_id=s.id ORDER BY platform)) AS platforms_json,
           (SELECT json_group_array(json_object('platform',platform,'url',url)) FROM (SELECT DISTINCT platform,url FROM platform_streams p WHERE p.session_id=s.id AND url IS NOT NULL ORDER BY platform,url)) AS urls_json
-        FROM sessions s WHERE (? IS NULL OR s.id=?) AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)
+        FROM sessions s WHERE ${Array.isArray(sessionId) ? 's.id IN (SELECT value FROM json_each(?))' : '(? IS NULL OR s.id=?)'} AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)
          ${range ? 'AND s.started_at_ms>=? AND s.started_at_ms<?' : ''} ORDER BY started_at_ms DESC,s.id DESC LIMIT ? OFFSET ?`,
       )
       .all(
-        sessionId ?? null,
-        sessionId ?? null,
+        ...(Array.isArray(sessionId) ? [JSON.stringify(sessionId)] : [sessionId ?? null, sessionId ?? null]),
         ...(range ? [range.from, range.to] : []),
         limit,
         sessionId ? 0 : offset,
@@ -349,11 +348,13 @@ export class StreamSessions {
       ).viewers;
       const viewers = metrics.all;
       const donations: Record<string, string> = {};
-      let donationCount = 0;
+      let donationCount = 0,
+        pendingDonations = 0;
       for (const tip of tipsBySession.get(String(row.id)) ?? []) {
         donationCount++;
         if (tip.currency && tip.amount && /^\d+$/.test(tip.amount))
           donations[tip.currency] = (BigInt(donations[tip.currency] ?? '0') + BigInt(tip.amount)).toString();
+        else pendingDonations++;
       }
       return {
         ...row,
@@ -368,6 +369,7 @@ export class StreamSessions {
         viewerPartial: metrics.known.partialMinutes > 0,
         donationTotals: donations,
         donationCount,
+        ...(Array.isArray(sessionId) ? { pendingDonations } : {}),
         breaks: sessionBreaks(windows),
         platforms: JSON.parse(platforms_json as string) as string[],
         confirmedUrls: (JSON.parse(urls_json as string) as { platform: 'twitch' | 'youtube'; url: string }[])

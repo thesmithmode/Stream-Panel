@@ -110,7 +110,9 @@ test(
       await page.locator('.person-row').filter({ hasText: 'Old donor' }).waitFor();
       assert.ok((await page.locator('.person-row').first().textContent()).includes('Old donor'));
       for (const p of ['7', '30', 'all']) {
-        const response = page.waitForResponse((r) => r.url().includes('/persons/tops?'));
+        const response = page.waitForResponse(
+          (r) => r.url().includes('/persons/page?') && new URL(r.url()).searchParams.get('by') === 'donations',
+        );
         await page.getByLabel('Период аналитики').selectOption(p);
         await response;
         await page.waitForFunction(() => document.querySelector('.person-row'));

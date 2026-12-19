@@ -1,3 +1,4 @@
+import { peopleWindowTick } from './refresh-policy';
 import { api, getProfile, getDataRevision, getServerRevision, readWithPreview } from './api';
 const entries = new Map<string, { value: any; bytes: number }>();
 let bytes = 0,
@@ -18,7 +19,7 @@ export function screenData<T = unknown>(
     profile = getProfile(),
     revision = getDataRevision(profile),
     server = getServerRevision(profile, domain),
-    key = JSON.stringify([profile, domain, path, getDataRevision(profile), getServerRevision(profile, domain)]);
+    key = JSON.stringify([profile, domain, path, revision, server, peopleWindowTick(path)]);
   const prior = entries.get(key);
   if (prior && !force) return Promise.resolve(prior.value);
   const task =

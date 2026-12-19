@@ -27,6 +27,7 @@ type Store = StorePort<
   | 'followingAnalytics'
   | 'grid'
   | 'sessions'
+  | 'compareSessions'
   | 'sessionCalendar'
   | 'streamMetadata'
   | 'summary'
@@ -203,6 +204,26 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
     return reply
       .type('application/json')
       .send(JSON.stringify(await db.call('matchingStream', Number(q.startedAt), string(q.latest) === '1')));
+  });
+  app.get('/api/v1/sessions/compare', async (request, reply) => {
+    const ids = object(request.query).id;
+    if (!Array.isArray(ids)) throw Error('INVALID_SESSION_COMPARISON');
+    const { coreWindowDays, regularThresholdPercent, chatWindowMinutes, timezone } = analyticsSettings(
+      configuration.value.analyticsSettings,
+    );
+    return conditionalResponse(
+      request,
+      reply,
+      await db.call('compareSessions', ids, {
+        coreWindowDays,
+        regularThresholdPercent,
+        chatWindowMinutes,
+        timezone,
+        excludedLogins: botsFor(request.query),
+        ownerId: configuration.value.twitch?.userId ?? '',
+        youtubeAccount: configuration.value.youtube?.userId ?? configuration.value.youtubeAccountId ?? '',
+      }),
+    );
   });
   app.get('/api/v1/sessions/calendar', (request) => {
     const range = calendarRange(string(object(request.query).month), 'month');

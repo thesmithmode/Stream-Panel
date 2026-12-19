@@ -1,3 +1,4 @@
+import { peopleWindowTick } from './refresh-policy';
 type Scope = { account: string; profiles: ReadonlySet<string> };
 type Entry = { value: unknown; savedAt: number; expiresAt?: number };
 type CacheKey = [string, string, string];
@@ -150,6 +151,7 @@ export function isRecentEvent(row: { at_ms: number }, now = Date.now()) {
 
 function validEntry(entry: Entry, path: string): Entry | undefined {
   if (!entry || !Number.isFinite(entry.savedAt) || !('value' in entry)) return;
+  if (peopleWindowTick(path, entry.savedAt) !== peopleWindowTick(path)) return;
   if (!path.startsWith('events/recent?')) return entry;
   if (!Array.isArray(entry.value)) return;
   const now = Date.now();

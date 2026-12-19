@@ -52,3 +52,17 @@ test('stable facts retain a day while implicit clock-driven reports retain bound
   assert.ok(cacheInvalidationScopes(['donations'])?.includes('directory'));
   assert.ok(!cacheInvalidationScopes(['subscribers'])?.includes('calendar'));
 });
+test('ranking pages distinguish all filters and expire sliding windows', () => {
+  const args: unknown[] = ['Иван', [], now - 7 * 86400000, 50, 50, 'humans', 'donations', 'RUB'];
+  const key = readCacheKey('personsPage', args, now);
+  for (const [index, value] of ['Иванов', ['nightbot'], 0, 100, 20, 'all', 'messages', 'USD'].entries())
+    assert.notEqual(readCacheKey('personsPage', args.with(index, value), now), key);
+  for (const advance of [1000, 60000]) {
+    const next = readCacheKey('personsPage', args.with(2, now + advance - 7 * 86400000), now + advance);
+    assert.equal(next === key, advance === 1000);
+  }
+  for (const domain of ['people', 'donations', 'activity', 'analyticsPresentation', 'cacheDonationLinks']) {
+    for (const method of ['personsPage', 'compareSessions'] as const)
+      assert.ok(cacheInvalidationScopes([domain])?.includes(cacheReadScope(method)));
+  }
+});
