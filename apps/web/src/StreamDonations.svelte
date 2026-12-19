@@ -23,10 +23,12 @@
   };
   type Candidate = { id: string; name: string; messages: number };
   let {
+    connection,
     sessionId,
     onPerson,
     changed,
-  }: { sessionId?: string; onPerson: (id: string) => void; changed: () => Promise<void> } = $props();
+  }: { connection: string; sessionId?: string; onPerson: (id: string) => void; changed: () => Promise<void> } =
+    $props();
   let loaded = $state(false);
   let rows = $state<Donation[]>([]),
     total = $state<number | null>(null),
@@ -44,7 +46,7 @@
   const value = (row: Donation) => (/^\d+$/.test(row.amountMinor) ? donationMoney(row) : 'Сумма неизвестна');
   let generation = 0,
     editorGeneration = 0;
-  let connection = $state('');
+
   let importError = $state('');
   const showAll = $derived(!sessionId);
   async function refresh(force = false) {
@@ -89,17 +91,10 @@
     };
   });
   onMount(() => {
-    let alive = true;
-    void api<{ donationalerts: { state: string } }>('status')
-      .then((status) => {
-        if (alive) connection = status.donationalerts.state;
-      })
-      .catch(() => {});
     const update = (event: Event) =>
       void refresh(!(event instanceof CustomEvent) || !event.detail?.validated || !!event.detail.force);
     window.addEventListener('sp:data-refresh', update);
     return () => {
-      alive = false;
       editorGeneration++;
       window.removeEventListener('sp:data-refresh', update);
     };

@@ -15,6 +15,8 @@ export function readCacheKey(method: string, args: unknown[], now = Date.now()):
     return value;
   };
   const key = [...args];
+  // totals30 moves even without writes. Match the UI bucket so two cache lifetimes cannot stack.
+  if (method === 'donationPeriodTotals') key.push(Math.floor(now / READ_CACHE_TTL_MS));
   if ((method === 'analytics' || method === 'clockAudience') && args[0] && typeof args[0] === 'object') {
     const options = args[0] as Record<string, unknown>;
     key[0] = { ...normalizeCoreOptions(options), toMs: moving(options.toMs) };

@@ -19,7 +19,14 @@ export function screenData<T = unknown>(
     profile = getProfile(),
     revision = getDataRevision(profile),
     server = getServerRevision(profile, domain),
-    key = JSON.stringify([profile, domain, path, revision, server, peopleWindowTick(path)]);
+    key = JSON.stringify([
+      profile,
+      domain,
+      path,
+      revision,
+      server,
+      path === 'donations/totals' ? Math.floor(Date.now() / 60000) : peopleWindowTick(path),
+    ]);
   const prior = entries.get(key);
   if (prior && !force) return Promise.resolve(prior.value);
   const task =
@@ -27,7 +34,11 @@ export function screenData<T = unknown>(
       ? readWithPreview<T>(path, preview, signal, profile)
       : api<T>(path, undefined, signal, profile);
   return task.then((value) => {
+    // A legacy total without its rolling window can serve as a preview only.
+    if (path === 'donations/totals' && !(value && typeof value === 'object' && 'totals30' in value && value.totals30))
+      return value;
     if (
+      (value && typeof value === 'object' && 'preparing' in value && value.preparing === true) ||
       signal?.aborted ||
       epoch !== generation ||
       revision !== getDataRevision(profile) ||

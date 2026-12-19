@@ -88,31 +88,42 @@
     <StreamCalendar day={calendarDay} counts={calendarDays} {onday} />
     <h2 class="history-date">Эфиры за {fullDate.format(Date.parse(calendarDay + 'T00:00:00Z'))}</h2>
   {/if}
-  {#if choosing}<div class="selection-toolbar"
-      ><span>Выбрано: {selected.length}</span>
+  {#if choosing}<div class="selection-toolbar">
+      <div class="picked">
+        <div aria-live="polite">
+          <strong>Выбрано: {selected.length}</strong>
+          <small
+            >{active
+              ? 'Для сравнения завершите эфир или снимите отметку'
+              : selected.length > 4
+                ? 'Для сравнения оставьте до 4 эфиров'
+                : selected.length < 2
+                  ? 'Отметьте от 2 до 4 эфиров'
+                  : 'Первый выбранный эфир будет базовым'}</small
+          >
+        </div>
+        <Help
+          id="compare-help"
+          label="О сравнении и объединении эфиров"
+          text="Сравнить можно от 2 до 4 завершённых эфиров. Базовый эфир можно сменить в таблице. Объединить можно до 100 частей за 31 день. Активным может быть только последний эфир. Объединение можно отменить, перерывы сохраняются."
+        />
+      </div>
       <button
         class="primary"
         disabled={busy || selected.length < 2 || selected.length > 4 || active}
         onclick={oncompare}>Сравнить</button
       >
-      <Help
-        id="compare-help"
-        label="О сравнении эфиров"
-        text="Выберите от двух до четырёх завершённых эфиров. Сравнение ведётся с первым выбранным эфиром. Его можно сменить в таблице."
-      />
       <button
         class="outline"
+        aria-label="Объединить выбранные"
         disabled={busy || selected.length < 2 || selected.some((s) => s.kind !== 'platform')}
         onclick={async () => {
           await onmerge();
           if (!selected.length) selecting = false;
-        }}>Объединить выбранные</button
-      ><Help
-        id="merge-help"
-        label="Об объединении эфиров"
-        text="Выберите до 100 частей в пределах 31 дня. Активным может быть только последний эфир. Объединение можно отменить; перерывы сохраняются."
-      /></div
-    >{/if}
+        }}>Объединить</button
+      >
+    </div>
+  {/if}
   {#if failed}
     <div class="history-error">
       <span role="alert">Не удалось загрузить историю эфиров.</span>
@@ -142,6 +153,7 @@
       >{/if}
     <article
       class:stream-card={mode !== 'list'}
+      class:picked-stream={choosing && selected.some((item) => item.id === session.id)}
       class:history-row={mode === 'list'}
       class:short-stream={session.ended_at_ms !== null && durationMs < 15 * 60_000}
       data-session-id={session.id}
@@ -259,6 +271,51 @@
 </section>
 
 <style>
+  .selection-toolbar {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    border-radius: 12px;
+    padding: 12px 14px;
+    gap: 12px;
+  }
+  .picked {
+    flex: 1;
+    min-width: 190px;
+  }
+  .picked small {
+    display: block;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+  .picked {
+    justify-content: space-between;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .picked-stream {
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: #201d2d;
+    border-radius: 12px;
+  }
+  @media (max-width: 850px) {
+    .selection-toolbar {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+    }
+    .picked {
+      grid-column: 1/-1;
+    }
+    .selection-toolbar > button {
+      padding-inline: 5px;
+      min-height: 44px;
+      font-size: 14px;
+      min-width: 0;
+    }
+  }
+
   .history-modes {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -52,6 +52,15 @@ test('comparisons align attendance, exact valuations, missing rates and breaks w
       items.map((i) => i.id),
       ids,
     );
+    assert.deepEqual(
+      items.map((item) => item.overlap),
+      [
+        [2, 1, 1, 1],
+        [1, 2, 1, 1],
+        [1, 1, 2, 1],
+        [1, 1, 1, 2],
+      ],
+    );
     assert.equal(items[0]!.audience, 2);
     assert.equal(items[1]!.common, 1);
     assert.equal(items[1]!.absentFromBase, 1);

@@ -66,3 +66,11 @@ test('ranking pages distinguish all filters and expire sliding windows', () => {
       assert.ok(cacheInvalidationScopes([domain])?.includes(cacheReadScope(method)));
   }
 });
+
+test('donation totals follow minute boundaries while preserving the bot filter', () => {
+  const key = (at: number, excluded: string[] | false = []) => readCacheKey('donationPeriodTotals', [excluded], at);
+  assert.equal(key(now), key(now + 59999));
+  assert.notEqual(key(now + 59999), key(now + 60000));
+  assert.notEqual(key(now), key(now, false));
+  assert.notEqual(key(now), key(now, ['custom-bot']));
+});

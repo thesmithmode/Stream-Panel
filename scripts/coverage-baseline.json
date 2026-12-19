@@ -4044,6 +4044,90 @@
         "skipped": 0,
         "pct": 100
       }
+    },
+    "apps/daemon/src/collector-lifecycle.ts": {
+      "sourceSha": "4a44054421fe89fedb0fa5dfc0026c8c5a0fccff",
+      "lines": {
+        "total": 39,
+        "covered": 39,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 9,
+        "covered": 9,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 2,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 50
+      }
+    },
+    "apps/web/src/ComparisonPanel.svelte": {
+      "sourceSha": "4a44054421fe89fedb0fa5dfc0026c8c5a0fccff",
+      "lines": {
+        "total": 56,
+        "covered": 56,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 26,
+        "covered": 26,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 9,
+        "covered": 9,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/web/src/StreamComparison.svelte": {
+      "sourceSha": "4a44054421fe89fedb0fa5dfc0026c8c5a0fccff",
+      "lines": {
+        "total": 584,
+        "covered": 584,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 185,
+        "covered": 171,
+        "skipped": 0,
+        "pct": 92.43
+      },
+      "functions": {
+        "total": 41,
+        "covered": 40,
+        "skipped": 0,
+        "pct": 97.56
+      }
+    },
+    "packages/core/src/stream-comparison.ts": {
+      "sourceSha": "4a44054421fe89fedb0fa5dfc0026c8c5a0fccff",
+      "lines": {
+        "total": 107,
+        "covered": 107,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 26,
+        "covered": 23,
+        "skipped": 0,
+        "pct": 88.46
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
     }
   }
 }

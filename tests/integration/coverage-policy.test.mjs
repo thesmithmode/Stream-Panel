@@ -169,7 +169,14 @@ test('the measured snapshot and separately measured files pass the no-regression
   const supplemental = Object.entries(baseline.files).filter(([, summary]) => summary.sourceSha);
   assert.deepEqual(
     supplemental.map(([path, summary]) => [path, summary.sourceSha]),
-    [['apps/web/src/viewed-data.ts', '9bc797f1314a92d61527f85ca7904bfd1c2596e4']],
+    [
+      ['apps/web/src/viewed-data.ts', '9bc797f1314a92d61527f85ca7904bfd1c2596e4'],
+      // Combined coverage from workflow 50527250117, artifact 17326140332.
+      ['apps/daemon/src/collector-lifecycle.ts', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+      ['apps/web/src/ComparisonPanel.svelte', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+      ['apps/web/src/StreamComparison.svelte', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+      ['packages/core/src/stream-comparison.ts', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+    ],
   );
   assert.equal(baselineMap.files().length - supplemental.length, 200);
   assert.deepEqual(

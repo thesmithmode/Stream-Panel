@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { analyticsReport } from './analytics-load';
-  import { api, getProfile } from './api';
-  import StreamComparison from './StreamComparison.svelte';
+  import { getProfile } from './api';
+  import { screenData } from './screen-data';
+  const component = import('./StreamComparison.svelte').catch(() => null);
   import type { StreamComparisonResult } from '../../../packages/core/src/stream-comparison';
 
   let {
@@ -11,32 +12,51 @@
     onclose,
     onopen,
   }: { ids: string[]; onbase: (id: string) => void; onclose: () => void; onopen: (id: string) => void } = $props();
-  let data = $state<StreamComparisonResult | null>(null),
-    error = $state(''),
+  // Canonical request order lets every baseline share one versioned result.
+  const path = $derived('sessions/compare?' + new URLSearchParams([...ids].sort().map((id) => ['id', id])));
+  let response = $state.raw<StreamComparisonResult | null>(null);
+  const data = $derived.by(() => {
+    if (!response) return null;
+    const order = [...ids].sort();
+    const base = order.indexOf(ids[0]!);
+    return {
+      items: ids.map((id) => {
+        const row = response!.items[order.indexOf(id)]!;
+        const common = row.overlap[base]!;
+        return { ...row, common, absentFromBase: row.audience - common };
+      }),
+    };
+  });
+  let force = false;
+  let error = $state(''),
     refresh = $state(0);
   onMount(() => {
-    const update = () => refresh++;
+    const update = (event: Event) => {
+      force = !(event instanceof CustomEvent) || !event.detail?.validated || !!event.detail?.force;
+      refresh++;
+    };
     window.addEventListener('sp:data-refresh', update);
     return () => window.removeEventListener('sp:data-refresh', update);
   });
   $effect(() => {
     const controller = new AbortController(),
       profile = getProfile(),
-      params = new URLSearchParams();
-    for (const id of ids) params.append('id', id);
+      url = path,
+      fresh = force;
+    force = false;
     void refresh;
     const valid = () => !controller.signal.aborted && profile === getProfile();
-    void analyticsReport((signal) => api('sessions/compare?' + params, undefined, signal, profile), controller.signal)
+    void analyticsReport((signal) => screenData(url, 'overview', signal, fresh), controller.signal)
       .then((result) => {
         if (valid()) {
-          data = result;
+          response = result;
           error = '';
         }
       })
       .catch((e) => {
         if (!valid()) return;
         if (['INVALID_SESSION_COMPARISON', 'SESSION_ACTIVE', 'SESSION_NOT_FOUND'].includes(e.message)) {
-          data = null;
+          response = null;
           error = 'Один из эфиров недоступен, ещё идёт или входит в выбранное объединение. Выберите эфиры заново.';
         } else error = 'Не удалось обновить сравнение.';
       });
@@ -45,11 +65,33 @@
 </script>
 
 {#if error}
-  <div class="notice" role="alert">{error} <button class="text-button" onclick={() => refresh++}>Повторить</button></div
+  <div class="notice" role="alert"
+    >{error}
+    <button
+      class="text-button"
+      onclick={() => {
+        force = true;
+        refresh++;
+      }}>Повторить</button
+    ></div
   >
 {/if}
 {#if data}
-  <StreamComparison {data} {onbase} {onclose} {onopen} />
+  {#await component}
+    <p role="status">Сравниваем эфиры…</p>
+  {:then module}
+    {#if module}<module.default
+        {data}
+        onbase={(id) => onbase(ids[data!.items.findIndex((row) => row.id === id)]!)}
+        {onclose}
+        {onopen}
+      />
+    {:else}
+      <p class="notice" role="alert">Не удалось загрузить таблицу сравнения.</p>
+      <button class="outline" onclick={() => location.reload()}>Перезагрузить страницу</button>
+      <button class="text-button" onclick={onclose}>К истории эфиров</button>
+    {/if}
+  {/await}
 {:else}
   {#if !error}<p class="empty-small" role="status">Сравниваем эфиры…</p>{/if}
   <button class="outline" onclick={onclose}>К истории эфиров</button>
