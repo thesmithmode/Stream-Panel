@@ -1,12 +1,12 @@
 import type { View } from './route';
 /** Fetch only data rendered by this screen. Profile scope remains in API headers. */
-export function viewRequests(view: View, session: string): [string, string][] {
+export function viewRequests(view: View, session: string, comparing = false): [string, string][] {
   const query = session ? `?session=${encodeURIComponent(session)}` : '';
   const reads: Record<View, string[]> = {
     overview: [],
     stream: ['sessions', 'summary'],
     people: [],
-    sessions: ['sessions'],
+    sessions: comparing ? [] : ['sessions'],
     analytics: [],
     donations: [],
     connections: [],

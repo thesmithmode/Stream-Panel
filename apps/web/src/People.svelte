@@ -210,7 +210,7 @@
         void loadAudit().catch((e) => (error = e.message));
         const id = detail.id;
         candidates = [];
-        void api<typeof candidates>(`persons/${id}/candidates?details=1`)
+        void screenData<typeof candidates>(`persons/${id}/candidates?details=1`, 'classifications')
           .then((value) => {
             if (selectedId === id) candidates = value;
           })
@@ -243,37 +243,36 @@
     forceDirectory = false;
     error = '';
     peopleLoading = true;
-    const timer = setTimeout(
-      () => {
-        const query = new URLSearchParams({
-          search: term,
-          period: currentPeriod,
-          bots,
-          offset: String(offset),
-          limit: '50',
-        });
-        if (by !== 'default') {
-          query.set('by', by);
-          if (by === 'donations') query.set('currency', 'RUB');
-        }
-        void directory.run(
-          (signal) =>
-            screenData<DirectoryPage>(`persons/page?${query}`, 'people', signal, forced, (result) => {
-              if (!signal.aborted) showDirectory(result);
-            }),
-          (result) => {
-            showDirectory(result);
-            if (offset >= result.total && offset > 0)
-              peopleOffset = Math.max(0, Math.floor(Math.max(0, result.total - 1) / 50) * 50);
-          },
-          (failure) => {
-            error = failure.message;
-            peopleLoading = false;
-          },
-        );
-      },
-      term ? 200 : 0,
-    );
+    const load = () => {
+      const query = new URLSearchParams({
+        search: term,
+        period: currentPeriod,
+        bots,
+        offset: String(offset),
+        limit: '50',
+      });
+      if (by !== 'default') {
+        query.set('by', by);
+        if (by === 'donations') query.set('currency', 'RUB');
+      }
+      void directory.run(
+        (signal) =>
+          screenData<DirectoryPage>(`persons/page?${query}`, 'people', signal, forced, (result) => {
+            if (!signal.aborted) showDirectory(result);
+          }),
+        (result) => {
+          showDirectory(result);
+          if (offset >= result.total && offset > 0)
+            peopleOffset = Math.max(0, Math.floor(Math.max(0, result.total - 1) / 50) * 50);
+        },
+        (failure) => {
+          error = failure.message;
+          peopleLoading = false;
+        },
+      );
+    };
+    const timer = term ? setTimeout(load, 200) : undefined;
+    if (!term) untrack(load);
     return () => {
       clearTimeout(timer);
       directory.cancel();
@@ -617,7 +616,10 @@
             </div>{/if}
           {#if candidates.length}<section class="possible-matches" aria-label="Возможные совпадения">
               <h3>Возможные совпадения</h3>
-              {#each candidates as candidate (candidate.id)}<div class="possible-match">
+              {#each candidates as candidate (candidate.id)}<div
+                  class="possible-match"
+                  class:matching={candidate.id === target}
+                >
                   <span
                     ><strong>{candidate.display_name}</strong><small
                       >{sourcesLabel(candidate.sources)} · {candidate.reason === 'name'
@@ -625,8 +627,12 @@
                         : 'совпадает прежнее имя'}</small
                     ></span
                   >
-                  <button type="button" class="outline small" disabled={busy} onclick={() => (target = candidate.id)}
-                    >Выбрать</button
+                  <button
+                    type="button"
+                    class="outline small"
+                    disabled={busy}
+                    aria-pressed={candidate.id === target}
+                    onclick={() => (target = candidate.id)}>{candidate.id === target ? 'Выбрано' : 'Выбрать'}</button
                   >
                 </div>{/each}
             </section>{/if}
@@ -802,6 +808,17 @@
     min-width: 0;
     gap: 0.15rem;
     overflow-wrap: anywhere;
+  }
+  .possible-match.matching button {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: #b99afa12;
+  }
+  .possible-match + .possible-match {
+    border-top: 1px solid var(--border);
+  }
+  .possible-match button {
+    flex: none;
   }
   .possible-match small {
     color: var(--muted);

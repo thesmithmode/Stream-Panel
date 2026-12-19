@@ -178,7 +178,7 @@
   async function restoreViewedScreen(auth: AuthStatus) {
     const current = epoch;
     status = auth;
-    if (tab === 'sessions' || tab === 'stream') {
+    if ((tab === 'sessions' && !comparison.length) || tab === 'stream') {
       const session = new URLSearchParams();
       if (tab === 'stream' && sessionFilter) session.set('session', sessionFilter);
       if (tab === 'sessions' && sessionPage) session.set('offset', String(sessionPage * 100));
@@ -344,10 +344,10 @@
         previous.versions.follows !== next.versions.follows;
       setServerVersions(profile, next);
       if (fresh && scopeReady) bumpReadRevision(profile);
-      const history = tab === 'sessions';
+      const history = tab === 'sessions' && !comparison.length;
       const calendar = inCalendar();
-      const requests = viewRequests(tab as View, sessionFilter);
-      if (calendar) requests.push(['calendar', 'sessions/calendar?month=' + calendarMonth]);
+      const requests = viewRequests(tab as View, sessionFilter, comparison.length > 0);
+      if (history && calendar) requests.push(['calendar', 'sessions/calendar?month=' + calendarMonth]);
       const historyDomain = 'stream-history:' + screenVersion('sessions', '', next);
       const values = Object.fromEntries(
         await Promise.all(
@@ -415,7 +415,7 @@
       error = '';
       if (!historyError) {
         lastSuccessfulRefresh = Date.now();
-        rememberScreen();
+        if (!comparison.length) rememberScreen();
       }
       if (changed || fresh)
         window.dispatchEvent(new CustomEvent('sp:data-refresh', { detail: { validated: true, force: fresh } }));
@@ -516,6 +516,8 @@
     if (comparison.length) {
       comparison = [];
       saveRoute(true);
+      historyPending = true;
+      void action(async () => {}, false);
       return;
     }
     // A direct link has no in-app predecessor. Return to its natural parent.
@@ -860,7 +862,7 @@
   </aside>
   <main
     class:analytics-page={tab === 'analytics'}
-    class:sessions-page={tab === 'sessions'}
+    class:sessions-page={tab === 'sessions' && !comparison.length}
     class:stream-page={tab === 'stream'}
     class:people-page={tab === 'people'}
   >
@@ -986,9 +988,7 @@
                 value={peoplePeriod ? Number(peoplePeriod) : 'all'}
                 onchange={(value) => {
                   peoplePeriod = value === 'all' ? '' : String(value);
-                  epoch++;
                   saveRoute();
-                  void action(async () => {});
                 }}
               />
             </div>{/if}
@@ -998,6 +998,7 @@
               connect={() => navigate('connections')}
             />
           {:else if tab === 'stream'}<Overview
+              donationConnection={status.donationalerts?.state}
               section={routeSection}
               onSection={sectionChanged}
               onStream={(id) => {
@@ -1028,7 +1029,11 @@
                 navigate('stream');
               }}
             />
-          {:else if tab === 'donations'}<StreamDonations onPerson={openPerson} changed={() => refresh(true)} />
+          {:else if tab === 'donations'}<StreamDonations
+              connection={status.donationalerts?.state}
+              onPerson={openPerson}
+              changed={() => refresh(true)}
+            />
           {:else if tab === 'settings'}<Settings
               {profile}
               {status}

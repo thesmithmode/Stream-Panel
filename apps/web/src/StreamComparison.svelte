@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { StreamComparisonItem, StreamComparisonResult } from '../../../packages/core/src/stream-comparison.js';
   import { money, num, pct } from './format';
+  import Icon from './Icon.svelte';
+  import Help from './Help.svelte';
 
   let {
     data,
@@ -33,21 +35,45 @@
   type Group = { title: string; metrics: Metric[] };
   const groups: Group[] = [
     {
-      title: 'Аудитория',
+      title: 'Главное',
       metrics: [
-        { label: 'Уникальные участники', kind: 'number', get: (s) => s.audience },
         { label: 'Средний онлайн', kind: 'number', get: (s) => s.viewers.known.mean },
         { label: 'Пик онлайна', kind: 'number', get: (s) => s.viewers.known.peak },
-        { label: 'Полные данные зрителей', kind: 'ratio', get: (s) => s.viewers.all.coverageRatio },
-        { label: 'Частичные минуты', kind: 'number', get: (s) => s.viewers.known.partialMinutes },
-        { label: 'Ядро аудитории', kind: 'ratio', get: (s) => (s.audience ? s.core / s.audience : null) },
-        { label: 'Были в обоих эфирах', kind: 'number', get: (s) => s.common, noDelta: true, baseDash: true },
-        { label: 'Не отмечены в базовом', kind: 'number', get: (s) => s.absentFromBase, noDelta: true, baseDash: true },
+        { label: 'Участники', kind: 'number', get: (s) => s.audience },
+        { label: 'Сообщения', kind: 'number', get: (s) => s.messages },
+        { label: 'Сумма донатов', kind: 'money', get: (s) => s.donationMinor },
+        { label: 'В эфире', kind: 'duration', get: (s) => s.durationMs },
       ],
     },
     {
-      title: 'Зрители по площадкам',
+      title: 'Аудитория и чат',
       metrics: [
+        { label: 'В обоих эфирах', kind: 'number', get: (s) => s.common, noDelta: true, baseDash: true },
+        { label: 'Не были в базовом', kind: 'number', get: (s) => s.absentFromBase, noDelta: true, baseDash: true },
+        { label: 'Доля ядра', kind: 'ratio', get: (s) => (s.audience ? s.core / s.audience : null) },
+        { label: 'Авторы сообщений', kind: 'number', get: (s) => s.uniqueChatters },
+        { label: 'Сообщений в час', kind: 'number', get: (s) => s.messagesPerHour },
+      ],
+    },
+    {
+      title: 'Донаты',
+      metrics: [
+        { label: 'Количество', kind: 'number', get: (s) => s.donationCount },
+        { label: 'Средний донат', kind: 'money', get: (s) => s.averageMinor },
+        { label: 'Сумма в час', kind: 'money', get: (s) => s.perHourMinor },
+        { label: 'Без курса', kind: 'number', get: (s) => s.pendingDonations, noDelta: true },
+      ],
+    },
+    {
+      title: 'Площадки и замеры',
+      metrics: [
+        { label: 'Полнота замеров', kind: 'ratio', get: (s) => s.viewers.all.coverageRatio, noDelta: true },
+        {
+          label: 'Минут с неполными данными',
+          kind: 'number',
+          get: (s) => s.viewers.known.partialMinutes,
+          noDelta: true,
+        },
         ...(['twitch', 'youtube'] as const).flatMap((platform) => {
           const title = platform === 'twitch' ? 'Twitch' : 'YouTube';
           const v = (s: StreamComparisonItem) => s.viewers[platform];
@@ -63,24 +89,6 @@
         }),
       ],
     },
-    {
-      title: 'Чат',
-      metrics: [
-        { label: 'Уникальные авторы', kind: 'number', get: (s) => s.uniqueChatters },
-        { label: 'Сообщения', kind: 'number', get: (s) => s.messages },
-        { label: 'Сообщений в час', kind: 'number', get: (s) => s.messagesPerHour },
-      ],
-    },
-    {
-      title: 'Поддержка',
-      metrics: [
-        { label: 'Донаты', kind: 'number', get: (s) => s.donationCount },
-        { label: 'Сумма', kind: 'money', get: (s) => s.donationMinor },
-        { label: 'В час', kind: 'money', get: (s) => s.perHourMinor },
-        { label: 'Средний донат', kind: 'money', get: (s) => s.averageMinor },
-      ],
-    },
-    { title: 'Эфир', metrics: [{ label: 'Длительность', kind: 'duration', get: (s) => s.durationMs }] },
   ];
 
   const raw = (metric: Metric, item: StreamComparisonItem): number | null => {
@@ -101,7 +109,7 @@
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
       const minutes = Math.round(value / 60000);
       const hours = Math.floor(minutes / 60);
-      return hours ? `${hours} ч ${minutes % 60} мин` : `${minutes} мин`;
+      return hours ? `${hours} ч` + (minutes % 60 ? ` ${minutes % 60} мин` : '') : `${minutes} мин`;
     }
     return typeof value === 'number' ? num(value, 1) : '—';
   };
@@ -109,476 +117,469 @@
     if (!base) return '';
     const a = raw(metric, base),
       b = raw(metric, item);
-    if (a === null || b === null) return '';
+    if (a === null || b === null || a === b) return '';
     if (metric.kind === 'ratio') {
       const diff = (b - a) * 100;
-      if (Math.abs(diff) < 0.05) return '0 п.п.';
+      if (Math.abs(diff) < 0.05) return '';
       return `${diff > 0 ? '+' : ''}${num(diff, 1)} п.п.`;
     }
     if (a === 0) {
       if (metric.kind === 'money') return (b > 0 ? '+' : '') + valueText(metric, item);
-      const diff = b - a;
-      return diff === 0 ? '0' : '+' + num(diff, 1);
+      return '+' + valueText(metric, item);
     }
     const change = ((b - a) / Math.abs(a)) * 100;
-    if (Math.abs(change) < 0.05) return '0%';
+    if (Math.abs(change) < 0.05) return '';
     return `${change > 0 ? '+' : ''}${num(change, 1)}%`;
   };
-  const date = (timestamp: number) =>
-    new Date(timestamp).toLocaleString('ru-RU', {
-      timeZone: 'Europe/Moscow',
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+  const dateFormat = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: 'Europe/Moscow',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const clock = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
+  const date = (at: number) => dateFormat.format(at).replace(' г.', '');
   const platformName = (platform: string) =>
     platform.toLowerCase() === 'twitch' ? 'Twitch' : platform.toLowerCase() === 'youtube' ? 'YouTube' : platform;
   const metadata = (item: StreamComparisonItem) =>
     [...item.platforms.map(platformName), ...item.categories].filter(Boolean).join(' · ') || 'Без категории';
   const title = (item: StreamComparisonItem) => item.title.trim() || 'Без названия';
-  const pendingText = (item: StreamComparisonItem) =>
-    item.pendingDonations > 0 ? `Донатов без пересчёта в ₽ — ${num(item.pendingDonations, 0)}` : '';
   const showDelta = (metric: Metric, item: StreamComparisonItem) =>
     !metric.noDelta &&
     !(metric.kind === 'money' && (base?.pendingDonations || 0) > 0) &&
     !(metric.kind === 'money' && item.pendingDonations > 0);
-  const setBase = (item: StreamComparisonItem) => onbase(item.id);
+  function setBase(item: StreamComparisonItem) {
+    selectedId = base!.id;
+    onbase(item.id);
+  }
+  let width = $state(0);
+  const visible = $derived(width && width <= 740 ? [base!, selected!] : items);
+  const metrics = $derived(
+    groups.map((group) => ({
+      ...group,
+      rows: group.metrics.map((metric) => {
+        const values = visible.map((item) => raw(metric, item));
+        const max = Math.max(0, ...values.map((v) => v ?? 0));
+        return {
+          metric,
+          cells: visible.map((item, i) => ({
+            id: item.id,
+            value: metric.baseDash && !i ? '—' : valueText(metric, item),
+            delta: i && showDelta(metric, item) ? deltaText(metric, item) : '',
+            width:
+              max && values[i] != null && !values.every((value) => value === values[0])
+                ? (100 * values[i]!) / max
+                : null,
+            pending: metric.kind === 'money' && item.pendingDonations > 0,
+          })),
+        };
+      }),
+    })),
+  );
 </script>
 
-<section class="stream-comparison" aria-label="Сравнение эфиров">
-  <header class="comparison-heading">
-    <div><p class="eyebrow">СРАВНЕНИЕ ЭФИРОВ</p><h2>Показатели стримов</h2></div>
-    <button class="close" aria-label="Закрыть сравнение" onclick={onclose}>Закрыть</button>
+<section class="stream-comparison" bind:clientWidth={width} aria-label="Сравнение эфиров">
+  <header>
+    <h2>Сравнение эфиров</h2>
+    <Help
+      id="compare-metrics"
+      label="Как читать сравнение"
+      text="Изменения рассчитаны относительно базового эфира. Полосы показывают долю от максимума в строке. Участников определяем по активности в чатах и спискам Twitch. Это не подтверждает просмотр видео. Время московское."
+    />
+    <button class="dismiss" aria-label="Закрыть сравнение" title="К истории эфиров" onclick={onclose}
+      ><Icon name="close" size={18} /></button
+    >
   </header>
-  <p class="comparison-note"
-    >Участников определяем по присутствию в чате Twitch и сообщениям YouTube. Это не подтверждает просмотр видео.
-    Сравниваем каждый эфир с первым выбранным. Время указано по Москве.</p
-  >
-
-  {#if !base || candidates.length === 0}
-    <p class="empty">Выберите эфиры для сравнения.</p>
-  {:else}
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -- the labelled scroll region needs keyboard focus. -->
-    <div class="desktop-table" role="region" aria-label="Таблица сравнения эфиров" tabindex="0">
-      <table>
-        <thead>
-          <tr
-            ><th class="metric-head" scope="col">Показатель</th>
-            {#each items as item, i (item.id)}
-              <th class:base-column={i === 0} scope="col">
-                <div class="stream-head">
-                  <span class="stream-title" title={title(item)}>{title(item)}</span>
-                  <span class="stream-meta">{date(item.startedAt)}</span>
-                  <span class="stream-tags" title={metadata(item)}>{metadata(item)}</span>
-                  {#if pendingText(item)}<small class="pending-note">{pendingText(item)}</small>{/if}
-                  {#if i === 0}<span class="base-tag">База</span><button
-                      class="text-action"
-                      onclick={() => onopen(item.id)}>Открыть эфир</button
-                    >{:else}
-                    <div class="head-actions"
-                      ><button class="text-action" onclick={() => setBase(item)}>Сделать базой</button><button
-                        class="text-action"
-                        onclick={() => onopen(item.id)}>Открыть эфир</button
-                      ></div
-                    >
-                  {/if}
+  {#if items.length > 2}
+    <label class="picker" for="comparison-stream"
+      >Сравнить с
+      <select id="comparison-stream" bind:value={selectedId}>
+        {#each candidates as item (item.id)}<option value={item.id}
+            >{title(item)} · {date(item.startedAt)} · {clock.format(item.startedAt)}</option
+          >{/each}
+      </select>
+    </label>
+  {/if}
+  <table>
+    <thead>
+      <tr>
+        <th class="index" scope="col">Показатель<small>Время по Москве</small></th>
+        {#each visible as item, i (item.id)}
+          <th scope="col" class:base-column={!i}>
+            <div class:base-card={!i}>
+              <time datetime={new Date(item.startedAt).toISOString()}
+                >{date(item.startedAt)} <span>{clock.format(item.startedAt)}</span></time
+              >
+              <button
+                class="title"
+                title={title(item)}
+                aria-label={`Открыть эфир «${title(item)}»`}
+                onclick={() => onopen(item.id)}><span>{title(item)}</span><Icon name="external" size={14} /></button
+              >
+              <small title={metadata(item)}>{metadata(item)}</small>
+              {#if !i}<span class="base-label"><Icon name="check" size={14} />Базовый</span>
+              {:else}<button class="choose" onclick={() => setBase(item)}>Сделать базой</button>{/if}
+            </div>
+          </th>
+        {/each}
+      </tr>
+    </thead>
+    {#each metrics as group, g}
+      <tbody>
+        {#if g}<tr class="section"><th scope="rowgroup" colspan={visible.length + 1}>{group.title}</th></tr>{/if}
+        {#each group.rows as row}
+          <tr class="measure-row">
+            <th scope="row">{row.metric.label}</th>
+            {#each row.cells as cell, i (cell.id)}
+              <td class:base-column={!i}>
+                <div class="value">
+                  {#if cell.value === '—' && cell.pending}<span class="pending awaiting">Нет курса</span>{:else}<strong
+                      >{cell.value}{#if cell.pending}<span class="pending" title="Есть донаты без курса">*</span
+                        >{/if}</strong
+                    >{/if}
+                  {#if cell.delta}<span class="delta" class:loss={cell.delta.startsWith('-')}>{cell.delta}</span>{/if}
                 </div>
-              </th>
+                {#if !g && cell.width !== null}<div class="track" aria-hidden="true"
+                    ><div style:width={cell.width + '%'}></div></div
+                  >{/if}
+              </td>
             {/each}
           </tr>
-        </thead>
-        <tbody>
-          {#each groups as group}
-            <tr class="group-row"><th colspan={items.length + 1}>{group.title}</th></tr>
-            {#each group.metrics as metric}
-              <tr class="metric-row"
-                ><th scope="row">{metric.label}</th>
-                {#each items as item, i (item.id)}
-                  <td class:base-column={i === 0}>
-                    <strong>{metric.baseDash && i === 0 ? '—' : valueText(metric, item)}</strong>
-                    {#if i > 0 && showDelta(metric, item) && deltaText(metric, item)}<small class="delta"
-                        >{deltaText(metric, item)}</small
-                      >{/if}
-                  </td>
-                {/each}
-              </tr>
-            {/each}
-          {/each}
-        </tbody>
-      </table>
-    </div>
-
-    <div class="mobile-pair">
-      <div class="pair-toolbar">
-        <label for="comparison-stream">Сравнить с базой</label>
-        <select id="comparison-stream" bind:value={selectedId}>
-          {#each candidates as item (item.id)}<option value={item.id}>{date(item.startedAt)} · {title(item)}</option
-            >{/each}
-        </select>
-      </div>
-      {#if selected}
-        <div class="pair-heads">
-          <article class="pair-head base-card"
-            ><span class="base-tag">БАЗА</span><strong title={title(base)}>{title(base)}</strong><small
-              >{date(base.startedAt)}</small
-            ><small class="stream-tags">{metadata(base)}</small>{#if pendingText(base)}<small class="pending-note"
-                >{pendingText(base)}</small
-              >{/if}<button class="text-action" onclick={() => onopen(base.id)}>Открыть эфир</button></article
-          >
-          <article class="pair-head"
-            ><span class="compare-tag">СРАВНЕНИЕ</span><strong title={title(selected)}>{title(selected)}</strong><small
-              >{date(selected.startedAt)}</small
-            ><small class="stream-tags">{metadata(selected)}</small>{#if pendingText(selected)}<small
-                class="pending-note">{pendingText(selected)}</small
-              >{/if}<button class="text-action" onclick={() => setBase(selected)}>Сделать базой</button><button
-              class="text-action"
-              onclick={() => onopen(selected.id)}>Открыть эфир</button
-            ></article
-          >
-        </div>
-        {#each groups as group}
-          <section class="mobile-group"
-            ><h3>{group.title}</h3>
-            {#each group.metrics as metric}
-              <article class="mobile-metric"
-                ><span class="metric-name">{metric.label}</span><div class="pair-values"
-                  ><div><small>База</small><strong>{metric.baseDash ? '—' : valueText(metric, base)}</strong></div><div
-                    ><small>{title(selected)}</small><strong>{valueText(metric, selected)}</strong
-                    >{#if showDelta(metric, selected) && deltaText(metric, selected)}<small class="delta"
-                        >{deltaText(metric, selected)}</small
-                      >{/if}</div
-                  ></div
-                ></article
-              >
-            {/each}
-          </section>
         {/each}
-      {/if}
-    </div>
-  {/if}
+        {#if !g && visible.some((item) => item.pendingDonations)}
+          <tr
+            ><td class="note" colspan={visible.length + 1}
+              ><span class="pending">*</span> Суммы учитывают только донаты с известным курсом.</td
+            ></tr
+          >
+        {/if}
+      </tbody>
+    {/each}
+  </table>
 </section>
 
 <style>
   .stream-comparison {
-    min-width: 0;
-    color: var(--text);
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    overflow: hidden;
+    border-radius: 14px;
+    min-width: 0;
+    container-type: inline-size;
   }
-  .comparison-heading {
+  header,
+  .value,
+  .picker,
+  .title,
+  .base-label {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 14px 18px;
+    gap: 8px;
+  }
+  header {
+    padding: 12px 18px;
     border-bottom: 1px solid var(--border);
   }
-  .comparison-heading h2 {
+  header h2 {
     font-size: 19px;
-    margin: 0;
-  }
-  .comparison-note {
-    margin: 0;
-    padding: 8px 18px;
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1.4;
-    border-bottom: 1px solid var(--border);
-  }
-  .eyebrow {
-    color: var(--accent);
-    font-size: 10px;
-    letter-spacing: 0.12em;
-    font-weight: 700;
-    margin: 0 0 3px;
   }
   button {
-    color: inherit;
+    border: none;
     background: transparent;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    min-height: 36px;
-    padding: 6px 10px;
-    font-size: 12px;
+    padding: 0;
+    min-height: 0;
+    border-radius: 6px;
   }
-  button:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  .dismiss {
+    margin-left: auto;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    color: var(--muted);
   }
-  button:focus-visible,
-  select:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  .dismiss:hover,
+  .choose:hover {
+    background: #ffffff0b;
+    color: var(--text);
   }
-  .desktop-table {
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
+  .picker {
+    display: none;
   }
   table {
     width: 100%;
-    border-collapse: collapse;
+    border-spacing: 0;
+    border-collapse: separate;
     table-layout: fixed;
+    text-align: left;
     font-variant-numeric: tabular-nums;
   }
   th,
   td {
-    min-width: 0;
-  }
-  thead th {
-    text-align: left;
-    vertical-align: top;
-    font-weight: 400;
-    padding: 14px 12px;
-    border-bottom: 1px solid var(--border);
-  }
-  .metric-head,
-  tbody tr > th:first-child {
-    width: 190px;
-  }
-  .stream-head {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .stream-title {
-    font-weight: 650;
+    white-space: normal;
+    border-bottom: 0;
+    color: var(--text);
+    padding: 12px clamp(10px, 1.5cqw, 22px);
     font-size: 14px;
-    line-height: 1.3;
-    overflow-wrap: anywhere;
-  }
-  .stream-meta,
-  .stream-tags {
-    color: var(--muted);
-    font-size: 11px;
+    font-weight: 400;
     line-height: 1.35;
     overflow-wrap: anywhere;
+    vertical-align: middle;
   }
-  .base-tag,
-  .compare-tag {
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-  }
-  .head-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    margin-top: 3px;
-  }
-  .text-action {
-    border: 0;
-    min-height: 32px;
-    padding: 3px 7px;
-    color: var(--accent);
-  }
-  .group-row th {
-    text-align: left;
-    padding: 10px 12px 6px;
-    color: var(--muted);
-    font-size: 10px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    border-top: 1px solid var(--border);
-  }
-  .metric-row > th,
-  .metric-row > td {
-    padding: 8px 12px;
-    border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  thead th {
+    background: var(--surface);
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    box-shadow: 0 1px var(--border);
     vertical-align: top;
+    padding-block: 16px 10px;
   }
-  .metric-row > th {
-    text-align: left;
-    font-size: 12px;
-    font-weight: 450;
-    color: var(--muted);
-    overflow-wrap: anywhere;
-  }
-  .metric-row td strong {
-    display: block;
-    font-size: 13px;
+  .index {
+    width: 21%;
+    vertical-align: middle;
     font-weight: 600;
-    overflow-wrap: anywhere;
   }
   .base-column {
-    background: color-mix(in srgb, var(--accent) 4%, transparent);
+    background: #211f30;
+  }
+  thead th:not(.index) {
+    box-shadow:
+      inset 0 3px #77849b,
+      0 1px var(--border);
+  }
+  thead th.base-column {
+    box-shadow:
+      inset 0 3px var(--accent),
+      0 1px var(--border);
+  }
+  small,
+  time {
+    color: var(--muted);
+    font-size: 12px;
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .title {
+    width: 100%;
+    color: var(--text);
+    justify-content: space-between;
+    font-size: 15px;
+    line-height: 1.3;
+    text-align: left;
+    font-weight: 650;
+    min-height: 42px;
+  }
+  .title span {
+    overflow: hidden;
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .title :global(svg) {
+    flex: none;
+    color: var(--muted);
+  }
+  .title:hover,
+  .title:hover :global(svg) {
+    color: var(--accent);
+  }
+  .choose,
+  .base-label {
+    font-size: 13px;
+    min-height: 36px;
+    margin-top: 6px;
+    line-height: 1.2;
+    color: var(--accent);
+  }
+  .choose {
+    margin-left: -6px;
+    padding: 0 6px;
+  }
+  .base-label {
+    font-weight: 600;
+    gap: 5px;
+  }
+  .measure-row :is(td, th),
+  .note {
+    border-top: 1px solid #ffffff0e;
+  }
+  .measure-row:hover :is(td, th) {
+    box-shadow: inset 0 0 0 100vh #ffffff04;
+  }
+  .measure-row th {
+    color: #c3c9d6;
+  }
+  .measure-row strong {
+    font-weight: 600;
+    font-size: 16px;
+    letter-spacing: -0.25px;
+  }
+  .value {
+    flex-wrap: wrap;
+    gap: 4px 8px;
   }
   .delta {
-    display: block;
-    margin-top: 3px;
     color: var(--teal);
-    font-size: 10px;
-    line-height: 1.3;
-    overflow-wrap: anywhere;
+    font-size: 12px;
+    line-height: 1.4;
+    font-weight: 500;
+    white-space: nowrap;
   }
-  .pending-note {
-    display: block;
-    margin-top: 3px;
-    color: #e8b976;
-    font-size: 10px;
-    line-height: 1.3;
-    overflow-wrap: anywhere;
+  .loss {
+    color: #ffa097;
   }
-  .empty {
-    margin: 0;
-    padding: 24px 18px;
+  .track {
+    height: 4px;
+    margin-top: 8px;
+    background: #ffffff0d;
+    border-radius: 3px;
+  }
+  .track div {
+    height: 100%;
+    border-radius: inherit;
+    background: #8399b9;
+  }
+  .base-column .track div {
+    background: var(--accent);
+  }
+  .section th {
+    background: #11141b;
+    font-weight: 600;
+    font-size: 15px;
+    padding-block: 15px;
+    border-block: 1px solid var(--border);
+  }
+  .note {
     color: var(--muted);
-    text-align: center;
+    font-size: 13px;
+  }
+  .pending {
+    color: #ffc580;
+  }
+  .awaiting {
+    font-size: 13px;
+  }
+  time span {
+    margin-left: 4px;
+  }
+  @container (max-width:490px) {
+    time span {
+      display: block;
+      margin-left: 0;
+    }
+    .awaiting {
+      font-size: 12px;
+    }
   }
 
-  .mobile-pair {
-    display: none;
+  tbody:last-child tr:last-child > * {
+    padding-bottom: 18px;
   }
-  @media (max-width: 720px) {
-    .desktop-table {
-      display: none;
-    }
-    .mobile-pair {
-      display: block;
-      padding: 12px;
-    }
-    .comparison-heading {
-      padding: 12px;
-    }
-    .comparison-heading h2 {
-      font-size: 17px;
-    }
-    .comparison-note {
+  @container (max-width:740px) {
+    header {
       padding: 8px 12px;
     }
-    .pair-toolbar {
-      display: grid;
-      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-      gap: 8px;
-      align-items: center;
-      margin-bottom: 10px;
+    header h2 {
+      font-size: 17px;
     }
-    .pair-toolbar label {
-      min-width: 0;
-      font-size: 11px;
-      color: var(--muted);
-    }
-    .pair-toolbar select {
-      width: 100%;
-      min-width: 0;
-      min-height: 42px;
-      padding: 7px 28px 7px 9px;
-      color: inherit;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 12px;
-    }
-    .pair-heads {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-    }
-    .pair-head {
-      min-width: 0;
+    .picker {
       display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 5px;
-      padding: 10px;
-      border: 1px solid var(--border);
-      border-radius: 9px;
-    }
-    .base-card {
-      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-    }
-    .pair-head strong {
-      font-size: 12px;
-      line-height: 1.35;
-      overflow-wrap: anywhere;
-    }
-    .pair-head > small {
-      color: var(--muted);
-      font-size: 10px;
-      line-height: 1.35;
-      overflow-wrap: anywhere;
-    }
-    .pair-head button {
-      align-self: stretch;
-      text-align: left;
-    }
-    .mobile-group {
-      margin-top: 14px;
-    }
-    .mobile-group h3 {
-      margin: 0;
-      padding: 8px 0 5px;
-      font-size: 11px;
-      color: var(--muted);
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      border-bottom: 1px solid var(--border);
-    }
-    .mobile-metric {
-      padding: 9px 0;
-      border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
-    }
-    .metric-name {
-      display: block;
-      color: var(--muted);
-      font-size: 11px;
-      margin-bottom: 6px;
-      overflow-wrap: anywhere;
-    }
-    .pair-values {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-    }
-    .pair-values > div {
-      min-width: 0;
-    }
-    .pair-values small {
-      display: block;
-      color: var(--muted);
-      font-size: 9px;
-      line-height: 1.3;
-      overflow-wrap: anywhere;
-    }
-    .pair-values strong {
-      display: block;
-      margin-top: 2px;
+      padding: 10px 12px;
       font-size: 13px;
-      line-height: 1.3;
-      overflow-wrap: anywhere;
+      color: var(--muted);
     }
-    .pair-values .delta {
-      font-size: 9px;
+    .picker select {
+      flex: 1;
+      min-width: 0;
+      max-width: 100%;
+      font-size: 13px;
+      min-height: 38px;
+      padding: 6px 8px;
+      text-overflow: ellipsis;
+    }
+
+    .index {
+      width: 31%;
+      font-size: 12px;
+    }
+    .index small {
+      display: none;
+    }
+    th,
+    td {
+      padding: 11px 8px;
+      font-size: 13px;
+    }
+    .title {
+      font-size: 14px;
+      gap: 3px;
+      min-height: 42px;
+    }
+
+    .measure-row strong {
+      font-size: 15px;
+    }
+    .choose,
+    .base-label {
+      font-size: 12px;
+      min-height: 40px;
+      margin-top: 0;
+    }
+    small,
+    time {
+      font-size: 11px;
+    }
+    .section th {
+      font-size: 14px;
+    }
+    .note {
+      font-size: 12px;
     }
   }
-  @media (max-width: 360px) {
-    .mobile-pair {
-      padding: 9px;
+  @container (max-width:390px) {
+    th,
+    td {
+      padding: 10px 6px;
+      font-size: 12px;
     }
-    .comparison-heading {
-      gap: 6px;
+    .measure-row strong {
+      font-size: 14px;
     }
-    .comparison-heading h2 {
-      font-size: 16px;
-    }
-    .close {
-      padding-inline: 8px;
+    .delta {
       font-size: 11px;
     }
-    .pair-toolbar {
-      grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
-      gap: 6px;
+    .title {
+      font-size: 13px;
     }
-    .pair-head {
-      padding: 8px;
+    .title :global(svg) {
+      display: none;
     }
-    .pair-head strong {
+    .title {
+      color: #ded0fc;
+    }
+    time {
+      white-space: normal;
+      min-height: 30px;
+    }
+    .choose {
+      padding: 0;
+      margin: 0;
+      text-align: left;
+    }
+    .base-label {
+      gap: 2px;
+    }
+    .picker {
+      font-size: 12px;
+    }
+    .index {
       font-size: 11px;
+    }
+    .measure-row th {
+      hyphens: auto;
     }
   }
 </style>

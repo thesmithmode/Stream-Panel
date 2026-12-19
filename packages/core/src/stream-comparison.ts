@@ -13,6 +13,7 @@ export interface StreamComparisonItem {
   durationMs: number;
   audience: number;
   core: number;
+  overlap: number[];
   common: number;
   absentFromBase: number;
   viewers: ReturnType<typeof streamMetrics>['viewers'];
@@ -39,7 +40,7 @@ export type ComparisonSettings = Pick<
   | 'youtubeAccount'
 >;
 
-/** Retain only the baseline IDs while projecting full, unpaged session facts inside the worker. */
+/** Compute all pairwise counts in one pass so switching baseline requires no other report or audience IDs on the client. */
 export function compareStreams(
   history: AnalyticsHistory,
   ids: string[],
@@ -54,7 +55,7 @@ export function compareStreams(
     return row;
   });
   const items: StreamComparisonItem[] = [];
-  let base: Set<string> | undefined;
+  const attendance = new Map<string, number>();
   for (const row of ordered) {
     const id = String(row.id),
       endedAt = Number(row.ended_at_ms);
@@ -71,9 +72,19 @@ export function compareStreams(
     const stream = report.streamComparison.find((s) => s.id === id);
     if (!stream) throw Error('INVALID_SESSION_COMPARISON');
     const people = report.audience.filter((p) => p.attendanceSessionIds.includes(id)).map((p) => p.id);
-    base ??= new Set(people);
-    let common = 0;
-    for (const person of people) if (base.has(person)) common++;
+    const index = items.length;
+    const overlap = Array<number>(ordered.length).fill(0);
+    overlap[index] = people.length;
+    for (const person of people) {
+      const seen = attendance.get(person) ?? 0;
+      for (let j = 0; j < index; j++)
+        if (seen & (1 << j)) {
+          overlap[j] = overlap[j]! + 1;
+          items[j]!.overlap[index] = overlap[j]!;
+        }
+      attendance.set(person, seen | (1 << index));
+    }
+    const common = overlap[0]!;
     // Use the event ledger just like history, including tips attributed to a stream without a known timestamp.
     const donationCount = Number(row.donationCount),
       pendingDonations = Number(row.pendingDonations);
@@ -90,6 +101,7 @@ export function compareStreams(
       durationMs,
       audience: people.length,
       core: stream.core,
+      overlap,
       common,
       absentFromBase: people.length - common,
       viewers: stream.viewers,

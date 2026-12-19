@@ -21,6 +21,7 @@
   import type { Session } from './api';
   import { api, getProfile, money, type Summary } from './api';
   let {
+    donationConnection,
     section = '',
     profile,
     twitchIntervalTime = 'clock',
@@ -33,6 +34,7 @@
     changed,
     onStream,
   }: {
+    donationConnection: string;
     section?: string;
     profile: string;
     twitchIntervalTime?: 'clock' | 'elapsed';
@@ -381,11 +383,12 @@
     </section>
 
     <Insights sessionId={sessionFilter} refreshToken={summary} {onPerson} {onStream} />
-    {#if sessionFilter}<StreamDonations sessionId={sessionFilter} {onPerson} {changed} /><Following
-        hideEmpty
+    {#if sessionFilter}<StreamDonations
+        connection={donationConnection}
         sessionId={sessionFilter}
         {onPerson}
-      />{/if}
+        {changed}
+      /><Following hideEmpty sessionId={sessionFilter} {onPerson} />{/if}
   {:else if activeTab === 'current' && live}
     <CurrentChatParticipants sessionId={sessionFilter} {onPerson} />
   {:else if activeTab === 'people'}

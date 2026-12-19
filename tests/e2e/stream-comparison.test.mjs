@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { application } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
-import { goto, reload, saveCoverage } from '../helpers/browser-coverage.mjs';
+import { goto, reload, saveCoverage, startCoverage } from '../helpers/browser-coverage.mjs';
 import { refreshData } from '../helpers/navigation.mjs';
 
 test(
@@ -61,6 +61,10 @@ test(
       browser = await launchBrowser();
       const page = await browser.newPage({ viewport: { width: 1280, height: 940 } });
       const errors = [];
+      const comparisons = [];
+      page.on('request', (r) => {
+        if (new URL(r.url()).pathname === '/api/v1/sessions/compare') comparisons.push(r.url());
+      });
       page.on('pageerror', (e) => errors.push(e.message));
       page.setDefaultTimeout(16000);
       const url = new URL(app.bootstrap());
@@ -75,6 +79,11 @@ test(
         await button(i + 1 + ' октября, эфиров: 1').click();
         await page.locator('[data-session-id="' + ids[i] + '"] input').check();
       }
+      if (process.env.STREAM_PANEL_QA_DIR) {
+        await page.setViewportSize({ width: 320, height: 900 });
+        await page.screenshot({ path: process.env.STREAM_PANEL_QA_DIR + '/selection.png' });
+        await page.setViewportSize({ width: 1280, height: 940 });
+      }
       await button('Сравнить').click();
       const table = page.locator('.stream-comparison');
       await table.waitFor();
@@ -82,20 +91,39 @@ test(
       assert.equal(await table.locator('thead th').count(), 5);
       assert.match(await table.innerText(), /12,45/);
       assert.doesNotMatch(await table.innerText(), /NaN|Infinity|undefined/);
+      const beforeBase = comparisons.length;
       await button('Сделать базой').first().click();
       await table.locator('thead .base-column').filter({ hasText: 'Знакомство с игрой' }).waitFor();
+      assert.equal(comparisons.length, beforeBase, 'baseline switch reuses pairwise overlaps');
       await reload(page);
       await table.locator('thead .base-column').filter({ hasText: 'Знакомство с игрой' }).waitFor();
-      for (const width of [1280, 677, 390, 320]) {
+      const afterReload = comparisons.length;
+      for (const width of [1280, 1024, 677, 390, 320]) {
         await page.setViewportSize({ width, height: 940 });
         if (width <= 720) await page.locator('#comparison-stream').selectOption(ids[2]);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'layout at ' + width);
+        await page.waitForFunction(
+          () =>
+            document.querySelectorAll('.stream-comparison thead th').length ===
+            (document.querySelector('.stream-comparison').clientWidth <= 740 ? 3 : 5),
+        );
+        assert.ok(await table.locator('thead').isVisible());
+        assert.ok(
+          await table
+            .locator('tbody tr')
+            .first()
+            .evaluate((row) => row.clientWidth >= row.closest('table').clientWidth - 1),
+          'metrics use the full table width',
+        );
         if (process.env.STREAM_PANEL_QA_DIR)
           await page.screenshot({ path: process.env.STREAM_PANEL_QA_DIR + '/compare-' + width + '.png' });
       }
       await button('Сделать базой').click();
       await table.locator('.base-card').filter({ hasText: 'Финал' }).waitFor();
-      await button('Открыть эфир').first().click();
+      await table
+        .getByRole('button', { name: /^Открыть эфир/ })
+        .first()
+        .click();
       await page.locator('.stream-facts').waitFor();
       await page.goBack();
       await table.waitFor();
@@ -104,6 +132,7 @@ test(
       assert.equal(await button('Сравнить').isEnabled(), true);
       await button('Сравнить').click();
       await table.waitFor();
+      assert.equal(comparisons.length, afterReload, 'back and reopen reuse the completed comparison');
       const path = '**/api/v1/sessions/compare?*';
       await page.route(path, (route) => route.fulfill({ status: 503, json: { error: 'STORAGE_UNAVAILABLE' } }));
       await refreshData(page);
@@ -111,6 +140,15 @@ test(
       await page.unroute(path);
       await button('Повторить').click();
       await page.getByText('Не удалось обновить сравнение.', { exact: false }).waitFor({ state: 'hidden' });
+      const chunk = '**/assets/StreamComparison-*.js';
+      await page.route(chunk, (route) => route.abort());
+      await reload(page);
+      await button('Перезагрузить страницу').waitFor();
+      await saveCoverage(page);
+      await page.unroute(chunk);
+      await button('Перезагрузить страницу').click();
+      await table.waitFor();
+      await startCoverage(page);
       await app.db.call('deleteSession', ids[3], Date.now());
       await refreshData(page);
       await button('К истории эфиров').waitFor();
