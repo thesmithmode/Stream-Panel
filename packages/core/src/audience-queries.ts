@@ -94,7 +94,7 @@ export class AudienceQueries {
         .map(({ _total, ...row }) => ({
           ...row,
           observedMinutes: [...(observations.get(String(row.id))?.values() ?? [])].reduce(
-            (sum, obs) => sum + obs.minutes.size,
+            (sum, obs) => sum + obs.minutes,
             0,
           ),
         }))
@@ -134,9 +134,9 @@ export class AudienceQueries {
       WHERE e.type='donation' AND ${fromMs === 0 ? '1' : `e.occurred_at_ms>=${fromMs}`}
         AND json_extract(e.payload_json,'$.currency') IS NOT NULL AND json_extract(e.payload_json,'$.amountMinor') IS NOT NULL GROUP BY i.person_id`;
     if (by === 'observed_minutes')
-      return `SELECT DISTINCT i.person_id,0 event_count FROM presence_members m
-      JOIN identities i ON i.id=m.identity_id JOIN presence_polls poll ON poll.id=m.poll_id
-      WHERE poll.status='complete' AND poll.completed_at_ms>=${fromMs}`;
+      return `SELECT DISTINCT i.person_id,0 event_count FROM identities i JOIN presence_identity_keys k ON k.identity_id=i.id
+      WHERE k.key IN (SELECT m.identity_key FROM presence_polls p JOIN presence_poll_keys pk ON pk.poll_id=p.id
+        JOIN presence_members_compact m ON m.poll_key=pk.key WHERE p.status='complete' AND p.completed_at_ms>=${fromMs})`;
     return `SELECT i.person_id,sum(counts.n) AS event_count FROM identities i JOIN (
       SELECT identity_id,count(*) AS n FROM events INDEXED BY events_identity_activity WHERE type!='donation' AND coalesce(occurred_at_ms,received_at_ms)>=${fromMs} GROUP BY identity_id
       UNION ALL SELECT identity_id,count(*) AS n FROM effective_events WHERE type='donation' AND coalesce(occurred_at_ms,received_at_ms)>=${fromMs} GROUP BY identity_id
@@ -901,19 +901,13 @@ export class AudienceQueries {
     let observedSessions = 0;
     const attended = new Set(youtube.sessionIds);
     let offsetSum = 0;
-    let offsetSessions = 0;
     const windows = excludedPerson ? undefined : this.observed.forPerson(personId, fromMs, followedAtMs);
     for (const [id, obs] of windows?.observations ?? []) {
-      observedBeforeFollowMinutes += windows?.before?.get(id)?.minutes.size ?? 0;
-      if (obs.minutes.size) {
-        attended.add(id);
-        observedSum += obs.minutes.size;
-        observedSessions++;
-        if (obs.first !== null) {
-          offsetSum += Math.max(0, obs.first - obs.startedAt);
-          offsetSessions++;
-        }
-      }
+      observedBeforeFollowMinutes += windows?.before?.get(id)?.minutes ?? 0;
+      attended.add(id);
+      observedSum += obs.minutes;
+      observedSessions++;
+      offsetSum += Math.max(0, obs.first - obs.startedAt);
     }
     return {
       personId: person.id,
@@ -928,7 +922,7 @@ export class AudienceQueries {
       lastObservedMs: excludedPerson ? null : lastObservedMs,
       observedMinutesThisSession: excludedPerson ? 0 : observedMinutesThisSession,
       avgObservedMinutes: observedSessions > 0 ? Math.round((observedSum / observedSessions) * 1000) / 1000 : null,
-      avgFirstObservedOffsetMs: offsetSessions > 0 ? Math.round(offsetSum / offsetSessions) : null,
+      avgFirstObservedOffsetMs: observedSessions > 0 ? Math.round(offsetSum / observedSessions) : null,
       sessionsWithObservation: observedSessions,
       sessionsWithAttendance: attended.size,
       estimatedChatMinutes: youtube.estimatedChatMinutes,
@@ -1001,7 +995,7 @@ export class AudienceQueries {
             donationCount: 0,
             donationTotals: {},
             observedMinutes: [...(observations.get(String(row.id))?.values() ?? [])].reduce(
-              (sum, obs) => sum + obs.minutes.size,
+              (sum, obs) => sum + obs.minutes,
               0,
             ),
           }))
@@ -1030,7 +1024,7 @@ export class AudienceQueries {
           messageCount: 0,
           donationCount: 0,
           donationTotals: {},
-          observedMinutes: observations.get(String(row.id))?.get(sessionId)?.minutes.size ?? 0,
+          observedMinutes: observations.get(String(row.id))?.get(sessionId)?.minutes ?? 0,
         }))
         .filter((row) => row.observedMinutes > 0)
         .sort((a, b) => b.observedMinutes - a.observedMinutes)
@@ -1115,7 +1109,7 @@ export class AudienceQueries {
           BigInt(donationTotals[tip.currency] ?? '0') + BigInt(tip.amount_minor)
         ).toString();
       const messageCount = sortBy === 'messages' ? Number(row.metric_count) : (messages.get(String(row.id)) ?? 0);
-      const observedMinutes = sessionId ? (observations?.get(String(row.id))?.get(sessionId)?.minutes.size ?? 0) : 0;
+      const observedMinutes = sessionId ? (observations?.get(String(row.id))?.get(sessionId)?.minutes ?? 0) : 0;
       return {
         id: row.id,
         display_name: row.display_name,
