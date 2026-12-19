@@ -439,6 +439,35 @@ export class IdentityLinks {
     ).map((row) => row.person_id);
   }
 
+  /** Only disclose eligible local targets, never the source or historical merge shells. */
+  personMatches(personId: string) {
+    const source = this.db.prepare('SELECT display_name FROM persons WHERE id=?').get(personId) as
+      { display_name: string } | undefined;
+    if (!source) throw Error('PERSON_NOT_FOUND');
+    const ids = this.candidatePersons(source.display_name).filter((id) => id !== personId);
+    if (!ids.length) return [];
+    return this.db
+      .prepare(
+        `
+      SELECT p.id,p.display_name,
+       (SELECT group_concat(DISTINCT source) FROM (SELECT source FROM identities WHERE person_id=p.id
+         UNION SELECT 'youtube' FROM youtube_identities WHERE person_id=p.id)) sources,
+       CASE WHEN EXISTS(SELECT 1 FROM identities WHERE person_id=p.id AND candidate_key=?)
+         OR EXISTS(SELECT 1 FROM youtube_identities WHERE person_id=p.id AND match_key=?)
+         THEN 'name' ELSE 'alias' END reason
+      FROM persons p WHERE p.id IN (SELECT value FROM json_each(?))
+       AND p.id NOT IN (SELECT person_id FROM service_people)
+       AND NOT EXISTS(SELECT 1 FROM person_merges m WHERE m.source_person_id=p.id AND m.undone_at_ms IS NULL)
+      ORDER BY reason DESC,p.display_name,p.id
+    `,
+      )
+      .all(candidateKey(source.display_name), matchKey(source.display_name), JSON.stringify(ids)) as {
+      id: string;
+      display_name: string;
+      sources: string;
+      reason: 'name' | 'alias';
+    }[];
+  }
   eventCount(personId?: string): number {
     const row =
       personId === undefined

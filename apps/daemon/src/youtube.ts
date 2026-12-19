@@ -999,6 +999,23 @@ export class YouTubeConnection implements ProviderConnection {
     this.backgroundAttempts.clear();
     this.status = { state: 'disconnected', account: '', detail: '' };
   }
+  /** True only when a connected, authorized client has neither a running poll nor its next poll timer. */
+  needsCycleRecovery(): boolean {
+    return (
+      !!this.config.value.youtube &&
+      !this.config.value.youtube.youtubeAuthBlocked &&
+      !this.pending &&
+      this.status.state === 'connected' &&
+      !this.timer &&
+      !this.running &&
+      this.retryUntil <= this.now()
+    );
+  }
+  /** Start only the missing poll; preserve normal timers, OAuth, quotas, and backoff. */
+  async recoverCycle() {
+    if (!this.needsCycleRecovery()) return;
+    await this.start();
+  }
   async disconnect() {
     await this.stop();
     delete this.config.value.youtube;

@@ -66,7 +66,7 @@ export class DonationFx {
    LEFT JOIN cbr_days d ON d.day=date(e.occurred_at_ms/1000,'unixepoch','+3 hours')
    LEFT JOIN cbr_rates r ON r.day=d.day AND r.currency=json_extract(e.payload_json,'$.currency')
    WHERE e.type='donation' AND e.occurred_at_ms IS NOT NULL AND json_extract(e.payload_json,'$.currency')<>'RUB'
-   AND r.day IS NULL AND (d.day IS NULL OR d.retry_at_ms<=?) ORDER BY day DESC LIMIT 10`,
+   AND r.day IS NULL AND (d.day IS NULL OR d.retry_at_ms<=?) ORDER BY d.retry_at_ms IS NOT NULL,d.retry_at_ms,day DESC LIMIT 10`,
         )
         .all(now) as { day: string }[]
     ).map((r) => r.day);
@@ -98,6 +98,16 @@ export class DonationFx {
         }
       })
       .immediate();
+  }
+  /** Persist a retry deadline without creating any exchange rates. */
+  defer(day: string, now: number): void {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('INVALID_CBR_DAY');
+    this.db
+      .prepare(
+        `INSERT INTO cbr_days(day,effective_day,retry_at_ms) VALUES(?,'',?)
+       ON CONFLICT(day) DO UPDATE SET retry_at_ms=?`,
+      )
+      .run(day, now + 60000, now + 900000);
   }
   pendingCount(botJson = '[]'): number {
     return (

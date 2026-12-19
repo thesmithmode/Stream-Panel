@@ -12,12 +12,13 @@ export interface Changes {
   sync?: unknown;
   release?: string;
 }
-export function screenVersion(view: View, _session: string, c: Changes) {
+export function screenVersion(view: View, _session: string, c: Changes, peoplePeriod = '') {
   const v = c.versions;
   const config = [c.configRevision, c.dataEpoch];
   const tick =
-    c.activeStream &&
-    (['overview', 'sessions', 'analytics'].includes(view) || (view === 'stream' && c.stream?.id === c.activeStream))
+    (view === 'people' && ['7', '30'].includes(peoplePeriod)) ||
+    (c.activeStream &&
+      (['overview', 'sessions', 'analytics'].includes(view) || (view === 'stream' && c.stream?.id === c.activeStream)))
       ? Math.floor((c.checkedAt ?? 0) / 60000)
       : null;
   if (view === 'connections' || view === 'settings') return JSON.stringify([c.connectionRevision, c.dataEpoch]);
@@ -29,4 +30,8 @@ export function screenVersion(view: View, _session: string, c: Changes) {
 }
 export function refreshInterval(preference: number, _view: View, _session: string, _c: Changes | null) {
   return [60, 300, 900].includes(preference) ? preference : 60;
+}
+
+export function peopleWindowTick(path: string, now = Date.now()) {
+  return path.startsWith('persons/page?') && /[?&]period=(7|30)(&|$)/.test(path) ? Math.floor(now / 60000) : null;
 }

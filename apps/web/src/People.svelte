@@ -69,10 +69,9 @@
     selectedIdentities = $state<string[]>([]),
     splitName = $state(''),
     merges = $state<MembershipAudit[]>([]),
-    candidates = $state<string[]>([]),
+    candidates = $state<{ id: string; display_name: string; sources: string; reason: 'name' | 'alias' }[]>([]),
     busy = $state(false),
-    sortBy = $state<'default' | 'messages' | 'donations' | 'observed_minutes'>(savedDirectory?.sort ?? 'default'),
-    tops = $state<PersonTop[]>([]);
+    sortBy = $state<'default' | 'messages' | 'donations' | 'observed_minutes'>(savedDirectory?.sort ?? 'default');
   const accounts = $derived(personAccounts(detail?.identities ?? [], detail?.display_name ?? ''));
   let platformLinks = $state<PlatformLink[]>([]);
   const platformLinkScope = $derived(
@@ -139,57 +138,30 @@
       .sort((a, b) => b.at - a.at),
   );
 
-  let donorCurrency = $state('RUB'),
-    rankRefresh = $state(0);
-  const donorCurrencies = $derived([...new Set(tops.flatMap((p) => Object.keys(p.donationTotals)))].sort());
-  const rankLabels = $derived(
-    new Map(
-      tops.map((t) => [
-        t.id,
-        sortBy === 'donations'
-          ? Object.entries(t.donationTotals)
-              .map(([currency, amount]) => money(amount, currency))
-              .join(' · ') || `${t.donationCount} донатов`
-          : sortBy === 'observed_minutes'
-            ? formatDuration(t.observedMinutes)
-            : `${t.messageCount} сообщ.`,
-      ]),
-    ),
-  );
-  let pageRows = $state<Person[]>([]),
+  type DirectoryRow = Person & Partial<PersonTop>;
+  type DirectoryPage = { items: DirectoryRow[]; total: number };
+  let rankRefresh = $state(0),
+    rows = $state<DirectoryRow[]>([]),
     peopleOffset = $state<number>(savedDirectory?.offset ?? 0),
     peopleTotal = $state(0),
     peopleLoading = $state(false),
     peopleLoaded = $state(false);
   const directory = latestRequest();
   let selectedSession = '';
-  const rows = $derived(
-    sortBy === 'default'
-      ? pageRows
-      : tops.map(
-          (t) =>
-            ({
-              is_bot: t.is_bot,
-              is_human: t.is_human,
-              is_donor: t.is_donor,
-              id: t.id,
-              display_name: t.display_name,
-              revision: t.revision,
-              event_count:
-                sortBy === 'messages' ? t.messageCount : sortBy === 'donations' ? t.donationCount : t.observedMinutes,
-              sources: t.sources,
-            }) as Person,
-        ),
-  );
-  const visible = $derived(
-    sortBy === 'default'
-      ? rows
-      : rows
-          .filter((person) => botFilter === 'all' || !person.is_bot)
-          .filter((person) =>
-            person.display_name.toLocaleLowerCase('ru-RU').includes(search.trim().toLocaleLowerCase('ru-RU')),
-          ),
-  );
+  function rankLabel(person: DirectoryRow) {
+    if (sortBy === 'donations') {
+      const amount = person.donationTotals?.RUB;
+      return amount === undefined ? 'Нет курса' : money(amount, 'RUB');
+    }
+    if (sortBy === 'observed_minutes') return formatDuration(person.observedMinutes ?? 0);
+    return `${person.messageCount} сообщ.`;
+  }
+  function showDirectory(result: DirectoryPage) {
+    rows = result.items;
+    peopleTotal = result.total;
+    peopleLoading = false;
+    peopleLoaded = true;
+  }
   $effect(() => {
     detailTab = ['overview', 'activity', 'messages', 'donations', 'notes', 'accounts'].includes(section)
       ? section
@@ -205,7 +177,7 @@
   ] as const;
   let directoryScroll = savedDirectory?.scroll ?? 0,
     forceDirectory = false;
-  let directoryKey = untrack(() => JSON.stringify([search, period, sortBy]));
+  let directoryKey = untrack(() => JSON.stringify([search, period, sortBy, botFilter]));
   function clearSelection() {
     selectedId = '';
     detail = null;
@@ -237,7 +209,8 @@
       untrack(() => {
         void loadAudit().catch((e) => (error = e.message));
         const id = detail.id;
-        void api<string[]>(`persons/${id}/candidates`)
+        candidates = [];
+        void api<typeof candidates>(`persons/${id}/candidates?details=1`)
           .then((value) => {
             if (selectedId === id) candidates = value;
           })
@@ -245,10 +218,13 @@
       });
   });
   $effect(() => {
-    const key = JSON.stringify([search, period, sortBy]);
+    const key = JSON.stringify([search, period, sortBy, botFilter]);
     if (key !== directoryKey) {
       directoryKey = key;
       peopleOffset = 0;
+      rows = [];
+      peopleTotal = 0;
+      peopleLoaded = false;
     }
   });
   function rememberDirectory() {
@@ -260,14 +236,12 @@
     const term = search.trim(),
       offset = peopleOffset,
       currentPeriod = period,
-      bots = botFilter;
+      bots = botFilter,
+      by = sortBy;
     void rankRefresh;
     const forced = forceDirectory;
     forceDirectory = false;
-    if (sortBy !== 'default') {
-      peopleLoading = false;
-      return;
-    }
+    error = '';
     peopleLoading = true;
     const timer = setTimeout(
       () => {
@@ -278,27 +252,17 @@
           offset: String(offset),
           limit: '50',
         });
+        if (by !== 'default') {
+          query.set('by', by);
+          if (by === 'donations') query.set('currency', 'RUB');
+        }
         void directory.run(
           (signal) =>
-            screenData<{ items: Person[]; total: number }>(
-              `persons/page?${query}`,
-              'people',
-              signal,
-              forced,
-              (result) => {
-                if (!signal.aborted) {
-                  pageRows = result.items;
-                  peopleTotal = result.total;
-                  peopleLoading = false;
-                  peopleLoaded = true;
-                }
-              },
-            ),
+            screenData<DirectoryPage>(`persons/page?${query}`, 'people', signal, forced, (result) => {
+              if (!signal.aborted) showDirectory(result);
+            }),
           (result) => {
-            pageRows = result.items;
-            peopleTotal = result.total;
-            peopleLoading = false;
-            peopleLoaded = true;
+            showDirectory(result);
             if (offset >= result.total && offset > 0)
               peopleOffset = Math.max(0, Math.floor(Math.max(0, result.total - 1) / 50) * 50);
           },
@@ -313,30 +277,6 @@
     return () => {
       clearTimeout(timer);
       directory.cancel();
-    };
-  });
-  $effect(() => {
-    const by = sortBy,
-      currency = donorCurrency;
-    void rankRefresh;
-    const session = period;
-    let cancelled = false;
-    if (by === 'default') {
-      tops = [];
-      return;
-    }
-    const q = new URLSearchParams({ by });
-    if (session) q.set('period', session);
-    if (by === 'donations') q.set('currency', currency);
-    void api<PersonTop[]>(`persons/tops?${q}`)
-      .then((rows) => {
-        if (!cancelled) tops = rows;
-      })
-      .catch((e) => {
-        if (!cancelled) error = e.message;
-      });
-    return () => {
-      cancelled = true;
     };
   });
   async function loadStats(id: string) {
@@ -461,29 +401,21 @@
           onclick={() => (sortBy = key)}>{label}</button
         >{/each}
     </div>
-    {#if sortBy === 'donations'}<div class="donor-filters"
-        >{#if donorCurrencies.length > 1}<label
-            >Сортировать по валюте<select aria-label="Валюта сортировки донатеров" bind:value={donorCurrency}
-              >{#each [...new Set(['RUB', ...donorCurrencies])] as c}<option value={c}>{c}</option>{/each}</select
-            ></label
-          >{/if}</div
-      >{/if}
     <div class="search">
       <input aria-label="Поиск человека" placeholder="Найти по имени…" bind:value={search} />
     </div>
     <div class="people-list">
-      {#if peopleLoading && !peopleLoaded && sortBy === 'default'}<p class="small muted" role="status"
-          >Загружаем людей…</p
-        >{/if}
-      {#if !visible.length && (peopleLoaded || !peopleLoading)}<div class="empty-small">
+      {#if peopleLoading && !peopleLoaded}<p class="small muted" role="status">Загружаем людей…</p>{/if}
+      {#if !rows.length && (peopleLoaded || !peopleLoading)}<div class="empty-small">
           <Icon name="people" size={36} />
           <p>{search.trim() ? 'Никого не найдено' : 'Пока никого нет'}</p>
           <span class="small muted"
             >{search.trim() ? 'Попробуйте другое имя.' : 'Аккаунты и донаты появятся после подключения.'}</span
           >
-        </div>{/if}{#each visible as person (person.id)}<button
+        </div>{/if}{#each rows as person (person.id)}<button
           class:chosen={selectedId === person.id}
           class="person-row"
+          data-person-id={person.id}
           class:bot-person={person.is_bot}
           class:human-person={person.is_human}
           aria-label={person.display_name}
@@ -492,10 +424,10 @@
             ><strong class={platformClass(person.sources)} class:youtube-secondary={person.youtubeSecondary}
               >{person.display_name}</strong
             ><small class:sr-only={!person.sources?.includes(',')}>{sourcesLabel(person.sources)}</small></span
-          >{#if sortBy !== 'default'}<span class="count">{rankLabels.get(person.id)}</span>{/if}</button
+          >{#if sortBy !== 'default'}<span class="count">{rankLabel(person)}</span>{/if}</button
         >{/each}
     </div>
-    {#if sortBy === 'default' && peopleTotal > 50}<div class="people-pages" aria-label="Страницы людей">
+    {#if peopleTotal > 50}<div class="people-pages" aria-label="Страницы людей">
         <button
           class="outline small"
           disabled={peopleLoading || peopleOffset === 0}
@@ -531,8 +463,7 @@
           onState={(state) => {
             const human = state.manualHuman || state.automaticHuman,
               bot = Number(!human && (state.manualBot || state.knownBot));
-            pageRows = pageRows.map((p) => (p.id === detail.id ? { ...p, is_bot: bot, is_human: human } : p));
-            tops = tops.map((p) => (p.id === detail.id ? { ...p, is_bot: bot, is_human: human } : p));
+            rows = rows.map((p) => (p.id === detail.id ? { ...p, is_bot: bot, is_human: human } : p));
           }}
           onChange={() => refreshPerson(detail.id)}
         />
@@ -684,6 +615,21 @@
                   })}>Разъединить выбранные</button
               >
             </div>{/if}
+          {#if candidates.length}<section class="possible-matches" aria-label="Возможные совпадения">
+              <h3>Возможные совпадения</h3>
+              {#each candidates as candidate (candidate.id)}<div class="possible-match">
+                  <span
+                    ><strong>{candidate.display_name}</strong><small
+                      >{sourcesLabel(candidate.sources)} · {candidate.reason === 'name'
+                        ? 'совпадает имя'
+                        : 'совпадает прежнее имя'}</small
+                    ></span
+                  >
+                  <button type="button" class="outline small" disabled={busy} onclick={() => (target = candidate.id)}
+                    >Выбрать</button
+                  >
+                </div>{/each}
+            </section>{/if}
           <h3>Объединить с человеком</h3>
           <div class="inline">
             <PersonPicker
@@ -692,7 +638,7 @@
               bind:value={target}
               includeBots={true}
               excludeId={selectedId ?? ''}
-              suggestedIds={candidates}
+              suggestedIds={candidates.map((candidate) => candidate.id)}
             />
             <button
               class="primary"
@@ -780,17 +726,6 @@
     font-size: 11px;
     overflow-wrap: anywhere;
   }
-  .donor-filters {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding: 8px 12px;
-  }
-  .donor-filters label {
-    display: grid;
-    gap: 6px;
-    font-size: 12px;
-  }
   .twitch {
     color: var(--twitch, #a970ff) !important;
   }
@@ -844,6 +779,32 @@
   .people-pages button {
     min-width: 0;
     min-height: 40px;
+  }
+  .possible-matches {
+    margin: 0.75rem 0 1rem;
+    padding: 0.65rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .possible-matches h3 {
+    margin: 0 0 0.35rem;
+    font-size: 0.95rem;
+  }
+  .possible-match {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.35rem 0;
+  }
+  .possible-match > span {
+    display: grid;
+    min-width: 0;
+    gap: 0.15rem;
+    overflow-wrap: anywhere;
+  }
+  .possible-match small {
+    color: var(--muted);
   }
   .person-scroll {
     min-height: 0;

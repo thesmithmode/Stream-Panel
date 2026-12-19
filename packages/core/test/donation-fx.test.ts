@@ -116,6 +116,56 @@ test('exact money conversion rejects missing/malformed inputs and retains large 
   assert.equal(rubMinor('1', '0.4900', 1), '0');
   assert.equal(rubMinor('900719925474099301', '100.0000', 1), '90071992547409930100');
 });
+test('failed CBR days are independently deferred, without rates or cache invalidation', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const at = Date.parse('2026-10-30T12:00:00Z');
+    s.createDonation(
+      {
+        personId: String(s.createPerson('Retry').id),
+        amount: '1',
+        currency: 'USD',
+        occurredAtMs: at,
+        message: '',
+        sourceName: 'Cash',
+      },
+      at,
+    );
+    const stamp = s.changeStamp();
+    const now = at;
+    s.deferExchangeDate('2026-10-30', now);
+    assert.deepEqual(s.pendingExchangeDates(now + 59999), []);
+    assert.deepEqual(s.pendingExchangeDates(now + 60000), ['2026-10-30']);
+    s.deferExchangeDate('2026-10-30', now + 60000);
+    assert.deepEqual(s.pendingExchangeDates(now + 959999), []);
+    assert.deepEqual(s.pendingExchangeDates(now + 960000), ['2026-10-30']);
+    assert.equal(s.changeStamp(), stamp);
+    s.saveExchangeRates('2026-10-30', '2026-10-29', [{ currency: 'USD', value: '80.0000', nominal: 1 }], now + 960000);
+    assert.deepEqual(s.pendingExchangeDates(now + 960000), []);
+  } finally {
+    s.close();
+  }
+});
+test('more than ten old failures rotate out so later dates are reached', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const personId = String(s.createPerson('Backlog').id),
+      base = Date.parse('2026-10-01T12:00:00Z');
+    for (let i = 0; i < 12; i++) {
+      const at = base + i * 86400000;
+      s.createDonation(
+        { personId, amount: '1', currency: 'USD', occurredAtMs: at, message: '', sourceName: 'Cash' },
+        at,
+      );
+    }
+    const first = s.pendingExchangeDates(base + 20 * 86400000);
+    assert.equal(first.length, 10);
+    for (const day of first) s.deferExchangeDate(day, base + 20 * 86400000);
+    assert.deepEqual(s.pendingExchangeDates(base + 20 * 86400000), ['2026-10-02', '2026-10-01']);
+  } finally {
+    s.close();
+  }
+});
 test('CBR rates persist and remain isolated between profiles and after reopening', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-fx-')),
     path = join(dir, 'db');

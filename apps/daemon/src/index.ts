@@ -11,6 +11,7 @@ import { createServer } from 'node:net';
 import { startAnalyticsWarmer } from './analytics-warmer.js';
 import { startEventRetention } from './event-retention.js';
 import { activatePendingRestore } from './restore-service.js';
+import { startCollectorSet } from './collector-lifecycle.js';
 
 const dir = process.env.STREAM_PANEL_DATA_DIR;
 const origin = process.env.STREAM_PANEL_PUBLIC_ORIGIN;
@@ -99,6 +100,7 @@ try {
 }
 let closing = false,
   collectorsStarted = false;
+const stopCollectorRecovery: Array<() => void> = [];
 const startCollectors = async () => {
   if (collectorsStarted || closing) return;
   for (const marker of ['deploying', 'initializing']) {
@@ -119,9 +121,9 @@ const startCollectors = async () => {
     [...hosted.runtimes.values()].map((runtime) => runtime.db.call('collectionLifecycle', 'start', Date.now())),
   );
   for (const runtime of hosted.runtimes.values()) {
-    void runtime.twitch.start();
-    void runtime.da.start();
-    void runtime.youtube.start();
+    stopCollectorRecovery.push(
+      startCollectorSet(runtime.twitch, runtime.da, runtime.youtube, runtime.youtubeSecondary),
+    );
   }
 };
 await startCollectors();
@@ -169,6 +171,7 @@ const shutdown = async (code = 0) => {
   stopAnalyticsWarming();
   stopEventRetention();
   stopDonationFx();
+  for (const stop of stopCollectorRecovery.splice(0)) stop();
   const timeout = setTimeout(() => process.exit(1), 10000);
   timeout.unref();
   try {

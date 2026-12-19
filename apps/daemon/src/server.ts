@@ -22,6 +22,7 @@ import { Configuration, secondaryYouTubeConfiguration } from './config.js';
 import { TwitchConnection, type SocketFactory } from './twitch.js';
 import { YouTubeConnection } from './youtube.js';
 import { DonationAlertsConnection } from './donationalerts.js';
+import { startCollectorSet } from './collector-lifecycle.js';
 
 export async function createApplication(
   dir: string,
@@ -478,15 +479,14 @@ export async function createApplication(
         ? reply.code(404).send({ error: 'NOT_FOUND' })
         : reply.sendFile('index.html'),
   );
+  let stopCollectorRecovery: (() => void) | undefined;
   app.addHook('onClose', async () => {
+    stopCollectorRecovery?.();
     await Promise.all([twitch.stop(), da.stop(), youtube.stop(), youtubeSecondary.stop()]);
     await db.stop();
   });
   if (connect) {
-    void twitch.start();
-    void da.start();
-    void youtube.start();
-    void youtubeSecondary.start();
+    stopCollectorRecovery = startCollectorSet(twitch, da, youtube, youtubeSecondary);
   }
   return { app, db, configuration, twitch, da, youtube, youtubeSecondary, bootstrap };
 }

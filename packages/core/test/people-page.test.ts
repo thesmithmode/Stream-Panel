@@ -61,3 +61,98 @@ test('following existence checks do not load event history', () => {
     store.close();
   }
 });
+
+test('ranked people pages search past the first hundred, match old Cyrillic nicknames, and exclude zero metrics', () => {
+  const store = new StreamStore(':memory:');
+  try {
+    const at = Date.UTC(2026, 9, 1, 12);
+    let target = '';
+    for (let i = 0; i < 125; i++) {
+      const name = `Пользователь ${String(i).padStart(3, '0')}`;
+      const row = store.ingest({
+        source: 'twitch',
+        accountId: 'owner',
+        externalId: `rank-${i}`,
+        type: 'chat.message',
+        actor: { externalId: `rank-${i}`, displayName: name },
+        occurredAtMs: at,
+        receivedAtMs: at,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'eventsub',
+        payload: { text: 'hello' },
+      });
+      if (i === 120) target = row.personId!;
+    }
+    store.renamePerson(target, 'Переименованный');
+    store.createPerson('Неактивный');
+    const page = store.personsPage('пОЛЬЗОВАТЕЛЬ 120', [], 0, 0, 50, 'humans', 'messages');
+    assert.equal(page.total, 1);
+    assert.equal(page.items[0]!.id, target);
+    assert.equal(page.items[0]!.messageCount, 1);
+    const ranked = store.personsPage('', [], 0, 100, 50, 'humans', 'messages');
+    assert.equal(ranked.total, 125);
+    assert.equal(ranked.items.length, 25);
+    assert.ok(ranked.items.every((person) => Number(person.messageCount) > 0));
+    assert.throws(() => store.personsPage('', [], 0, 0, 50, 'humans', 'surprise' as any), /INVALID_SORT/);
+  } finally {
+    store.close();
+  }
+});
+
+test('ranked pages keep exact rubles, pending donations and distinct observed minutes across filters', () => {
+  const store = new StreamStore(':memory:');
+  try {
+    const at = Date.UTC(2026, 8, 24, 10);
+    const session = store.startSession('owner', 'rank', at, 'platform', at);
+    for (const [name, amount, currency] of [
+      ['B', '9007199254740993', 'RUB'],
+      ['A', '9007199254740992', 'RUB'],
+      ['C', '600', 'USD'],
+    ] as const) {
+      store.ingest({
+        source: 'donationalerts',
+        accountId: 'da',
+        externalId: 'tip' + name,
+        type: 'donation',
+        actor: { externalId: 'name:' + name.toLowerCase(), displayName: name },
+        occurredAtMs: at,
+        receivedAtMs: at,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'rest',
+        payload: { amountMinor: amount, currency },
+      });
+    }
+    const donors = (offset: number, from = 0) => store.personsPage('', [], from, offset, 1, 'humans', 'donations');
+    assert.equal(donors(0).total, 3);
+    assert.deepEqual(donors(0).items[0]?.donationTotals, { RUB: '9007199254740993' });
+    assert.equal(donors(1).items[0]?.display_name, 'A');
+    assert.deepEqual(donors(2).items[0]?.donationTotals, {});
+    assert.equal(donors(3).total, 3);
+    assert.equal(donors(0, at + 1).total, 0);
+    for (const [i, userIds] of [
+      ['a', 'b', 'nightbot', 'custom-bot'],
+      ['b', 'nightbot', 'custom-bot'],
+    ].entries()) {
+      store.recordPoll(session, 'owner', {
+        startedAtMs: at + i * 60000,
+        completedAtMs: at + i * 60000 + 59999,
+        status: 'complete',
+        userIds,
+      });
+    }
+    store.endSession(session, at + 120000);
+    const observed = store.personsPage('', ['custom-bot'], 0, 0, 1, 'humans', 'observed_minutes');
+    assert.equal(observed.total, 2);
+    assert.equal(observed.items[0]?.observedMinutes, 2);
+    assert.equal(
+      store.personsPage('', ['custom-bot'], 0, 1, 1, 'humans', 'observed_minutes').items[0]?.observedMinutes,
+      1,
+    );
+    assert.equal(store.personsPage('', ['custom-bot'], 0, 0, 10, 'bots', 'observed_minutes').total, 1);
+    assert.throws(() => store.personsPage('', ['custom-bot'], 0, 0, 10, 'all', 'donations', 'bad'), /INVALID_CURRENCY/);
+  } finally {
+    store.close();
+  }
+});
