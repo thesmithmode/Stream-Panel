@@ -46,7 +46,7 @@ export function setServerVersions(
   values.classifications = JSON.stringify([v.people, v.donations, config]);
   values.donations = JSON.stringify([v.donations, v.people, config]);
   if (change.stream) {
-    const value = JSON.stringify([change.stream, v.follows, config]);
+    const value = JSON.stringify([change.stream, v.follows, v.people, v.donations, config]);
     values['stream:' + change.stream.id] = value;
     if (change.requestedSession) values['stream:' + change.requestedSession] = value;
   } else if (change.requestedSession) values['stream:' + change.requestedSession] = JSON.stringify([null, config]);
@@ -239,8 +239,17 @@ export async function rescanDonations() {
   const result = await api<{ ok: boolean; history: string }>('donationalerts/rescan', {});
   return result.ok ? '' : result.history || 'Импорт донатов не завершён.';
 }
+const eventTime = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'Europe/Moscow',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
 export function date(at: number | null) {
-  return at === null ? 'Время неизвестно' : new Date(at).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });
+  return at === null ? 'Время неизвестно' : eventTime.format(at);
 }
 export interface Event {
   id: string;

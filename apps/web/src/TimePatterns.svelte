@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { num } from './format';
   import Help from './Help.svelte';
   import { money } from './api';
   let { data, section = 'both' }: { section?: 'both' | 'time' | 'audience'; data: any } = $props();
@@ -70,11 +71,7 @@
             : 'всего',
   );
   const format = (n: number | null) =>
-    n === null
-      ? 'Нет данных'
-      : metric === 'amount'
-        ? money(String(Math.round(n)), available)
-        : n.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
+    n === null ? 'Нет данных' : metric === 'amount' ? money(String(Math.round(n)), available) : num(n);
   const groups = $derived([
     ...(data.composition.bots ? [{ label: 'Боты', count: data.composition.bots, color: '#69bce9' }] : []),
     { label: 'Ядро', count: data.composition.core, color: '#e4c568' },
@@ -271,7 +268,7 @@
   }
   @media (max-width: 480px) {
     .pattern-row {
-      grid-template-columns: 28px minmax(24px, 1fr) 72px;
+      grid-template-columns: 38px minmax(24px, 1fr) 72px;
       gap: 8px;
     }
     .pattern-row strong {

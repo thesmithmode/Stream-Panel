@@ -3,6 +3,7 @@
   import { api, rescanDonations } from './api';
   import { dateTime } from './format';
   import { statusLabel } from './labels';
+  import Icon from './Icon.svelte';
   import Credentials from './Credentials.svelte';
   import IntegrationGuide from './IntegrationGuide.svelte';
   import YouTube from './YouTube.svelte';
@@ -33,7 +34,6 @@
   });
   const twitchConnected = $derived(status?.twitch?.state === 'connected');
   const twitchError = $derived(status?.twitch?.state === 'error');
-  const daConnected = $derived(status?.donationalerts?.state === 'connected');
   const daLive = $derived(['connected', 'degraded'].includes(status?.donationalerts?.state));
   const youtubeDetail = $derived(
     (
@@ -71,7 +71,10 @@
     window.open(result.url, '_blank', 'noopener,noreferrer');
     message = 'Завершите вход в Google в открытой вкладке.';
   }
-  async function run(action: () => Promise<void>) {
+  let expanded = $state<Record<string, boolean>>({});
+  let noticeFor = $state('');
+  async function run(provider: string, action: () => Promise<void>) {
+    noticeFor = provider;
     busy = true;
     error = '';
     message = '';
@@ -118,16 +121,32 @@
       >{/if}</div
   >
 {/snippet}
+{#snippet providerHeader(key: string, name: string, active: boolean)}
+  {@const open = expanded[key] ?? active}
+  <header>
+    <h2>{name}</h2>
+    <span class="state" class:online={status[key]?.state === 'connected'}
+      >{statusLabel(status[key]?.state ?? 'disconnected')}</span
+    >
+    <button
+      class="provider-toggle"
+      aria-label={'Настроить ' + name}
+      aria-controls={'setup-' + key}
+      aria-expanded={open}
+      onclick={() => (expanded[key] = !open)}><Icon name="arrow" size={18} /></button
+    >
+  </header>
+{/snippet}
 <div class="settings-grid">
-  {#if status.user?.canViewCredentials ?? !status.serverMode}<Credentials />{/if}
   <section class="panel settings">
-    <header>
-      <h2>Twitch</h2>
-      <IntegrationGuide provider="Twitch" />
-      <span class="state" class:online={twitchConnected}>{statusLabel(status.twitch.state)}</span>
-    </header>
-    <div class="settings-body">
-      {@render syncInfo('twitch')}
+    {@render providerHeader(
+      'twitch',
+      'Twitch',
+      !!status.device || ['error', 'authorizing', 'connecting'].includes(status.twitch?.state),
+    )}
+    <div class="settings-body" id="setup-twitch">
+      <div class="provider-tools"><IntegrationGuide provider="Twitch" /></div>
+      {#if status.sync?.twitch?.lastSyncAt || status.sync?.twitch?.lastFollowersAt}{@render syncInfo('twitch')}{/if}
       {#if twitchError}<p role="alert" class="notice error"> Войди снова в Twitch — авторизация сброшена. </p>{/if}
       {#if twitchConnected}
         <p class="small">
@@ -139,13 +158,13 @@
           {#if status.twitch.capabilities.followers === 'Для проверки подписок нужен повторный вход в Twitch с разрешением читать подписчиков'}<button
               class="primary"
               disabled={busy}
-              onclick={() => run(twitch)}>Разрешить чтение подписчиков</button
+              onclick={() => run('twitch', twitch)}>Разрешить чтение подписчиков</button
             >{/if}
           <button
             class="outline"
             disabled={busy}
             onclick={() =>
-              run(async () => {
+              run('twitch', async () => {
                 if (
                   !(await confirmAction(
                     'Отключить Twitch?',
@@ -177,7 +196,7 @@
           </p>
         </details>
         <div class="actions">
-          <button class="primary" disabled={busy} onclick={() => run(twitch)}>Войти через Twitch</button>
+          <button class="primary" disabled={busy} onclick={() => run('twitch', twitch)}>Войти через Twitch</button>
         </div>
         {#if status.device}<div class="device">
             <strong>Код: {status.device.userCode}</strong><a
@@ -189,7 +208,7 @@
               class="outline small"
               disabled={busy}
               onclick={() =>
-                run(async () => {
+                run('twitch', async () => {
                   if (
                     !(await confirmAction(
                       'Отключить Twitch?',
@@ -206,16 +225,26 @@
             {status.twitch.detail}
           </p>{/if}
       {/if}
-    </div>
-  </section>
+
+      {#if noticeFor === 'twitch'}
+        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
+        {#if message}<p role="status" class="notice">{message}</p>{/if}
+      {/if}</div
+    ></section
+  >
   <section class="panel settings">
-    <header>
-      <h2>DonationAlerts</h2>
-      <IntegrationGuide provider="DonationAlerts" redirect={status.config.daRedirectUri} />
-      <span class="state" class:online={daConnected}>{statusLabel(status.donationalerts.state)}</span>
-    </header>
-    <div class="settings-body">
-      {@render syncInfo('donationalerts')}
+    {@render providerHeader(
+      'donationalerts',
+      'DonationAlerts',
+      ['error', 'authorizing', 'connecting'].includes(status.donationalerts?.state),
+    )}
+    <div class="settings-body" id="setup-donationalerts">
+      <div class="provider-tools"
+        ><IntegrationGuide provider="DonationAlerts" redirect={status.config.daRedirectUri} /></div
+      >
+      {#if status.sync?.donationalerts?.lastSyncAt || status.sync?.donationalerts?.lastFollowersAt}{@render syncInfo(
+          'donationalerts',
+        )}{/if}
       {#if daLive && status.donationalerts.capabilities?.history && !error}
         <p class="small muted">{status.donationalerts.capabilities.history}</p>
       {/if}
@@ -229,7 +258,7 @@
             class="outline"
             disabled={busy}
             onclick={() =>
-              run(async () => {
+              run('donationalerts', async () => {
                 if (
                   !(await confirmAction(
                     'Отключить DonationAlerts?',
@@ -245,7 +274,7 @@
             class="text-button"
             disabled={busy}
             onclick={() =>
-              run(async () => {
+              run('donationalerts', async () => {
                 error = await rescanDonations();
                 if (!error) message = 'Данные о донатах обновлены.';
               })}>Обновить данные о донатах</button
@@ -291,24 +320,33 @@
           </p>
         </details>
         <div class="actions">
-          <button class="primary" disabled={busy} onclick={() => run(donation)}>Подключить DonationAlerts</button>
+          <button class="primary" disabled={busy} onclick={() => run('donationalerts', donation)}
+            >Подключить DonationAlerts</button
+          >
         </div>
         {#if status.donationalerts.detail}<p class="small muted">
             {status.donationalerts.detail}
           </p>{/if}
       {/if}
-    </div>
-  </section>
+
+      {#if noticeFor === 'donationalerts'}
+        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
+        {#if message}<p role="status" class="notice">{message}</p>{/if}
+      {/if}</div
+    ></section
+  >
   <section class="panel settings">
-    <header
-      ><h2>YouTube</h2><IntegrationGuide provider="YouTube" redirect={status.config.youtubeRedirectUri ?? ''} /><span
-        class="state"
-        class:online={status.youtube?.state === 'connected'}
-        >{statusLabel(status.youtube?.state ?? 'disconnected')}</span
-      ></header
-    >
-    <div class="settings-body">
-      {@render syncInfo('youtube')}
+    {@render providerHeader(
+      'youtube',
+      'YouTube',
+      (!!status.config.hasYoutubeSecret && status.youtube?.state !== 'connected') ||
+        ['error', 'authorizing', 'connecting'].includes(status.youtube?.state),
+    )}
+    <div class="settings-body" id="setup-youtube">
+      <div class="provider-tools"
+        ><IntegrationGuide provider="YouTube" redirect={status.config.youtubeRedirectUri ?? ''} /></div
+      >
+      {#if status.sync?.youtube?.lastSyncAt || status.sync?.youtube?.lastFollowersAt}{@render syncInfo('youtube')}{/if}
       {#if status.youtube?.state !== 'connected'}<p class="small muted">{youtubeDetail}</p>{/if}
       {#if status.youtube?.state === 'connected'}<YouTube />{/if}
       {#if ['connected', 'connecting', 'error'].includes(status.youtube?.state)}
@@ -329,13 +367,13 @@
           {#if status.youtube?.state === 'error'}<button
               class="primary"
               disabled={busy}
-              onclick={() => run(youtubeLogin)}>Повторить вход в Google</button
+              onclick={() => run('youtube', youtubeLogin)}>Повторить вход в Google</button
             >{/if}
           <button
             class="outline"
             disabled={busy}
             onclick={() =>
-              run(async () => {
+              run('youtube', async () => {
                 if (
                   !(await confirmAction(
                     'Отключить YouTube?',
@@ -370,18 +408,23 @@
             /></label
           >{/if}
         <p class="small muted">Redirect: <code>{status.config.youtubeRedirectUri ?? ''}</code></p>
-        <button class="primary" disabled={busy} onclick={() => run(youtubeLogin)}>Войти через YouTube</button>
+        <button class="primary" disabled={busy} onclick={() => run('youtube', youtubeLogin)}>Войти через YouTube</button
+        >
       {/if}
-    </div>
-  </section>
 
+      {#if noticeFor === 'youtube'}
+        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
+        {#if message}<p role="status" class="notice">{message}</p>{/if}
+      {/if}</div
+    ></section
+  >
   <section class="panel settings" aria-label="Дополнительный YouTube">
-    <header
-      ><h2>YouTube · второй канал</h2><span class="state" class:online={status.youtubeSecondary?.state === 'connected'}
-        >{statusLabel(status.youtubeSecondary?.state ?? 'disconnected')}</span
-      ></header
-    >
-    <div class="settings-body">
+    {@render providerHeader(
+      'youtubeSecondary',
+      'YouTube · второй канал',
+      ['error', 'authorizing', 'connecting'].includes(status.youtubeSecondary?.state),
+    )}
+    <div class="settings-body" id="setup-youtubeSecondary">
       <p class="small muted"
         >Участники и события второго канала. Аналитика — по основному каналу; ники второго отмечены тёмно-красным.</p
       >
@@ -400,23 +443,28 @@
           /></label
         >
         <p class="small muted">Redirect: <code>{status.config.youtubeRedirectUri ?? ''}</code></p>
-        <button class="primary" disabled={busy} onclick={() => run(secondaryLogin)}>Подключить второй YouTube</button>
+        <button class="primary" disabled={busy} onclick={() => run('youtubeSecondary', secondaryLogin)}
+          >Подключить второй YouTube</button
+        >
       {/if}
       {#if ['connected', 'connecting', 'error', 'authorizing'].includes(status.youtubeSecondary?.state)}<button
           class="outline"
           disabled={busy}
           onclick={() =>
-            run(async () => {
+            run('youtubeSecondary', async () => {
               if (await confirmAction('Отключить второй YouTube?', 'История сохранится.', 'Отключить'))
                 await api('youtube/disconnect', { account: 'secondary' });
             })}>Отключить второй YouTube</button
         >{/if}
-    </div>
-  </section>
+
+      {#if noticeFor === 'youtubeSecondary'}
+        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
+        {#if message}<p role="status" class="notice">{message}</p>{/if}
+      {/if}</div
+    ></section
+  >
+  {#if status.user?.canViewCredentials ?? !status.serverMode}<Credentials />{/if}
 </div>
-{#if error}<p role="alert" class="notice error">{error}</p>{/if}{#if message}<p role="status" class="notice">
-    {message}
-  </p>{/if}
 
 <style>
   .integration-sync {
@@ -433,8 +481,80 @@
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
-  :global(.settings > header) {
+  .settings-grid {
+    gap: 12px;
+    align-items: start;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  }
+  .settings-grid :global(.panel) {
+    margin: 0;
+    min-width: 0;
+  }
+  .provider-toggle {
+    display: none;
+  }
+  .provider-tools {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .provider-tools :global(.integration-guide) {
+    flex-basis: 100%;
+  }
+  .settings > header {
     flex-wrap: wrap;
     gap: 12px;
+  }
+  @media (max-width: 720px) {
+    .settings > header {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 32px;
+      gap: 4px 8px;
+      min-height: 72px;
+      padding: 12px 16px;
+    }
+    .state {
+      grid-column: 1;
+      letter-spacing: 0;
+      font-size: 13px;
+      text-transform: none;
+    }
+    .provider-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      grid-area: 1/2/3/3;
+      border: none;
+      background: transparent;
+      color: var(--accent);
+      padding: 0;
+      min-height: 44px;
+    }
+    .provider-toggle::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+    }
+    .provider-toggle[aria-expanded='true'] :global(svg) {
+      transform: rotate(90deg);
+    }
+    .settings > header:has([aria-expanded='false']) {
+      border-bottom: 0;
+    }
+    .settings > header:has([aria-expanded='false']) + .settings-body {
+      display: none;
+    }
+    .settings-body :global(button) {
+      min-height: 44px;
+    }
+    .settings-body :global(.actions) {
+      margin-bottom: 4px;
+    }
+    .settings-grid .settings > .settings-body {
+      padding: 8px 14px 14px;
+    }
   }
 </style>

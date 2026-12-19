@@ -1,6 +1,7 @@
 import type { TwitchConnection } from './twitch.js';
 import type { DonationAlertsConnection } from './donationalerts.js';
 import type { YouTubeConnection } from './youtube.js';
+import type { StorePort } from './store-contract.js';
 
 type Recoverable = {
   needsCycleRecovery(): boolean;
@@ -36,4 +37,33 @@ export function startCollectorSet(
   }, 60_000);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+type Runtime = {
+  db: StorePort<'collectionLifecycle'>;
+  twitch: TwitchConnection;
+  da: DonationAlertsConnection;
+  youtube: YouTubeConnection;
+  youtubeSecondary: YouTubeConnection;
+};
+
+/** Mark lifecycle rows before starting providers; roll back partial starts so callers can retry. */
+export async function startCollectorRuntimes(runtimes: Iterable<Runtime>, stopping: () => boolean = () => false) {
+  const active = [...runtimes],
+    at = Date.now();
+  const lifecycle = await Promise.allSettled(
+    active.map((runtime) => runtime.db.call('collectionLifecycle', 'start', at)),
+  );
+  const failed = lifecycle.find((result) => result.status === 'rejected');
+  if (failed?.status === 'rejected') {
+    await Promise.allSettled(active.map((runtime) => runtime.db.call('collectionLifecycle', 'stop', Date.now())));
+    throw failed.reason;
+  }
+  if (stopping()) {
+    await Promise.allSettled(active.map((runtime) => runtime.db.call('collectionLifecycle', 'stop', Date.now())));
+    return [];
+  }
+  return active.map((runtime) =>
+    startCollectorSet(runtime.twitch, runtime.da, runtime.youtube, runtime.youtubeSecondary),
+  );
 }

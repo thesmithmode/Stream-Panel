@@ -22,13 +22,13 @@ test(
       await goto(page, a.bootstrap());
       await page.locator('.channel-metrics').waitFor();
       assert.equal(new URL(page.url()).searchParams.get('view'), 'overview');
-      assert.deepEqual(await page.locator('.sidebar nav button').allTextContents(), [
+      assert.deepEqual(await page.locator('.sidebar nav button').allInnerTexts(), [
         'Обзор',
         'Стримы',
-        'Аналит.',
+        'Анализ',
         'Люди',
         'Донаты',
-        'Интегр.',
+        'Связи',
         'Настр.',
       ]);
       await navigate(page, 'Стримы');

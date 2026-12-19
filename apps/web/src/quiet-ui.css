@@ -1508,14 +1508,34 @@ textarea:focus-visible {
   color: var(--muted);
 }
 
-/* Stream sections remain full-size touch targets when the live audience tab wraps. */
+/* Short labels keep the live audience and clips within thumb reach. */
+.tab-short,
+.nav-short {
+  display: none;
+}
 @media (max-width: 720px) {
-  .stream-page > .section-tabs,
+  .tab-short,
+  .sidebar nav button .nav-short {
+    display: inline;
+  }
+  .tab-full,
+  .sidebar nav button .nav-full {
+    display: none;
+  }
   .stream-page .section-tabs {
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    column-gap: 16px;
-    row-gap: 0;
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 0;
+  }
+  .stream-page .section-tabs button {
+    flex: 1 0 auto;
+    font-size: clamp(12px, 3.55vw, 15px);
+    padding-inline: 2px;
+    min-width: 44px;
+  }
+  .stream-page .section-tabs:has(> :nth-child(5)) button {
+    font-size: clamp(11px, 3.35vw, 15px);
   }
 }
 
@@ -1719,13 +1739,61 @@ textarea:focus-visible {
     grid-template-columns: repeat(7, minmax(0, 1fr));
   }
   .sidebar nav button {
-    min-height: 56px;
-    padding: 3px 0;
-    gap: 2px;
-    font-size: 9px;
+    min-height: 60px;
+    padding: 4px 0;
+    gap: 4px;
+    font-size: clamp(10px, 2.85vw, 12px);
   }
   .sidebar nav button svg {
-    width: 18px;
-    height: 18px;
+    width: 21px;
+    height: 21px;
+  }
+  .sidebar nav button.active {
+    box-shadow: inset 0 2px var(--accent);
+    font-weight: 600;
+  }
+}
+
+@media (max-width: 720px) {
+  .analytics-page .analytics-kpis {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+  }
+  .analytics-page .analytics-kpis strong {
+    font-size: clamp(18px, 5.6vw, 24px);
+  }
+}
+.live-entry {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--teal) 9%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--teal) 30%, var(--bg));
+  margin-bottom: 12px;
+}
+.live-entry button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  min-height: 48px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font-size: 14px;
+}
+.live-entry button:first-child {
+  color: var(--teal);
+  font-weight: 600;
+}
+.live-entry button:last-child {
+  margin-left: auto;
+}
+@media (max-width: 360px) {
+  .live-entry button {
+    font-size: 13px;
+    gap: 4px;
+    padding-inline: 8px;
   }
 }

@@ -8,15 +8,8 @@ export function clearScreenData() {
   entries.clear();
   bytes = 0;
 }
-export function screenData<T = unknown>(
-  path: string,
-  domain: string,
-  signal?: AbortSignal,
-  force = false,
-  preview?: (value: T, savedAt: number) => void,
-): Promise<T> {
-  const epoch = generation,
-    profile = getProfile(),
+function screenKey(path: string, domain: string) {
+  const profile = getProfile(),
     revision = getDataRevision(profile),
     server = getServerRevision(profile, domain),
     key = JSON.stringify([
@@ -27,6 +20,20 @@ export function screenData<T = unknown>(
       server,
       path === 'donations/totals' ? Math.floor(Date.now() / 60000) : peopleWindowTick(path),
     ]);
+  return { profile, revision, server, key };
+}
+export function cachedScreenData(path: string, domain: string) {
+  return entries.get(screenKey(path, domain).key)?.value;
+}
+export function screenData<T = unknown>(
+  path: string,
+  domain: string,
+  signal?: AbortSignal,
+  force = false,
+  preview?: (value: T, savedAt: number) => void,
+): Promise<T> {
+  const epoch = generation;
+  const { profile, revision, server, key } = screenKey(path, domain);
   const prior = entries.get(key);
   if (prior && !force) return Promise.resolve(prior.value);
   const task =

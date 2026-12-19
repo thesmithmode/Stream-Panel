@@ -11,7 +11,7 @@ import { createServer } from 'node:net';
 import { startAnalyticsWarmer } from './analytics-warmer.js';
 import { startEventRetention } from './event-retention.js';
 import { activatePendingRestore } from './restore-service.js';
-import { startCollectorSet } from './collector-lifecycle.js';
+import { startCollectorRuntimes } from './collector-lifecycle.js';
 
 const dir = process.env.STREAM_PANEL_DATA_DIR;
 const origin = process.env.STREAM_PANEL_PUBLIC_ORIGIN;
@@ -99,31 +99,42 @@ try {
   throw error;
 }
 let closing = false,
-  collectorsStarted = false;
+  collectorsStarted = false,
+  collectorsStarting = false,
+  collectorStartFailures = 0,
+  nextCollectorStartAt = 0;
 const stopCollectorRecovery: Array<() => void> = [];
 const startCollectors = async () => {
-  if (collectorsStarted || closing) return;
-  for (const marker of ['deploying', 'initializing']) {
-    try {
-      await access(join(dir, marker));
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.error('Maintenance state unavailable; collectors remain stopped');
+  if (collectorsStarted || collectorsStarting || closing || Date.now() < nextCollectorStartAt) return;
+  collectorsStarting = true;
+  try {
+    for (const marker of ['deploying', 'initializing']) {
+      try {
+        await access(join(dir, marker));
         return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          console.error('Maintenance state unavailable; collectors remain stopped');
+          return;
+        }
       }
     }
-  }
-  collectorsStarted = true;
-  // Promotion can clear maintenance between scheduler ticks; recheck backup immediately.
-  void runBackup();
-  await Promise.all(
-    [...hosted.runtimes.values()].map((runtime) => runtime.db.call('collectionLifecycle', 'start', Date.now())),
-  );
-  for (const runtime of hosted.runtimes.values()) {
-    stopCollectorRecovery.push(
-      startCollectorSet(runtime.twitch, runtime.da, runtime.youtube, runtime.youtubeSecondary),
-    );
+    const stop = await startCollectorRuntimes(hosted.runtimes.values(), () => closing);
+    if (closing) {
+      for (const stopRecovery of stop) stopRecovery();
+      return;
+    }
+    collectorsStarted = true;
+    collectorStartFailures = 0;
+    nextCollectorStartAt = 0;
+    stopCollectorRecovery.push(...stop);
+    // Promotion can clear maintenance between scheduler ticks; recheck backup immediately.
+    void runBackup();
+  } catch (error) {
+    console.error('Collector startup failed; will retry', error);
+    nextCollectorStartAt = Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(collectorStartFailures++, 5));
+  } finally {
+    collectorsStarting = false;
   }
 };
 await startCollectors();

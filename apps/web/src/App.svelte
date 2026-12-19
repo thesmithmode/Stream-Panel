@@ -87,6 +87,7 @@
     if (!authorized) {
       clearAnalyticsCache();
       screens.clear();
+      statuses.clear();
     }
   });
   let changes = $state<Changes | null>(null);
@@ -109,11 +110,14 @@
   let refreshTask: { epoch: number; task: Promise<void>; controller: AbortController } | null = null;
   // Retain the shell as well as the reports: remounting a cached report must not
   // wait for changes/status first. Revalidate in the background on every visit.
+  // A status belongs to one authenticated profile, not to an individual route.
+  // Never restore an older connection or config when going back to a warm screen.
+  const statuses = new Map<Profile, { value: any; version: string; checkedAt: number; changes: Changes }>();
+  const statusKey = (c: Changes) => JSON.stringify([c.connectionRevision, c.configRevision, c.dataEpoch]);
   const screens = new Map<
     string,
     {
       revision: number;
-      status: any;
       changes: Changes | null;
       sessions: Session[];
       summary: Summary;
@@ -124,7 +128,7 @@
   function rememberScreen() {
     const key = screenKey();
     screens.delete(key);
-    screens.set(key, { revision: getDataRevision(profile), status, changes, sessions, summary, calendarDays });
+    screens.set(key, { revision: getDataRevision(profile), changes, sessions, summary, calendarDays });
     while (screens.size > 24) screens.delete(screens.keys().next().value!);
   }
   function saveRoute(replace = false) {
@@ -159,15 +163,20 @@
     scopeReady = false;
     summary = { messages: 0, donations: 0, totals: {}, chatters: null, lastPollAtMs: null, events: 0 };
     const saved = screens.get(screenKey());
+    const cachedStatus = statuses.get(profile);
+    status = cachedStatus?.value ?? null;
     if (saved && saved.revision === getDataRevision(profile)) {
-      ({ status, changes, sessions, summary, calendarDays } = saved);
+      ({ changes, sessions, summary, calendarDays } = saved);
       historyPending = false;
       scopeReady = true;
     } else if (tab === 'sessions') {
       sessions = [];
-      scopeReady = retainedHistory || status?.profile === profile;
-    } else if (status?.profile === profile && viewRequests(tab as View, sessionFilter).length === 1) {
-      // This screen has no shell reads beyond the already authenticated status.
+      changes = cachedStatus?.changes ?? null;
+      scopeReady = retainedHistory || status !== null;
+    } else if (status !== null && viewRequests(tab as View, sessionFilter).length === 1) {
+      // Child reads already use this profile's latest server versions. Do not
+      // restart them on the first /changes response unless something changed.
+      if (tab !== 'settings' && tab !== 'connections') changes = cachedStatus?.changes ?? null;
       scopeReady = true;
     }
   }
@@ -337,7 +346,12 @@
           !previous ||
           screenVersion(tab as View, sessionFilter, previous, peoplePeriod) !==
             screenVersion(tab as View, sessionFilter, next, peoplePeriod);
-      const connectionsChanged = !previous || previous.connectionRevision !== next.connectionRevision;
+      // Storage and backup health have no revision in /changes.
+      const lastStatus = statuses.get(profile);
+      const connectionsChanged =
+        lastStatus?.version !== statusKey(next) ||
+        Date.now() - lastStatus.checkedAt >= 300000 ||
+        (!previous && (tab === 'settings' || tab === 'connections'));
       const subscribersChanged =
         !previous ||
         previous.versions.subscribers !== next.versions.subscribers ||
@@ -354,7 +368,7 @@
           requests
             .filter(([key]) =>
               key === 'status'
-                ? connectionsChanged || fresh || !scopeReady
+                ? connectionsChanged || fresh || !!initialStatus
                 : changed || fresh || !scopeReady || (history && (historyPending || historyError)),
             )
             .map(async ([key, path]) => {
@@ -394,6 +408,12 @@
         authorizeCache();
       }
       if (status) status = { ...status, sync: next.sync, twitchIntervalTime: next.twitchIntervalTime };
+      statuses.set(profile, {
+        value: status,
+        version: statusKey(next),
+        checkedAt: values.status ? Date.now() : (lastStatus?.checkedAt ?? 0),
+        changes: next,
+      });
       changes = next;
       outdated = isOutdatedRelease(next.release);
       sessions = values.sessions ?? sessions;
@@ -452,9 +472,9 @@
       retryInitialization();
     }
   }
-  function navigate(next: string, person = '', replace = false) {
+  function navigate(next: string, person = '', replace = false, section = '') {
     if (next === 'analytics') analyticsSection = 'dynamics';
-    routeSection = '';
+    routeSection = section;
     returnTo = '';
     epoch++;
     if (next !== 'stream') sessionFilter = '';
@@ -722,6 +742,7 @@
       refreshTask?.controller.abort();
       clearAnalyticsCache();
       screens.clear();
+      statuses.clear();
       user = null;
       status = null;
       sessions = [];
@@ -731,6 +752,7 @@
       const denied = (event as CustomEvent<Profile>).detail;
       clearAnalyticsCache();
       screens.clear();
+      statuses.clear();
       if (denied !== profile) return;
       authorizationLost();
       void initialize();
@@ -843,19 +865,14 @@
       {#each nav as [key, label]}<button
           disabled={loading || !authorized}
           class:active={tab === key || (key === 'sessions' && tab === 'stream')}
-          aria-current={tab === key ? 'page' : undefined}
+          aria-current={tab === key || (key === 'sessions' && tab === 'stream') ? 'page' : undefined}
           onclick={() => navigate(key)}
           aria-label={label}
           title={label}
-          ><Icon name={key} /><span
-            >{key === 'analytics'
-              ? 'Аналит.'
-              : key === 'connections'
-                ? 'Интегр.'
-                : key === 'settings'
-                  ? 'Настр.'
-                  : label}</span
-          ></button
+          ><Icon name={key} />{#if key === 'analytics' || key === 'connections' || key === 'settings'}<span
+              class="nav-full">{label}</span
+            ><span class="nav-short">{key === 'analytics' ? 'Анализ' : key === 'connections' ? 'Связи' : 'Настр.'}</span
+            >{:else}<span>{label}</span>{/if}</button
         >{/each}
     </nav>
     {#if authorized}<div class="sidebar-refresh">{@render refreshControls()}</div>{/if}
@@ -992,7 +1009,25 @@
                 }}
               />
             </div>{/if}
-          {#if tab === 'overview'}<ChannelOverview
+          {#if tab === 'overview'}
+            {#if changes?.activeStream}
+              {@const stream = changes.activeStream}
+              <div class="live-entry">
+                <button
+                  onclick={() => {
+                    sessionFilter = stream;
+                    navigate('stream');
+                  }}><span class="dot"></span>Открыть эфир<Icon name="arrow" size={16} /></button
+                >
+                <button
+                  onclick={() => {
+                    sessionFilter = stream;
+                    navigate('stream', '', false, 'current');
+                  }}><Icon name="people" size={18} />Сейчас в чате</button
+                >
+              </div>
+            {/if}
+            <ChannelOverview
               {profile}
               timezone={status.config.analyticsSettings?.timezone ?? 'Europe/Moscow'}
               connect={() => navigate('connections')}
@@ -1038,7 +1073,11 @@
               {profile}
               {status}
               onChange={async (mode, presentationOnly) => {
-                if (status) status = { ...status, twitchIntervalTime: mode };
+                if (status) {
+                  status = { ...status, twitchIntervalTime: mode };
+                  const cached = statuses.get(profile);
+                  if (cached) cached.value = status;
+                }
                 if (!presentationOnly)
                   await action(async () => {
                     clearAnalyticsCache();

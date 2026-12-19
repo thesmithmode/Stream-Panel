@@ -242,7 +242,10 @@ export class StreamSessions {
         `SELECT s.*,
           (SELECT json_group_array(member_id) FROM session_groups g WHERE g.group_id=s.id) AS members_json,
           (SELECT count(*) FROM event_sessions es WHERE es.session_id=s.id) AS event_count,
-          (SELECT title FROM platform_streams p WHERE p.session_id=s.id AND trim(title)<>'' ORDER BY CASE platform WHEN 'twitch' THEN 0 ELSE 1 END,last_observed_at_ms DESC,account_id,external_id LIMIT 1) AS primaryTitle,
+          coalesce(
+            (SELECT title FROM platform_streams p WHERE p.session_id=s.id AND trim(title)<>'' ORDER BY CASE platform WHEN 'twitch' THEN 0 ELSE 1 END,last_observed_at_ms DESC,account_id,external_id LIMIT 1),
+            (SELECT title FROM stream_samples x WHERE x.session_id=s.id AND trim(title)<>'' ORDER BY observed_at_ms DESC LIMIT 1)
+          ) AS primaryTitle,
           (SELECT json_group_array(platform) FROM (SELECT DISTINCT platform FROM platform_streams p WHERE p.session_id=s.id ORDER BY platform)) AS platforms_json,
           (SELECT json_group_array(json_object('platform',platform,'url',url)) FROM (SELECT DISTINCT platform,url FROM platform_streams p WHERE p.session_id=s.id AND url IS NOT NULL ORDER BY platform,url)) AS urls_json
         FROM sessions s WHERE ${Array.isArray(sessionId) ? 's.id IN (SELECT value FROM json_each(?))' : '(? IS NULL OR s.id=?)'} AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)

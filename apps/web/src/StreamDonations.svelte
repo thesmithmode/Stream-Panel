@@ -152,7 +152,7 @@
 </script>
 
 {#if showAll || (total ?? 0) > 0 || error || importError}
-  <section class="panel stream-donations" aria-label={sessionId ? 'Донаты стрима' : 'Все донаты'}>
+  <section class="panel stream-donations" aria-label={sessionId ? 'Донаты стрима' : 'Все донаты'} aria-busy={loading}>
     <header
       ><h2
         >{sessionId ? 'Донаты стрима' : 'Все донаты'}
@@ -293,6 +293,14 @@
   }
   .donation-owner {
     min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .donation-owner > span,
+  .donation-owner > small,
+  .donation-owner > button {
+    min-width: 0;
+    max-width: 100%;
     overflow-wrap: anywhere;
   }
   .donation-owner .text-button {
@@ -305,6 +313,9 @@
   .donation-summary strong {
     color: var(--text);
     font-size: 17px;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .donation-message {
     white-space: pre-wrap;
@@ -328,13 +339,37 @@
   .candidate-list button {
     display: flex;
     gap: 8px;
+    min-height: 44px;
+  }
+  .stream-donations > header > button {
+    min-width: 44px;
+    min-height: 44px;
   }
   .candidate-list button.active {
     border-color: var(--accent);
   }
+  .donation-list > .actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    margin-block: 12px 4px;
+  }
+  .donation-list > .actions > :last-child {
+    justify-self: end;
+  }
+  .donation-list > .actions > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .donation-list > .actions > span {
+    text-align: center;
+    white-space: nowrap;
+  }
   @media (max-width: 600px) {
     .donation-summary {
       grid-template-columns: minmax(36%, 1fr) minmax(0, auto) 44px;
+      column-gap: 6px;
     }
     .donation-owner {
       grid-column: 1;
@@ -346,6 +381,7 @@
       overflow-wrap: anywhere;
       text-align: right;
       max-width: 100%;
+      min-width: 0;
     }
     .donation-summary > .icon-button {
       grid-column: 3;
@@ -358,6 +394,13 @@
     }
     .donation-list article > time {
       font-size: 11px;
+    }
+    .donation-list > .actions {
+      gap: 6px;
+    }
+    .donation-list > .actions > button {
+      padding-inline: 8px;
+      white-space: normal;
     }
   }
 </style>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startCollectorSet } from '../src/collector-lifecycle.js';
+import { startCollectorRuntimes, startCollectorSet } from '../src/collector-lifecycle.js';
 
 const fakeConnection = (name: string, needsRecovery = false) => {
   let recover = needsRecovery;
@@ -70,4 +70,45 @@ test('stop prevents later supervisor checks', async (t) => {
   await Promise.resolve();
   assert.equal(twitch.calls.recovered, 0);
   assert.equal(youtube.calls.recovered, 0);
+});
+
+test('failed lifecycle startup rolls back and can be retried before collectors start', async () => {
+  let fail = true;
+  const lifecycleCalls: string[] = [],
+    twitch = fakeConnection('twitch'),
+    da = fakeConnection('da'),
+    youtube = fakeConnection('youtube'),
+    secondary = fakeConnection('youtubeSecondary'),
+    runtime = {
+      db: {
+        call: async (_method: string, action: string) => {
+          lifecycleCalls.push(action);
+          if (action === 'start' && fail) {
+            fail = false;
+            throw new Error('temporary database error');
+          }
+        },
+      },
+      twitch,
+      da,
+      youtube,
+      youtubeSecondary: secondary,
+    };
+  await assert.rejects(() => startCollectorRuntimes([runtime] as never), /temporary database error/);
+  assert.deepEqual(
+    [twitch, da, youtube, secondary].map((item) => item.calls.started),
+    [0, 0, 0, 0],
+  );
+  assert.deepEqual(await startCollectorRuntimes([runtime] as never, () => true), []);
+  assert.deepEqual(
+    [twitch, da, youtube, secondary].map((item) => item.calls.started),
+    [0, 0, 0, 0],
+  );
+  const stops = await startCollectorRuntimes([runtime] as never);
+  assert.deepEqual(
+    [twitch, da, youtube, secondary].map((item) => item.calls.started),
+    [1, 1, 1, 1],
+  );
+  assert.deepEqual(lifecycleCalls, ['start', 'stop', 'start', 'stop', 'start']);
+  stops.forEach((stop) => stop());
 });
