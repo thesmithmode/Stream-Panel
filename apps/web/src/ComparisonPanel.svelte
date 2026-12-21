@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { analyticsReport } from './analytics-load';
-  import { getProfile } from './api';
+  import { getAuthorizationRevision, getProfile } from './api';
   import { screenData } from './screen-data';
+  import { comparisonData } from './comparison-data';
   const component = import('./StreamComparison.svelte').catch(() => null);
   import type { StreamComparisonResult } from '../../../packages/core/src/stream-comparison';
 
@@ -13,20 +14,12 @@
     onopen,
   }: { ids: string[]; onbase: (id: string) => void; onclose: () => void; onopen: (id: string) => void } = $props();
   // Canonical request order lets every baseline share one versioned result.
-  const path = $derived('sessions/compare?' + new URLSearchParams([...ids].sort().map((id) => ['id', id])));
-  let response = $state.raw<StreamComparisonResult | null>(null);
-  const data = $derived.by(() => {
-    if (!response) return null;
-    const order = [...ids].sort();
-    const base = order.indexOf(ids[0]!);
-    return {
-      items: ids.map((id) => {
-        const row = response!.items[order.indexOf(id)]!;
-        const common = row.overlap[base]!;
-        return { ...row, common, absentFromBase: row.audience - common };
-      }),
-    };
-  });
+  const requested = $derived([...ids].sort());
+  const path = $derived('sessions/compare?' + new URLSearchParams(requested.map((id) => ['id', id])));
+  let response = $state.raw<{ value: StreamComparisonResult; requested: string[] } | null>(null);
+  const data = $derived(response ? comparisonData(response.value, response.requested, ids) : null);
+  let savedAt = $state<number | null>(null);
+  let responseScope = '';
   let force = false;
   let error = $state(''),
     refresh = $state(0);
@@ -41,15 +34,35 @@
   $effect(() => {
     const controller = new AbortController(),
       profile = getProfile(),
+      authorization = getAuthorizationRevision(),
       url = path,
+      order = requested,
       fresh = force;
     force = false;
     void refresh;
-    const valid = () => !controller.signal.aborted && profile === getProfile();
-    void analyticsReport((signal) => screenData(url, 'overview', signal, fresh), controller.signal)
+    const valid = () =>
+      !controller.signal.aborted && profile === getProfile() && authorization === getAuthorizationRevision();
+    const scope = JSON.stringify([profile, authorization]);
+    if (responseScope !== scope) {
+      response = null;
+      savedAt = null;
+      responseScope = scope;
+    }
+    error = '';
+    void analyticsReport(
+      (signal) =>
+        screenData<StreamComparisonResult>(url, 'overview', signal, fresh, (value, at) => {
+          if (valid() && comparisonData(value, order, ids)) {
+            response = { value, requested: order };
+            savedAt = at;
+          }
+        }),
+      controller.signal,
+    )
       .then((result) => {
         if (valid()) {
-          response = result;
+          response = { value: result, requested: order };
+          savedAt = null;
           error = '';
         }
       })
@@ -57,6 +70,7 @@
         if (!valid()) return;
         if (['INVALID_SESSION_COMPARISON', 'SESSION_ACTIVE', 'SESSION_NOT_FOUND'].includes(e.message)) {
           response = null;
+          savedAt = null;
           error = 'Один из эфиров недоступен, ещё идёт или входит в выбранное объединение. Выберите эфиры заново.';
         } else error = 'Не удалось обновить сравнение.';
       });
@@ -77,6 +91,9 @@
   >
 {/if}
 {#if data}
+  {#if savedAt !== null}<p class="muted small" role="status"
+      >{error ? 'Показаны сохранённые данные.' : 'Показаны сохранённые данные. Обновляем сравнение…'}</p
+    >{/if}
   {#await component}
     <p role="status">Сравниваем эфиры…</p>
   {:then module}

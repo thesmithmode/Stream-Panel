@@ -19,6 +19,78 @@ const fakeConnection = (name: string, needsRecovery = false) => {
   };
 };
 
+test('a rejected provider start is reported and retried without blocking other providers', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const twitch = fakeConnection('twitch'),
+    da = fakeConnection('da'),
+    youtube = fakeConnection('youtube'),
+    secondary = fakeConnection('youtubeSecondary');
+  const errors: string[] = [];
+  let attempts = 0;
+  twitch.start = () => {
+    if (++attempts === 1) return Promise.reject(new Error('start failed')) as never;
+  };
+  const stop = startCollectorSet(twitch as never, da as never, youtube as never, secondary as never, (name) =>
+    errors.push(name),
+  );
+  await Promise.resolve();
+  assert.deepEqual(errors, ['twitch']);
+  assert.deepEqual(
+    [da, youtube, secondary].map((item) => item.calls.started),
+    [1, 1, 1],
+  );
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  assert.equal(attempts, 2);
+  stop();
+});
+
+test('supervisor never recovers a provider while its start or retry is pending', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const twitch = fakeConnection('twitch', true),
+    da = fakeConnection('da'),
+    youtube = fakeConnection('youtube'),
+    secondary = fakeConnection('youtubeSecondary');
+  let release!: () => void;
+  twitch.start = () => new Promise<void>((resolve) => (release = resolve)) as never;
+  const stop = startCollectorSet(twitch as never, da as never, youtube as never, secondary as never);
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  assert.equal(twitch.calls.recovered, 0);
+  release();
+  await Promise.resolve();
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  assert.equal(twitch.calls.recovered, 1);
+  stop();
+});
+
+test('supervisor does not recover during a failed start retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const twitch = fakeConnection('twitch', true),
+    da = fakeConnection('da'),
+    youtube = fakeConnection('youtube'),
+    secondary = fakeConnection('youtubeSecondary');
+  let attempts = 0;
+  let release!: () => void;
+  twitch.start = () => {
+    if (++attempts === 1) return Promise.reject(Error('temporary')) as never;
+    return new Promise<void>((resolve) => (release = resolve)) as never;
+  };
+  const stop = startCollectorSet(twitch as never, da as never, youtube as never, secondary as never, () => {});
+  await Promise.resolve();
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  assert.equal(attempts, 2);
+  assert.equal(twitch.calls.recovered, 0);
+  release();
+  await Promise.resolve();
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  assert.equal(twitch.calls.recovered, 1);
+  stop();
+});
+
 test('collector lifecycle starts primary and secondary providers', () => {
   const twitch = fakeConnection('twitch'),
     da = fakeConnection('da'),
@@ -44,6 +116,7 @@ test('supervisor leaves a scheduled collector alone and recovers only a missing 
     twitch.calls.recovered++;
     return new Promise<void>((resolve) => (release = resolve));
   };
+  await Promise.resolve();
   t.mock.timers.tick(60_000);
   await Promise.resolve();
   assert.equal(twitch.calls.recovered, 1);

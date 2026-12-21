@@ -291,16 +291,23 @@
   });
   async function loadStats(id: string) {
     const request = selectionGate.currentRequest();
+    const read = selectionGate.beginRead('stats');
     const requestedPeriod = period;
     const q = period ? `?period=${period}` : '';
     const value = await api<PersonStats>(`persons/${id}/stats${q}`);
-    if (selectionGate.isCurrent(request, id, requestedPeriod)) stats = value;
+    if (selectionGate.isCurrent(request, id, requestedPeriod) && selectionGate.isLatestRead(read, 'stats'))
+      stats = value;
   }
   async function refreshPerson(id: string, notify = true) {
     const request = selectionGate.currentRequest();
     const requestedPeriod = period;
+    if (!selectionGate.isCurrent(request, id, requestedPeriod)) {
+      if (notify) await onChange();
+      return;
+    }
+    const read = selectionGate.beginRead('person');
     const person = await api(`persons/${id}?events=false`);
-    if (selectionGate.isCurrent(request, id, requestedPeriod)) {
+    if (selectionGate.isCurrent(request, id, requestedPeriod) && selectionGate.isLatestRead(read, 'person')) {
       detail = person;
       await loadStats(id);
     }
@@ -309,6 +316,8 @@
   async function select(id: string, section?: string) {
     const requestedPeriod = period;
     const request = selectionGate.begin(id, requestedPeriod);
+    const personRead = selectionGate.beginRead('person');
+    const statsRead = selectionGate.beginRead('stats');
     const isCurrent = () => selectionGate.isCurrent(request, selectedId, period);
     if (selectedId !== id && initialId !== id) onSelect(id, section);
     if (selectedId !== id) {
@@ -325,13 +334,13 @@
     candidates = [];
     detailLoading = true;
     const showPerson = (person: Person) => {
-      if (!isCurrent()) return;
+      if (!isCurrent() || !selectionGate.isLatestRead(personRead, 'person')) return;
       if (!detail || name === detail.display_name) name = person.display_name;
       detail = person;
       detailLoading = false;
     };
     const showStats = (metrics: PersonStats) => {
-      if (isCurrent()) stats = metrics;
+      if (isCurrent() && selectionGate.isLatestRead(statsRead, 'stats')) stats = metrics;
     };
     try {
       await Promise.all([
@@ -339,11 +348,11 @@
         readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, showStats)
           .then(showStats)
           .catch((e) => {
-            if (isCurrent()) error = (e as Error).message;
+            if (isCurrent() && selectionGate.isLatestRead(statsRead, 'stats')) error = (e as Error).message;
           }),
       ]);
     } catch (e) {
-      if (isCurrent()) error = (e as Error).message;
+      if (isCurrent() && selectionGate.isLatestRead(personRead, 'person')) error = (e as Error).message;
     } finally {
       if (isCurrent()) detailLoading = false;
     }
@@ -402,7 +411,7 @@
       forceDirectory = !(event instanceof CustomEvent) || !event.detail?.validated || !!event.detail.force;
       rankRefresh++;
       const affected = event instanceof CustomEvent && event.detail?.affectedPeople;
-      if (selectedId && (!affected || affected.includes(selectedId))) {
+      if (selectedId && detail && (!affected || affected.includes(selectedId))) {
         const request = selectionGate.currentRequest(),
           id = selectedId,
           requestedPeriod = period;

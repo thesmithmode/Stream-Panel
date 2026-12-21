@@ -306,10 +306,10 @@ test(
     const { mkdir, writeFile, readFile } = await import('node:fs/promises');
     const { StreamStore } = await import('../../dist/packages/core/src/store.js');
     const root = await mkdtemp(join(tmpdir(), 'sp-local-cli-')),
-      legacy = join(root, 'old'),
-      dir = join(root, 'new'),
+      legacy = join(root, '.local/share/stream-panel'),
+      dir = join(root, '.local/share/stream-panel-local'),
       port = await freePort();
-    await mkdir(legacy);
+    await mkdir(legacy, { recursive: true });
     const store = new StreamStore(join(legacy, 'data.sqlite'));
     store.startSession('owner', 'old-stream', Date.now() - 60000, 'platform', Date.now() - 60000);
     store.close();
@@ -321,8 +321,10 @@ test(
       const c = spawn(process.execPath, ['dist/apps/daemon/src/local.js'], {
         env: {
           ...process.env,
-          STREAM_PANEL_DATA_DIR: dir,
-          STREAM_PANEL_LEGACY_DIR: legacy,
+          HOME: root,
+          XDG_DATA_HOME: undefined,
+          STREAM_PANEL_DATA_DIR: browser === '0' ? dir : undefined,
+          STREAM_PANEL_LEGACY_DIR: browser === '0' ? legacy : undefined,
           STREAM_PANEL_PORT: String(port),
           STREAM_PANEL_INITIAL_PASSWORD: password ?? '',
           STREAM_PANEL_NO_BROWSER: browser,

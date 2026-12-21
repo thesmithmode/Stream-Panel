@@ -17,8 +17,29 @@ export function startCollectorSet(
   onError: (provider: string, error: unknown) => void = (provider, error) =>
     console.error(`${provider} collector recovery failed`, error),
 ) {
-  const all = [twitch, da, youtube, youtubeSecondary];
-  for (const connection of all) void connection.start();
+  const providers = [
+    ['twitch', twitch],
+    ['donationalerts', da],
+    ['youtube', youtube],
+    ['youtubeSecondary', youtubeSecondary],
+  ] as const;
+  const failed = new Set<string>();
+  const starting = new Set<string>();
+  let stopped = false;
+  const start = async (name: string, connection: (typeof providers)[number][1]) => {
+    if (stopped || starting.has(name)) return;
+    starting.add(name);
+    try {
+      await connection.start();
+      failed.delete(name);
+    } catch (error) {
+      failed.add(name);
+      onError(name, error);
+    } finally {
+      starting.delete(name);
+    }
+  };
+  for (const [name, connection] of providers) void start(name, connection);
   const recoverable: [string, Recoverable][] = [
     ['twitch', twitch],
     ['youtube', youtube],
@@ -26,8 +47,11 @@ export function startCollectorSet(
   ];
   const recovering = new Set<string>();
   const timer = setInterval(() => {
+    for (const [name, connection] of providers) {
+      if (failed.has(name)) void start(name, connection);
+    }
     for (const [name, connection] of recoverable) {
-      if (recovering.has(name) || !connection.needsCycleRecovery()) continue;
+      if (starting.has(name) || failed.has(name) || recovering.has(name) || !connection.needsCycleRecovery()) continue;
       recovering.add(name);
       void connection
         .recoverCycle()
@@ -36,7 +60,10 @@ export function startCollectorSet(
     }
   }, 60_000);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 type Runtime = {

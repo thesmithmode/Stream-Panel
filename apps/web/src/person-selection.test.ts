@@ -2,6 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPersonSelectionGate } from './person-selection.ts';
 
+test('newer reads of the same card supersede older reads of that resource', () => {
+  const gate = createPersonSelectionGate();
+  gate.begin('alice', 'week');
+  const old = gate.beginRead('person');
+  const stats = gate.beginRead('stats');
+  const fresh = gate.beginRead('person');
+  assert.equal(gate.isLatestRead(old, 'person'), false);
+  assert.equal(gate.isLatestRead(fresh, 'person'), true);
+  assert.equal(gate.isLatestRead(stats, 'stats'), true);
+  gate.begin('bob', 'week');
+  assert.equal(gate.isLatestRead(fresh, 'person'), false);
+});
+
 test('only the latest person and period selection can apply an async result', () => {
   const gate = createPersonSelectionGate();
   const first = gate.begin('alice', 'week');

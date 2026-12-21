@@ -12,6 +12,7 @@ test(
   async () => {
     const app = await application();
     let browser, access, refresh;
+    const versions = Promise.withResolvers();
     try {
       await seed(app);
       browser = await launchBrowser();
@@ -49,6 +50,10 @@ test(
         const json = await response.json();
         await route.fulfill({ response, json: { ...json, streams: 42 } });
       });
+      await next.route('**/api/v1/changes?*', async (route) => {
+        await versions.promise;
+        await route.continue();
+      });
       const checking = next.waitForRequest('**/api/v1/status');
       await goto(next, url);
       await checking;
@@ -56,12 +61,17 @@ test(
       access();
       await next.locator('.channel-metrics').waitFor();
       assert.equal(await next.locator('.total-streams strong').textContent(), count);
-      assert.ok(refresh, 'network request proceeds while the saved count is visible');
+      assert.equal(refresh, undefined, 'the saved count renders even before the first version check');
+      const updating = next.waitForRequest('**/api/v1/overview');
+      versions.resolve();
+      await updating;
+      assert.equal(await next.locator('.total-streams strong').textContent(), count);
       refresh();
       await next.locator('.total-streams strong').getByText('42', { exact: true }).waitFor();
       assert.equal(await next.getByRole('button', { name: 'Войти', exact: true }).count(), 0);
       await saveCoverage(next);
     } finally {
+      versions.resolve();
       access?.();
       refresh?.();
       await browser?.close();
