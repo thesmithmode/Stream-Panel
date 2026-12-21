@@ -1,4 +1,4 @@
-import type { Publication } from '../../../packages/core/src/subscriber-history.js';
+import type { Publication, PublicationInput } from '../../../packages/core/src/subscriber-history.js';
 interface Dependencies {
   account: string;
   at: number;
@@ -9,7 +9,7 @@ interface Dependencies {
   intervalMs?: number;
   api: (resource: string, params: Record<string, string>) => Promise<Record<string, any>>;
   types: (params: Record<string, string>) => Promise<Record<string, any>>;
-  save: (items: Publication[], at: number) => Promise<void>;
+  save: (items: PublicationInput[], at: number) => Promise<void>;
   cursor: (key: string, data: unknown) => Promise<void>;
 }
 export const YOUTUBE_PUBLICATION_INTERVAL_MS = 60 * 60_000;
@@ -61,7 +61,7 @@ export async function collectYouTubePublications(d: Dependencies) {
     if (n === 19) throw new Error('UPLOADS_PAGINATION_LIMIT');
   }
   const ids = [...items.keys()],
-    videos: Publication[] = [];
+    videos: PublicationInput[] = [];
   for (let offset = 0; offset < ids.length; offset += 50) {
     const batch = ids.slice(offset, offset + 50),
       response = await d.api('videos', {
@@ -92,11 +92,12 @@ export async function collectYouTubePublications(d: Dependencies) {
         title: row.snippet.title,
         publishedAt,
         kind: publicationKind(row.contentDetails?.duration),
+        kindSource: 'duration',
       });
     }
   }
   // Analytics classifies Shorts authoritatively, but may not have processed a new upload.
-  // Save neutral publications first: an unavailable report must not lose their dates.
+  // Keep the publication dates and provisional types even when Analytics is unavailable.
   if (videos.length) {
     await d.save(videos, d.at);
     if (!d.valid()) return;
@@ -124,7 +125,10 @@ export async function collectYouTubePublications(d: Dependencies) {
           types.set(row[idIndex], type === 'SHORTS' ? 'shorts' : 'video');
       }
       await d.save(
-        videos.map((video) => ({ ...video, kind: types.get(video.id) ?? video.kind })),
+        videos.map((video) => {
+          const kind = types.get(video.id);
+          return kind ? { ...video, kind, kindSource: 'analytics' } : video;
+        }),
         d.at,
       );
       if (!d.valid()) return;

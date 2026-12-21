@@ -8,6 +8,7 @@ export interface Publication {
   publishedAt: number;
   kind: 'shorts' | 'video' | 'unknown';
 }
+export type PublicationInput = Publication & { kindSource?: 'duration' | 'analytics' };
 export interface CountPoint {
   at: number;
   total: number;
@@ -44,7 +45,7 @@ export class SubscriberHistory {
     this.db.prepare('INSERT OR IGNORE INTO subscriber_follows VALUES (?,?,?,?,?)').run(account, id, at, name, second);
     return true;
   }
-  publications(account: string, items: Publication[], at: number) {
+  publications(account: string, items: PublicationInput[], at: number) {
     assertTimestamp(at);
     if (!account || items.length > 1000) throw new Error('INVALID_PUBLICATIONS');
     for (const item of items) {
@@ -58,10 +59,20 @@ export class SubscriberHistory {
     }
     this.db
       .transaction(() => {
+        // Rows predating source tracking can already have an authoritative type.
+        const keepKind = `excluded.kind='unknown' OR
+          (excluded.kind_source='duration' AND youtube_publications.kind_source<>'duration'
+           AND youtube_publications.kind<>'unknown')`;
         const save = this.db.prepare(
-          `INSERT INTO youtube_publications VALUES (?,?,?,?,?,?) ON CONFLICT(account_id,video_id) DO UPDATE SET title=excluded.title,published_at_ms=excluded.published_at_ms,kind=CASE WHEN excluded.kind='unknown' THEN youtube_publications.kind ELSE excluded.kind END,updated_at_ms=excluded.updated_at_ms`,
+          `INSERT INTO youtube_publications(account_id,video_id,title,published_at_ms,kind,updated_at_ms,kind_source)
+           VALUES (?,?,?,?,?,?,?) ON CONFLICT(account_id,video_id) DO UPDATE SET
+           title=excluded.title,published_at_ms=excluded.published_at_ms,
+           kind=CASE WHEN ${keepKind} THEN youtube_publications.kind ELSE excluded.kind END,
+           kind_source=CASE WHEN ${keepKind} THEN youtube_publications.kind_source ELSE excluded.kind_source END,
+           updated_at_ms=excluded.updated_at_ms`,
         );
-        for (const item of items) save.run(account, item.id, item.title, item.publishedAt, item.kind, at);
+        for (const item of items)
+          save.run(account, item.id, item.title, item.publishedAt, item.kind, at, item.kindSource ?? 'analytics');
       })
       .immediate();
   }

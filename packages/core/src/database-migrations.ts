@@ -30,7 +30,17 @@ export function migrateDatabase(db: Database.Database): void {
     if (version >= target) continue;
     db.transaction(() => {
       if (target === 16) new ProviderStorage(db).migrate();
-      db.exec(sql);
+      // An older profile version can be replayed over a table that already
+      // carries publication sources. Inspect the profile view, not the raw DB.
+      if (
+        target === 41 &&
+        db
+          .prepare('SELECT * FROM youtube_publications LIMIT 0')
+          .columns()
+          .some((c) => c.name === 'kind_source')
+      )
+        db.exec('PRAGMA user_version=41;');
+      else db.exec(sql);
       if (target === 17) new ProviderStorage(db).migrateFollowers();
       if (target === 3) {
         const rows = db.prepare('SELECT id, display_name FROM identities').all() as {

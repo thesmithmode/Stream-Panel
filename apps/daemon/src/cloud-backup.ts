@@ -213,11 +213,10 @@ export class CloudBackup {
     if (!beforeUpload && !owned.includes(filename)) throw new Error('BACKUP_UPLOAD_NOT_VERIFIED');
     const remove: string[] = [];
     const keep = retainedBackups(owned, Date.now(), filename);
-    if (beforeUpload) {
-      // Sparse/offline installations can have no point within the calendar window.
-      if (owned[0]) keep.add(owned[0]);
-      if (owned.includes(filename)) keep.add(filename);
-    }
+    // A delayed retry can run after every point has aged out. Always retain both
+    // the latest recovery point and the archive whose verified upload we report.
+    if (owned[0]) keep.add(owned[0]);
+    if (owned.includes(filename)) keep.add(filename);
     for (const name of owned.filter((n) => !keep.has(n))) {
       if (listed.some((x: { name: string }) => x.name === `${name}.manifest.json`)) {
         const parts = await this.list(`${this.prefix}/${name}.parts`);
