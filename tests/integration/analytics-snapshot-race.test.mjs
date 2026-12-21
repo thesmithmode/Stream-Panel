@@ -1,22 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'vite';
+import { registerHooks } from 'node:module';
 
 // Exercise the frontend module and real request/cache code. No HTTP listener or browser required.
 test('an older rolling report cannot replace a newer preview or seed one after a data change', async (t) => {
-  const vite = await createServer({
-    configFile: false,
-    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-    appType: 'custom',
+  // Run source modules natively, just like web unit tests. Match the project's
+  // browser resolution of extensionless imports and core .js links to .ts sources.
+  const root = new URL('../../', import.meta.url).href;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      try {
+        return next(specifier, context);
+      } catch (error) {
+        if (error.code !== 'ERR_MODULE_NOT_FOUND' || !context.parentURL?.startsWith(root) || !specifier.startsWith('.'))
+          throw error;
+        return next(specifier.replace(/\.js$/, '') + '.ts', context);
+      }
+    },
   });
   try {
-    const { loadAnalytics, cachedAnalytics, clearAnalyticsCache } = await vite.ssrLoadModule(
-      '/apps/web/src/analytics-cache.ts',
-    );
-    const { bumpReadRevision } = await vite.ssrLoadModule('/apps/web/src/api.ts');
+    const { summaryQuery, loadAnalytics, cachedAnalytics, loadOverview, cachedOverview, clearAnalyticsCache } =
+      await import('../../apps/web/src/analytics-cache.ts');
+    const { bumpReadRevision } = await import('../../apps/web/src/api.ts');
     const requests = [];
     t.mock.method(globalThis, 'fetch', () => new Promise((resolve) => requests.push(resolve)));
-    const q = (to) => new URLSearchParams({ _period: '7', from: String(to - 7 * 86400000), to: String(to) });
+    const q = (to) => {
+      const query = summaryQuery(to - 7 * 86400000, to, 'all', 'all', 'Europe/Moscow', 60, 'messages');
+      query.set('_period', '7');
+      return query;
+    };
     const old = q(900000000),
       newer = q(900060000),
       next = q(900120000);
@@ -34,8 +46,21 @@ test('an older rolling report cannot replace a newer preview or seed one after a
     requests[2](Response.json({ value: 'obsolete' }));
     await obsolete;
     assert.equal(cachedAnalytics('ruslan', next), undefined);
+
+    // Overview has its own compact preview cache. A response that predates a
+    // write must not replace the newer revision or show up under another profile.
+    const oldOverview = loadOverview('ruslan');
+    bumpReadRevision('ruslan');
+    const newOverview = loadOverview('ruslan');
+    assert.equal(requests.length, 5);
+    requests[4](Response.json({ streams: 2 }));
+    await newOverview;
+    requests[3](Response.json({ streams: 1 }));
+    await oldOverview;
+    assert.equal(cachedOverview('ruslan')?.streams, 2);
+    assert.equal(cachedOverview('gulnaz'), undefined);
     clearAnalyticsCache();
   } finally {
-    await vite.close();
+    hooks.deregister();
   }
 });
