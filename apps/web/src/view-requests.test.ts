@@ -6,6 +6,7 @@ test('screens read only rendered data and stream requests preserve scope', () =>
     ['status', 'status'],
     ['sessions', 'sessions'],
   ]);
+  assert.deepEqual(viewRequests('sessions', '', true), [['status', 'status']]);
   assert.deepEqual(viewRequests('people', 'id'), [['status', 'status']]);
   assert.deepEqual(viewRequests('overview', 'id'), [['status', 'status']]);
   for (const view of ['analytics', 'connections', 'donations'] as const)

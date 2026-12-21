@@ -1,3 +1,4 @@
+import { peopleWindowTick } from './refresh-policy';
 type Scope = { account: string; profiles: ReadonlySet<string> };
 type Entry = { value: unknown; savedAt: number; expiresAt?: number };
 type CacheKey = [string, string, string];
@@ -19,7 +20,7 @@ function storageFailure() {
 
 export function cacheableRead(path: string): boolean {
   const name = path.split('?')[0]!;
-  return /^(overview|summary|analytics(?:\/(?:subscribers|audience|clock(?:-summary)?))?|sessions(?:\/(?:calendar|[^/]+\/(?:metadata|followers|supplementary-chat)))?|persons(?:\/[^/]+(?:\/(?:stats|notes|metadata|activity|platform-links|following|bot|donor-bindings|candidates))?)?|donations(?:\/(?:totals|[^/]+(?:\/(?:audit|candidates))?))?|followers\/changes|events\/recent|donor-nicknames|splits|merges|insights)$/.test(
+  return /^(overview|summary|analytics(?:\/(?:subscribers|audience|clock(?:-summary)?))?|sessions(?:\/(?:compare|calendar|[^/]+\/(?:metadata|followers|supplementary-chat)))?|persons(?:\/[^/]+(?:\/(?:stats|notes|metadata|activity|platform-links|following|bot|donor-bindings|candidates))?)?|donations(?:\/(?:totals|[^/]+(?:\/(?:audit|candidates))?))?|followers\/changes|events\/recent|donor-nicknames|splits|merges|insights)$/.test(
     name,
   );
 }
@@ -150,6 +151,7 @@ export function isRecentEvent(row: { at_ms: number }, now = Date.now()) {
 
 function validEntry(entry: Entry, path: string): Entry | undefined {
   if (!entry || !Number.isFinite(entry.savedAt) || !('value' in entry)) return;
+  if (peopleWindowTick(path, entry.savedAt) !== peopleWindowTick(path)) return;
   if (!path.startsWith('events/recent?')) return entry;
   if (!Array.isArray(entry.value)) return;
   const now = Date.now();

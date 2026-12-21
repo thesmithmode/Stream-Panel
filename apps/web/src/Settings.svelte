@@ -17,8 +17,14 @@
     message = $state(''),
     error = $state('');
   let saved: Record<string, unknown> = {};
+  let loadAttempt = $state(0),
+    loadError = $state('');
   $effect(() => {
+    loadAttempt;
     rules = null;
+    loadError = '';
+    error = '';
+    message = '';
     let cancelled = false;
     void api<Record<string, unknown>>('settings', undefined, undefined, profile)
       .then((value) => {
@@ -28,7 +34,7 @@
         }
       })
       .catch((e) => {
-        if (!cancelled) error = e.message;
+        if (!cancelled) loadError = e.message;
       });
     return () => {
       cancelled = true;
@@ -126,15 +132,21 @@
             ></select
           ></label
         >
-        <label class="check"><input type="checkbox" bind:checked={rules.includeBots} />Отображать ботов</label>
-        <p class="small muted"
-          >Переключатель учитывает участников, помеченных как боты. Служебные чат-боты и владелец канала скрыты всегда;
-          их присутствие в чате не вычитается из числа зрителей.</p
-        >
+      </div>
+      <fieldset class="settings-fields appearance">
+        <legend>Участники чата</legend>
+        <div class="bot-option">
+          <label class="check"><input type="checkbox" bind:checked={rules.includeBots} />Отображать ботов</label>
+          <Help
+            id="bots-rule-help"
+            label="Какие боты отображаются"
+            text="Показывает участников, помеченных как боты. Служебные чат-боты и владелец канала всегда скрыты. Их присутствие в чате не вычитается из числа зрителей."
+          />
+        </div>
         <label class="check"><input type="checkbox" bind:checked={rules.highlightBots} />Выделять ботов голубым</label>
         <label class="check"><input type="checkbox" bind:checked={rules.highlightHumans} />Выделять людей красным</label
         >
-      </div>
+      </fieldset>
       <fieldset class="settings-fields twitch-settings">
         <legend>Twitch</legend>
         <label
@@ -145,7 +157,13 @@
         >
       </fieldset>
       <button class="primary" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'}</button>
-    </form>{:else}<p class="settings-body" role="status">Загружаем настройки…</p>{/if}
+    </form>
+  {:else if loadError}
+    <div class="settings-body">
+      <p class="notice error" role="alert">{loadError}</p>
+      <button class="outline" onclick={() => loadAttempt++}>Повторить загрузку</button>
+    </div>
+  {:else}<p class="settings-body" role="status">Загружаем настройки…</p>{/if}
   {#if message}<p class="settings-body" role="status">{message}</p>{/if}{#if error}<p
       class="settings-body notice error"
       role="alert">{error}</p
@@ -177,6 +195,7 @@
 {/if}
 
 <style>
+  .appearance,
   .twitch-settings {
     border: 0;
     margin: 16px 0;
@@ -202,5 +221,56 @@
   select {
     width: 100%;
     min-width: 0;
+  }
+  .appearance legend {
+    font-weight: 600;
+  }
+  .appearance {
+    border-block: 1px solid var(--border);
+    padding-block: 6px;
+    gap: 4px;
+  }
+  .bot-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .settings-body .check {
+    min-height: 44px;
+    margin: 0;
+    flex: 1;
+    font-size: 14px;
+  }
+  .settings-body .check input {
+    height: 19px;
+    width: 19px;
+  }
+  @media (max-width: 720px) {
+    .settings-body > .settings-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .settings-body .settings-fields:not(.appearance) > label {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 45%);
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+    }
+    .settings-body .settings-fields > label :is(input:not([type='checkbox']), select) {
+      height: 44px;
+      padding-inline: 8px;
+    }
+    .settings-body .settings-fields.appearance {
+      gap: 0;
+    }
+    .settings-body .primary {
+      width: 100%;
+      min-height: 46px;
+    }
+    .settings-body .settings-fields.twitch-settings {
+      margin-bottom: 16px;
+    }
   }
 </style>

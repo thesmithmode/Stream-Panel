@@ -12,6 +12,8 @@ import { unpackClockActivity, type PackedClockActivity } from '../../../packages
 export { sameResponse, mergeResponseBlocks } from './response-equality';
 import { createProfileSelection } from './profile';
 
+import { ServerVersions } from './server-versions';
+import type { Changes } from './refresh-policy';
 import { requestJson } from './request';
 import { money } from './format';
 export { money } from './format';
@@ -20,38 +22,10 @@ let authorizationRevision = 0;
 export const getAuthorizationRevision = () => authorizationRevision;
 const revisions = new Map<string, number>();
 export const getDataRevision = (profile: string) => revisions.get(profile) ?? 0;
-const serverVersions = new Map<string, Record<string, string>>();
-export const getServerRevision = (profile: string, scope = 'report') => serverVersions.get(profile)?.[scope] ?? '';
+const serverVersions = new ServerVersions();
+export const getServerRevision = (profile: string, scope = 'report') => serverVersions.get(profile, scope);
 export const bumpReadRevision = (profile: string) => revisions.set(profile, getDataRevision(profile) + 1);
-export function setServerVersions(
-  profile: string,
-  change: {
-    versions: Record<string, number>;
-    stream: { id: string; revision: number; endedAt: number | null } | null;
-    configRevision?: string;
-    dataEpoch?: string;
-    checkedAt?: number;
-    activeStream?: string | null;
-    requestedSession?: string | null;
-  },
-) {
-  const config = [change.configRevision, change.dataEpoch];
-  const v = change.versions,
-    values = serverVersions.get(profile) ?? {};
-  values.report = JSON.stringify([v.activity, v.people, v.donations, v.follows, config]);
-  values.overview = JSON.stringify([v.activity, v.people, v.donations, config]);
-  values.subscribers = JSON.stringify([v.subscribers, v.follows, config]);
-  values.bands = JSON.stringify([v.activity, config]);
-  values.people = JSON.stringify([v.people, v.activity, v.donations, v.follows, config]);
-  values.classifications = JSON.stringify([v.people, v.donations, config]);
-  values.donations = JSON.stringify([v.donations, v.people, config]);
-  if (change.stream) {
-    const value = JSON.stringify([change.stream, v.follows, config]);
-    values['stream:' + change.stream.id] = value;
-    if (change.requestedSession) values['stream:' + change.requestedSession] = value;
-  } else if (change.requestedSession) values['stream:' + change.requestedSession] = JSON.stringify([null, config]);
-  serverVersions.set(profile, values);
-}
+export const setServerVersions = (profile: string, change: Changes) => serverVersions.update(profile, change);
 
 export type { Profile } from './profile';
 const selection = createProfileSelection(() => localStorage);
@@ -225,7 +199,7 @@ export async function api<T = unknown>(
   if (path === 'auth/logout') resetSessionData(true);
 
   if (body !== undefined && invalidateOnWrite) {
-    revisions.set(profile, getDataRevision(profile) + 1);
+    bumpReadRevision(profile);
     invalidateMutation(profile, path);
     for (const [key, value] of validators)
       if (JSON.parse(key)[0] === profile) {
@@ -239,8 +213,17 @@ export async function rescanDonations() {
   const result = await api<{ ok: boolean; history: string }>('donationalerts/rescan', {});
   return result.ok ? '' : result.history || 'Импорт донатов не завершён.';
 }
+const eventTime = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'Europe/Moscow',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
 export function date(at: number | null) {
-  return at === null ? 'Время неизвестно' : new Date(at).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });
+  return at === null ? 'Время неизвестно' : eventTime.format(at);
 }
 export interface Event {
   id: string;

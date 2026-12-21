@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { readWithPreview, getProfile, getDataRevision, getServerRevision, money } from './api';
+  import { screenData } from './screen-data';
+  import { getProfile, getDataRevision, getServerRevision, money } from './api';
   import Icon from './Icon.svelte';
   let { open }: { open: () => void } = $props();
   let recent = $state<Record<string, string> | null>(null),
@@ -9,10 +10,15 @@
   onMount(() => {
     const controller = new AbortController();
     const version = () =>
-      JSON.stringify([getProfile(), getDataRevision(getProfile()), getServerRevision(getProfile(), 'donations')]);
+      JSON.stringify([
+        getProfile(),
+        getDataRevision(getProfile()),
+        getServerRevision(getProfile(), 'donations'),
+        Math.floor(Date.now() / 60000),
+      ]);
     let pending: string | null = null;
     let rerun = false;
-    const refresh = async () => {
+    const refresh = async (event?: Event) => {
       if (pending !== null) {
         if (pending !== version()) rerun = true;
         return;
@@ -20,8 +26,11 @@
       pending = version();
       const profile = getProfile();
       try {
-        const result = await readWithPreview<{ totals: Record<string, string>; totals30: Record<string, string> }>(
+        const result = await screenData<{ totals: Record<string, string>; totals30: Record<string, string> }>(
           'donations/totals',
+          'donations',
+          controller.signal,
+          !!event && (!(event instanceof CustomEvent) || !event.detail?.validated || !!event.detail.force),
           (cached) => {
             if (!controller.signal.aborted) {
               if (getProfile() === profile) {
@@ -30,7 +39,6 @@
               }
             }
           },
-          controller.signal,
         );
         if (!controller.signal.aborted && getProfile() === profile) {
           totals = result.totals;
@@ -47,10 +55,19 @@
         }
       }
     };
+    let minute = Math.floor(Date.now() / 60000);
+    const onClock = () => {
+      const current = Math.floor(Date.now() / 60000);
+      if (minute === current) return;
+      minute = current;
+      void refresh();
+    };
     void refresh();
+    window.addEventListener('sp:clock-refresh', onClock);
     window.addEventListener('sp:data-refresh', refresh);
     return () => {
       controller.abort();
+      window.removeEventListener('sp:clock-refresh', onClock);
       window.removeEventListener('sp:data-refresh', refresh);
     };
   });

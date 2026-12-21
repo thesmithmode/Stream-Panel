@@ -43,6 +43,12 @@ test('stream history exposes only confirmed source URLs and latest nonempty titl
     assert.equal(store.sessions().find((s) => s.id === id)!.primaryTitle, 'Latest title');
     const legacy = store.startSession('legacy-account', 'arbitrary-not-a-url', 2000, 'platform', 2100);
     assert.deepEqual(store.sessions().find((s) => s.id === legacy)!.confirmedUrls, []);
+    store.streamSample(legacy, 2200, 'game', 'Игра', 'Начало', 4);
+    store.streamSample(legacy, 2300, 'game', 'Игра', 'Финал', 7);
+    store.streamSample(legacy, 2400, 'game', 'Игра', '  ', 7);
+    store.streamSample(id, 2400, 'game', 'Игра', 'Sample', 4);
+    assert.equal(store.sessions(legacy)[0]!.primaryTitle, 'Финал');
+    assert.equal(store.sessions(id)[0]!.primaryTitle, 'Latest title');
     const manual = store.startSession('manual-account', 'manual-id', 3000, 'manual', 3100);
     const manualRow = store.sessions().find((s) => s.id === manual)!;
     assert.deepEqual(manualRow.platforms, []);

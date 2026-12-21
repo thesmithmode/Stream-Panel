@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { num } from './format';
   import { localDateWindow } from './time-audience';
   import type { ViewerPlatform } from './daily-metrics';
   import { dailyMetrics, type StreamMetric } from './daily-metrics';
@@ -31,13 +32,12 @@
     selected = $state(-1),
     page = $state(0),
     mode = $state<'all' | 'month' | 'week'>('all');
-  let remote = $state<StreamMetric[]>([]),
+  let remote = $state.raw<StreamMetric[] | null>(null),
     loading = $state(false),
     failure = $state('');
-  const dateKey = (at: number) =>
-    new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(
-      at,
-    );
+  const dateKey = $derived(
+    new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format,
+  );
   const lastDay = $derived(dateKey(end - 1));
   const firstDay = $derived(
     dateKey(Math.max(from, range?.first ?? streams.reduce((first, s) => Math.min(first, s.startedAt), end - 1))),
@@ -74,17 +74,20 @@
     ),
   );
   const needsRemote = $derived(localDateWindow(dates[0]!, timezone).from < end - 31 * 86400000);
-  const points = $derived(dailyMetrics(needsRemote && loadStreams ? remote : streams, timezone, platform));
+  const points = $derived(dailyMetrics(needsRemote && loadStreams ? (remote ?? []) : streams, timezone, platform));
   const byDate = $derived(new Map(points.map((point) => [point.date, point])));
-  const displayed = $derived(dates.map((date) => ({ date, point: byDate.get(date) })));
+  // Avoid rendering an entire empty SVG series before the requested window arrives.
+  const displayed = $derived(
+    needsRemote && loadStreams && remote === null ? [] : dates.map((date) => ({ date, point: byDate.get(date) })),
+  );
   const keys = $derived(dates.join('|'));
   $effect(() => {
     const currentKeys = keys,
       loader = loadStreams,
       tz = timezone;
     void currentKeys;
+    remote = null;
     if (!needsRemote || !loader) {
-      remote = [];
       loading = false;
       failure = '';
       return;
@@ -112,7 +115,14 @@
     void keys;
     selected = displayed.findLastIndex((row) => !!row.point);
   });
+  // Keep the continuous calendar scale, but skip thousands of empty SVG
+  // groups in sparse multi-year histories. Retain the original day indices.
+  const marks = $derived(
+    displayed.map((row, i) => ({ row, i })).filter(({ row }) => displayed.length <= 365 || row.point),
+  );
   const current = $derived(displayed[selected]);
+  const previous = $derived(displayed.findLastIndex((row, i) => i < selected && !!row.point));
+  const next = $derived(displayed.findIndex((row, i) => i > selected && !!row.point));
   const dateTicks = $derived(
     Array.from({ length: Math.min(5, displayed.length) }, (_, i) =>
       Math.round((i * (displayed.length - 1)) / Math.max(1, Math.min(5, displayed.length) - 1)),
@@ -130,12 +140,11 @@
   const x = (i: number) => plotLeft + barStep * (i + 0.5);
   const plotHeight = $derived(viewportWidth > 720 ? 270 : 190);
   const baseline = $derived(plotHeight - 40);
-  const barWidth = $derived(Math.min(24, barStep * 0.62));
+  const barWidth = $derived(Math.max(1, Math.min(24, barStep * 0.62)));
   const y = (value: number) => baseline - (value / maximum) * (baseline - 22);
   const shortDate = (date: string) => `${date.slice(8)}.${date.slice(5, 7)}`;
   const fullDate = (date: string) => `${shortDate(date)}.${date.slice(0, 4)}`;
-  const format = (value: number | null) =>
-    value === null ? 'нет данных' : value.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+  const format = (value: number | null) => (value === null ? 'нет данных' : num(value, 2));
   const label = $derived(metric === 'online' ? 'Средний онлайн' : 'Сообщения в час');
   const color = $derived(
     metric === 'active'
@@ -227,7 +236,7 @@
             stroke="currentColor"
             opacity=".12"
           /><text x="1" y={y(tick) - 6} fill="currentColor" font-size="10">{format(tick)}</text>{/each}
-        {#each displayed as row, i}<g
+        {#each marks as { row, i }}<g
             role="button"
             tabindex="0"
             data-missing={value(row) === null}
@@ -267,20 +276,36 @@
             <rect x={plotLeft + i * barStep} y="16" width={barStep} height={baseline - 12} fill="transparent"
               ><title>{title(row)}</title></rect
             >
-          </g>{#if dateTicks.includes(i)}<text
-              x={x(i)}
-              y={baseline + 28}
-              text-anchor={i === 0 ? 'start' : i === displayed.length - 1 ? 'end' : 'middle'}
-              fill="currentColor"
-              font-size="10">{shortDate(row.date)}</text
-            >{/if}{/each}
+          </g>{/each}
+        {#each dateTicks as i}<text
+            x={x(i)}
+            y={baseline + 28}
+            text-anchor={i === 0 ? 'start' : i === displayed.length - 1 ? 'end' : 'middle'}
+            fill="currentColor"
+            font-size="10">{shortDate(displayed[i]!.date)}</text
+          >{/each}
       </svg></div
     >
-    {#if current}<div class="growth-selection" role="status"
-        ><div class="growth-selection-head"
-          ><strong>{fullDate(current.date)}</strong><span style:color>{label}: <b>{format(value(current))}</b></span
-          ></div
-        >
+    {#if current}<div class="growth-selection" role="status">
+        <div class="growth-selection-head" class:dense={displayed.length > 31}>
+          {#if displayed.length > 31}
+            <button
+              class="text-button"
+              aria-label="Предыдущий день с эфиром"
+              disabled={previous < 0}
+              onclick={() => (selected = previous)}><Icon name="back" size={18} /></button
+            >
+          {/if}
+          <strong>{fullDate(current.date)}</strong><span style:color>{label}: <b>{format(value(current))}</b></span>
+          {#if displayed.length > 31}
+            <button
+              class="text-button"
+              aria-label="Следующий день с эфиром"
+              disabled={next < 0}
+              onclick={() => (selected = next)}><Icon name="arrow" size={18} /></button
+            >
+          {/if}
+        </div>
         {#if current.point?.partial && metric === 'online'}<small>Неполные данные площадок</small>{/if}
         {#each current.point?.streams ?? [] as stream}<button
             class="growth-stream text-button"
@@ -308,6 +333,15 @@
   .daily-chart-toolbar select {
     flex: 1;
     max-width: none;
+  }
+  @media (max-width: 375px) {
+    .daily-chart-toolbar select {
+      padding-inline: 6px;
+      font-size: 13px;
+    }
+    .daily-chart-toolbar select:first-child {
+      flex: 1.5;
+    }
   }
   .growth-view {
     display: flex;
@@ -378,6 +412,21 @@
     align-items: baseline;
     gap: 8px;
     font-size: 13px;
+  }
+  .growth-selection-head.dense {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    text-align: center;
+    align-items: center;
+    gap: 2px;
+  }
+  .growth-selection-head button {
+    min-height: 44px;
+    grid-row: 1 / 3;
+    justify-content: center;
+  }
+  .growth-selection-head button:last-child {
+    grid-column: 3;
   }
   .growth-selection small {
     display: block;

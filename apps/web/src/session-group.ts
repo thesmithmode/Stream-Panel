@@ -1,4 +1,5 @@
 const day = 86400000;
+const month = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', month: 'long', year: 'numeric' });
 /** Compare calendar days in Moscow, including Monday-based week boundaries. */
 export function sessionGroup(at: number, now = Date.now()): string {
   const today = Math.floor((now + 3 * 3600000) / day),
@@ -8,6 +9,6 @@ export function sessionGroup(at: number, now = Date.now()): string {
   const monday = today - ((today + 3) % 7);
   if (date >= monday) return 'На этой неделе';
   if (date >= monday - 7) return 'На прошлой неделе';
-  if (today - date < 30) return 'Ранее в этом месяце';
-  return new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', month: 'long', year: 'numeric' }).format(at);
+  const label = month.format(at);
+  return label === month.format(now) ? 'Ранее в этом месяце' : label;
 }

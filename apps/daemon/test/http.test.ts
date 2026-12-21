@@ -316,6 +316,14 @@ test('split history and guarded undo are available only through protected API', 
       payload: { identityIds: [identity.id], name: 'Separate', revision: person.revision },
     });
     assert.equal(split.statusCode, 200);
+    const stale = await f.a.app.inject({
+      method: 'POST',
+      url: '/api/v1/persons/split',
+      headers: f.headers,
+      payload: { sourceId: person.id, identityIds: [identity.id], name: 'Wrong card', revision: person.revision },
+    });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json().error, 'REVISION_CONFLICT');
     const audit = await f.a.app.inject({ url: '/api/v1/splits', headers: f.headers });
     assert.equal(audit.statusCode, 200);
     const id = audit.json()[0].id;

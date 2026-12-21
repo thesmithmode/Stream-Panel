@@ -4,7 +4,7 @@ import { readCacheKey, readCachePolicy } from '../src/read-cache-key.js';
 import { cacheReadScope, cacheInvalidationScopes } from '../src/store-contract.js';
 const now = Date.parse('2026-10-15T08:00:00Z');
 test('moving analytics and People windows reuse polling keys but expire at the next interval', () => {
-  const args = (at: number) => [{ fromMs: 0, toMs: at, source: 'all', sessionId: 'stream' }];
+  const args = (at: number) => [{ fromMs: 0, toMs: at, movingEnd: true, source: 'all', sessionId: 'stream' }];
   assert.equal(readCacheKey('analytics', args(now), now), readCacheKey('analytics', args(now + 15000), now + 15000));
   assert.equal(readCacheKey('analytics', args(now), now), readCacheKey('analytics', args(now + 59000), now + 59000));
   assert.notEqual(readCacheKey('analytics', args(now), now), readCacheKey('analytics', args(now + 60000), now + 60000));
@@ -51,4 +51,37 @@ test('stable facts retain a day while implicit clock-driven reports retain bound
   assert.ok(cacheInvalidationScopes(['people'])?.includes('directory'));
   assert.ok(cacheInvalidationScopes(['donations'])?.includes('directory'));
   assert.ok(!cacheInvalidationScopes(['subscribers'])?.includes('calendar'));
+});
+test('ranking pages distinguish all filters and expire sliding windows', () => {
+  const args: unknown[] = ['Иван', [], now - 7 * 86400000, 50, 50, 'humans', 'donations', 'RUB'];
+  const key = readCacheKey('personsPage', args, now);
+  for (const [index, value] of ['Иванов', ['nightbot'], 0, 100, 20, 'all', 'messages', 'USD'].entries())
+    assert.notEqual(readCacheKey('personsPage', args.with(index, value), now), key);
+  for (const advance of [1000, 60000]) {
+    const next = readCacheKey('personsPage', args.with(2, now + advance - 7 * 86400000), now + advance);
+    assert.equal(next === key, advance === 1000);
+  }
+  for (const domain of ['people', 'donations', 'activity', 'analyticsPresentation', 'cacheDonationLinks']) {
+    for (const method of ['personsPage', 'compareSessions'] as const)
+      assert.ok(cacheInvalidationScopes([domain])?.includes(cacheReadScope(method)));
+  }
+});
+
+test('donation totals follow minute boundaries while preserving the bot filter', () => {
+  const key = (at: number, excluded: string[] | false = []) => readCacheKey('donationPeriodTotals', [excluded], at);
+  assert.equal(key(now), key(now + 59999));
+  assert.notEqual(key(now + 59999), key(now + 60000));
+  assert.notEqual(key(now), key(now, false));
+  assert.notEqual(key(now), key(now, ['custom-bot']));
+});
+
+test('fixed analytics cutoffs are exact even within a second of a live request', () => {
+  const at = now + 200;
+  for (const method of ['analytics', 'clockAudience']) {
+    const fixed = (toMs: number) => readCacheKey(method, [{ fromMs: 0, toMs }], at);
+    assert.notEqual(fixed(now), fixed(now + 1));
+    const live = (toMs: number) => readCacheKey(method, [{ fromMs: 0, toMs, movingEnd: true }], toMs);
+    assert.equal(live(now), live(now + 15000));
+    assert.notEqual(live(now), fixed(now));
+  }
 });

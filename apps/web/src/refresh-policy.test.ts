@@ -34,3 +34,9 @@ test('unchanged checks and subscriber counts do not dirty the large analytics re
   const live = { ...base, activeStream: 'live' };
   assert.notEqual(screenVersion('analytics', '', live), screenVersion('analytics', '', { ...live, checkedAt: 200000 }));
 });
+test('only rolling People screens expire on a check in a new minute', () => {
+  const later = { ...base, checkedAt: 190000 };
+  for (const period of ['7', '30'])
+    assert.notEqual(screenVersion('people', '', base, period), screenVersion('people', '', later, period));
+  assert.equal(screenVersion('people', '', base), screenVersion('people', '', later));
+});
