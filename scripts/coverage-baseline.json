@@ -4275,6 +4275,27 @@
         "skipped": 0,
         "pct": 100
       }
+    },
+    "apps/web/src/comparison-data.ts": {
+      "sourceSha": "656fffe2bc5236b7bfb77584a265d5d33700e488",
+      "lines": {
+        "total": 26,
+        "covered": 26,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 18,
+        "covered": 18,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
     }
   }
 }
