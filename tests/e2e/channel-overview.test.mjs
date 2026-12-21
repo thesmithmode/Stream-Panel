@@ -170,7 +170,9 @@ test(
       const metrics = page.locator('.channel-metrics');
       await metrics.getByText('4 д 12 ч 22 мин', { exact: true }).waitFor();
       assert.equal(await metrics.getByText('(108,37 ч)', { exact: true }).count(), 1);
+      await page.waitForLoadState('networkidle');
       const initial = reads;
+      assert.equal(initial, 1, 'the first version check shares the initial overview read');
       await navigate(page, 'Люди');
       await page.locator('.people-page').waitFor();
       await navigate(page, 'Обзор');

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { application, seed } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
-import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
+import { goto, reload, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { navigate, refreshData } from '../helpers/navigation.mjs';
 
 async function fixture(t) {
@@ -137,3 +137,44 @@ test(
     await saveCoverage(page);
   },
 );
+
+test('after reopening, history and stream details render before the changes check', { timeout: 45000 }, async (t) => {
+  const { app, page, live, held } = await fixture(t);
+  const open = page.locator(`[data-session-id="${live}"] .stream-open`);
+  await goto(page, app.bootstrap());
+  await navigate(page, 'Стримы');
+  await open.click();
+  await page.locator('.stream-kpis').waitFor();
+  await navigate(page, 'Обзор');
+  await page.waitForLoadState('networkidle');
+  await reload(page);
+  await page.locator('.channel-metrics').waitFor();
+  await page.waitForLoadState('networkidle');
+  await page.route('**/api/v1/changes?*', async (route) => {
+    await held.promise;
+    await route.continue().catch(() => {});
+  });
+  await navigate(page, 'Стримы');
+  await open.click({ timeout: 2000 });
+  const messages = page.locator('.stream-kpis > div').filter({ hasText: 'Сообщения' }).locator('strong');
+  await messages.waitFor({ timeout: 2000 });
+  assert.equal(await messages.textContent(), '8');
+  const now = Date.now();
+  await app.db.call('ingest', {
+    source: 'twitch',
+    accountId: 'test-channel',
+    externalId: 'new-message',
+    type: 'chat.message',
+    actor: { externalId: '42', displayName: 'Тестовый зритель' },
+    occurredAtMs: now,
+    receivedAtMs: now,
+    sourceTime: new Date(now).toISOString(),
+    timeQuality: 'provider',
+    transport: 'eventsub',
+    payload: { text: 'Новое сообщение', originChannelId: 'test-channel' },
+  });
+  held.resolve();
+  await messages.filter({ hasText: /^9$/ }).waitFor();
+  await page.waitForLoadState('networkidle');
+  await saveCoverage(page);
+});

@@ -60,6 +60,10 @@ test(
         await control.tap();
         assert.equal(await body.isVisible(), false);
       }
+      await button('Настроить DonationAlerts').tap();
+      await button('Инструкция DonationAlerts').tap();
+      await page.getByText('Время истории DA обрабатывается в UTC автоматически.').waitFor();
+      assert.equal(await page.getByText('В «Дополнительно» задайте UTC offset', { exact: false }).count(), 0);
       assert.deepEqual(errors, []);
       await saveCoverage(page);
     } finally {

@@ -13,7 +13,8 @@ test(
     const app = await application();
     let browser;
     try {
-      const base = Date.now() - 5 * 3600000,
+      // Start the current stream at 23:00 Moscow time so the mobile axis always spans two days.
+      const base = new Date(Date.now() - 86400000).setUTCHours(18, 0, 0, 0),
         m = 60000;
       const first = await app.db.call('observePlatformStream', 'twitch', 'owner', 'older', base, base, null, 'Older');
       await app.db.call('endSession', first, base + m);
@@ -136,8 +137,16 @@ test(
       assert.ok(layout.scrollWidth <= layout.width + 1, JSON.stringify(layout));
       await page.getByRole('button', { name: '1 мин', exact: true }).click();
       await page.getByLabel('Показатель графика стрима').selectOption('twitchViewers');
-      await page.locator('.series-panel .chart-bar').first().click();
+      const days = await page.locator('.series-panel .trend-plot text[y="291"]').allTextContents();
+      assert.equal(new Set(days).size, 2);
+      const bars = page.locator('.series-panel .chart-bar');
+      await bars.first().click();
       await page.getByRole('region', { name: 'Детали выбранного столбца' }).waitFor();
+      await bars.nth(1).press('Enter');
+      assert.equal(await bars.nth(1).getAttribute('aria-pressed'), 'true');
+      await bars.first().press('Space');
+      assert.equal(await bars.first().getAttribute('aria-pressed'), 'true');
+      assert.equal(await bars.nth(1).getAttribute('aria-pressed'), 'false');
       assert.equal(await page.getByText('Участники по сигналам:', { exact: false }).count(), 0);
       const evidence = process.env.STREAM_PANEL_BROWSER_COVERAGE_DIR;
       if (evidence) {

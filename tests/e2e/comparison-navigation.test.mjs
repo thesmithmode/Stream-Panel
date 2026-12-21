@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { application } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
-import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
+import { goto, reload, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { navigate, refreshData } from '../helpers/navigation.mjs';
 
 async function setup(t, direct = false) {
@@ -53,5 +53,42 @@ test('closing a direct comparison during a refresh loads the stream list', { tim
   await page.locator('.stream-history').waitFor();
   await button('Сравнить два последних').waitFor();
   assert.equal(await page.locator('[data-session-id]').count(), 2);
+  await saveCoverage(page);
+});
+
+test('restores a saved comparison before the network responds after reload', { timeout: 60000 }, async (t) => {
+  const { page, button } = await setup(t, true);
+  await page.locator('.stream-comparison').waitFor();
+  // Wait for the IndexedDB transaction to finish before simulating a reload.
+  await page.waitForFunction(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('stream-panel-viewed-data');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const request = db.transaction('responses').objectStore('responses').getAllKeys();
+        request.onsuccess = () => resolve(request.result.some((key) => key[2]?.startsWith('sessions/compare?')));
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+  const held = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  await page.route('**/api/v1/sessions/compare?*', async (route) => {
+    held.resolve();
+    await release.promise;
+    await route.continue().catch(() => {});
+  });
+  await reload(page);
+  await held.promise;
+  await page.getByText('Показаны сохранённые данные. Обновляем сравнение…').waitFor();
+  await page.locator('.stream-comparison').waitFor();
+  release.resolve();
+  await page.getByText('Показаны сохранённые данные. Обновляем сравнение…').waitFor({ state: 'hidden' });
+  await button('Закрыть сравнение').click();
   await saveCoverage(page);
 });

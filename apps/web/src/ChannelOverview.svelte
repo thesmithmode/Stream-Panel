@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { money } from './api';
+  import { getServerRevision, money } from './api';
   import { cachedOverview, loadOverview, type OverviewTotals } from './analytics-cache';
   import { readViewed } from './viewed-data';
   import { num } from './format';
@@ -8,20 +8,19 @@
   import { formatDuration, formatHours } from './duration';
   let {
     connect,
+    checkVersion,
     profile,
     timezone = 'Europe/Moscow',
-  }: { connect: () => void; profile: string; timezone?: string } = $props();
+  }: { connect: () => void; checkVersion: () => Promise<void>; profile: string; timezone?: string } = $props();
   let data = $state<OverviewTotals | null>(untrack(() => cachedOverview(profile) ?? null)),
     error = $state(''),
     savedAt = $state<number | null>(null);
   const recordDate = (at: number) => new Date(at).toLocaleDateString('ru-RU', { timeZone: timezone });
   onMount(() => {
     let alive = true,
-      pending = false,
       sequence = 0;
     const refresh = async (force = false) => {
       const current = ++sequence;
-      pending = true;
       try {
         const value = await loadOverview(profile, force);
         if (alive && current === sequence) {
@@ -31,23 +30,25 @@
         }
       } catch (e) {
         if (alive && current === sequence && !(e instanceof ConnectionError)) error = (e as Error).message;
-      } finally {
-        if (current === sequence) pending = false;
       }
     };
-    const update = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      // The first /changes check can finish after the initial read starts.
-      if (!pending || !detail?.initial || detail.force) void refresh(true);
-    };
+    const update = () => void refresh(true);
     void readViewed<OverviewTotals>(profile, 'overview').then((entry) => {
       if (alive && data === null && entry && typeof entry.value?.streams === 'number' && entry.value.totals) {
         data = entry.value;
         savedAt = entry.savedAt;
       }
     });
-    void refresh();
     window.addEventListener('sp:data-refresh', update);
+    // Show saved totals immediately. Key the first network read by the checked
+    // version, even if the request for /changes is still in flight on mount.
+    if (getServerRevision(profile, 'overview')) void refresh();
+    else {
+      const readIfNeeded = () => {
+        if (alive && !sequence) void refresh();
+      };
+      void checkVersion().then(readIfNeeded, readIfNeeded);
+    }
     return () => {
       alive = false;
       window.removeEventListener('sp:data-refresh', update);

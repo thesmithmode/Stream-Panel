@@ -183,9 +183,8 @@
     const account = user ? JSON.stringify([user.accountProfile, user.username]) : 'standalone';
     authorizeViewedData(account, user?.allowedProfiles ?? [profile]);
   }
-  async function restoreViewedScreen(auth: AuthStatus) {
+  async function restoreViewedScreen(stillPending: () => boolean) {
     const current = epoch;
-    status = auth;
     if ((tab === 'sessions' && !comparison.length) || tab === 'stream') {
       const session = new URLSearchParams();
       if (tab === 'stream' && sessionFilter) session.set('session', sessionFilter);
@@ -198,17 +197,17 @@
         tab === 'stream' ? readViewed<Summary>(profile, 'summary?' + summaryQuery) : undefined,
         inCalendar() ? readViewed<CalendarDay[]>(profile, 'sessions/calendar?month=' + calendarMonth) : undefined,
       ]);
-      if (current !== epoch) return;
+      if (current !== epoch || !stillPending()) return;
       if (savedSessions && (tab !== 'stream' || savedSummary) && (!inCalendar() || savedCalendar)) {
         sessions = savedSessions.value;
         if (savedSummary) summary = savedSummary.value;
         if (savedCalendar) calendarDays = savedCalendar.value;
+        // A persisted preview has no validated server revision.
+        changes = null;
         historyPending = false;
         scopeReady = true;
       }
     } else scopeReady = true;
-    authorized = true;
-    loading = false;
   }
   function restoreRoute() {
     const route = readRoute(location.search, getProfile()),
@@ -333,6 +332,17 @@
     }
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(new ConnectionError()), 12000);
+    let pending = true;
+    if (
+      !fresh &&
+      !initialStatus &&
+      authorized &&
+      status &&
+      !comparison.length &&
+      ((tab === 'sessions' && historyPending) || (tab === 'stream' && !scopeReady))
+    ) {
+      void restoreViewedScreen(() => pending && !controller.signal.aborted);
+    }
     const task = (async () => {
       const next = await api<Changes>(
         `changes?${new URLSearchParams(sessionFilter ? { session: sessionFilter } : {})}`,
@@ -395,6 +405,7 @@
             }),
         ),
       );
+      pending = false;
       if (current !== epoch) return;
       if (values.status) {
         status = values.status;
@@ -443,6 +454,7 @@
     try {
       await task;
     } finally {
+      pending = false;
       clearTimeout(deadline);
       if (refreshTask?.task === task) refreshTask = null;
     }
@@ -708,7 +720,14 @@
         restoreRoute();
         authorizeCache();
         if (!alive) return;
-        if (profile === authProfile) await restoreViewedScreen(auth);
+        if (profile === authProfile) {
+          status = auth;
+          const restoring = epoch;
+          await restoreViewedScreen(() => alive);
+          if (!alive || restoring !== epoch || authorization !== getAuthorizationRevision()) return;
+          authorized = true;
+          loading = false;
+        }
         if (!alive || authorization !== getAuthorizationRevision()) return;
         const current = epoch;
         await refresh(false, profile === authProfile ? auth : undefined);
@@ -1013,6 +1032,7 @@
             {/if}
             <ChannelOverview
               {profile}
+              checkVersion={() => refresh()}
               timezone={status.config.analyticsSettings?.timezone ?? 'Europe/Moscow'}
               connect={() => navigate('connections')}
             />
