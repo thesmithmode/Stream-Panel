@@ -25,7 +25,25 @@ export const getDataRevision = (profile: string) => revisions.get(profile) ?? 0;
 const serverVersions = new ServerVersions();
 export const getServerRevision = (profile: string, scope = 'report') => serverVersions.get(profile, scope);
 export const bumpReadRevision = (profile: string) => revisions.set(profile, getDataRevision(profile) + 1);
-export const setServerVersions = (profile: string, change: Changes) => serverVersions.update(profile, change);
+// A read can start before the first /changes response. Capture its first known
+// version so a second change during the same read still invalidates the result.
+const awaitingVersion = new Set<{ profile: string; scope: string; value: string }>();
+export function trackServerRevision(profile: string, scope: string) {
+  const baseline = { profile, scope, value: getServerRevision(profile, scope) };
+  if (!baseline.value) awaitingVersion.add(baseline);
+  return {
+    current: () => baseline.value === getServerRevision(profile, scope),
+    release: () => awaitingVersion.delete(baseline),
+  };
+}
+export function setServerVersions(profile: string, change: Changes) {
+  serverVersions.update(profile, change);
+  for (const baseline of awaitingVersion) {
+    if (baseline.profile !== profile) continue;
+    baseline.value = getServerRevision(profile, baseline.scope);
+    if (baseline.value) awaitingVersion.delete(baseline);
+  }
+}
 
 export type { Profile } from './profile';
 const selection = createProfileSelection(() => localStorage);

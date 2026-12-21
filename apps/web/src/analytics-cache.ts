@@ -1,11 +1,12 @@
 import { readViewed, viewedWrite } from './viewed-data';
 import { clearScreenData } from './screen-data';
-import { api, getDataRevision, getServerRevision } from './api';
+import { api, getDataRevision, getServerRevision, trackServerRevision } from './api';
 import { analyticsReport, useReport, type SharedReport } from './analytics-load';
 import { clearSubscriberCache } from './subscriber-cache';
 import type { StreamStore } from '../../../packages/core/src/store';
 // Shared across mounts. A profile is always part of the key and the request header.
-const snapshots = new Map<string, any>();
+const snapshots = new Map<string, { value: any; revision: number }>();
+const snapshotWriters = new Map<string, symbol>();
 const reports = new Map<
   string,
   { value?: any; until: number; pending: boolean; task: Promise<any>; controller: AbortController; users: number }
@@ -87,23 +88,24 @@ function snapshotKey(profile: string, q: URLSearchParams) {
   params.sort();
   return JSON.stringify([profile, params.toString()]);
 }
-function reportRevision(profile: string, q: URLSearchParams) {
+function reportScope(q: URLSearchParams) {
   const session = q.get('session');
-  return getServerRevision(
-    profile,
-    session ? 'stream:' + session : q.get('_period') === 'all' ? 'liveReport' : 'report',
-  );
+  return session ? 'stream:' + session : q.get('_period') === 'all' ? 'liveReport' : 'report';
 }
 function key(profile: string, q: URLSearchParams) {
   return JSON.stringify([
     snapshotKey(profile, q),
     ['7', '30'].includes(q.get('_period') ?? '') ? [q.get('from'), q.get('to')] : null,
     getDataRevision(profile),
-    reportRevision(profile, q),
+    getServerRevision(profile, reportScope(q)),
   ]);
 }
 export function cachedAnalytics(profile: string, q: URLSearchParams) {
-  return reports.get(key(profile, q))?.value ?? snapshots.get(snapshotKey(profile, q));
+  const snapshot = snapshots.get(snapshotKey(profile, q));
+  return (
+    reports.get(key(profile, q))?.value ??
+    (snapshot?.revision === getDataRevision(profile) ? snapshot.value : undefined)
+  );
 }
 export function readAnalyticsSnapshot(profile: string, q: URLSearchParams) {
   return readViewed<any>(profile, 'report:' + snapshotKey(profile, q));
@@ -113,6 +115,7 @@ export function clearAnalyticsCache() {
   for (const entry of reports.values()) entry.controller.abort();
   reports.clear();
   snapshots.clear();
+  snapshotWriters.clear();
   overviews.clear();
   overviewSnapshots.clear();
   clearSubscriberCache();
@@ -139,6 +142,10 @@ export function loadAnalytics(
   };
   const snapshot = snapshotKey(profile, q);
   const revision = getDataRevision(profile);
+  const version = trackServerRevision(profile, reportScope(q));
+  // Moving windows have distinct requests but share one navigation preview.
+  const writer = Symbol();
+  snapshotWriters.set(snapshot, writer);
   const persist = viewedWrite(profile, 'report:' + snapshot);
   entry.task = (async () => {
     const request = new URLSearchParams(q);
@@ -166,17 +173,29 @@ export function loadAnalytics(
     checkFilters(result);
     entry.pending = false;
     entry.value = result;
-    persist?.(result, !entry.controller.signal.aborted && getDataRevision(profile) === revision);
-    snapshots.delete(snapshot);
-    snapshots.set(snapshot, result);
-    while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value!);
-    entry.until = reportRevision(profile, q) ? Infinity : Date.now() + 60000;
+    const current =
+      snapshotWriters.get(snapshot) === writer &&
+      !entry.controller.signal.aborted &&
+      getDataRevision(profile) === revision &&
+      version.current();
+    persist?.(result, current);
+    if (current) {
+      snapshots.delete(snapshot);
+      snapshots.set(snapshot, { value: result, revision });
+      while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value!);
+    }
+    entry.until = getServerRevision(profile, reportScope(q)) ? Infinity : Date.now() + 60000;
     return result;
-  })().catch((error) => {
-    persist?.(undefined, false);
-    if (reports.get(id) === entry) reports.delete(id);
-    throw error;
-  });
+  })()
+    .catch((error) => {
+      persist?.(undefined, false);
+      if (reports.get(id) === entry) reports.delete(id);
+      throw error;
+    })
+    .finally(() => {
+      version.release();
+      if (snapshotWriters.get(snapshot) === writer) snapshotWriters.delete(snapshot);
+    });
   reports.delete(id);
   reports.set(id, entry);
   while (reports.size > 8) {
