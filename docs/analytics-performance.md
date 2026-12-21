@@ -97,7 +97,10 @@ rows and the fact-cache layout are retained.
 
 Browser reports use explicit live-period identities rather than comparing dates to
 wall time. Rolling 7/30-day reads keep exact moving bounds for freshness while their
-last snapshot remains visible. Sidebar tabs no longer wait through a 150 ms debounce.
+last snapshot remains visible. Only the latest request for a shared preview may
+save it in memory and IndexedDB. A local write or a server version change invalidates
+an in-flight preview. The first version received during a read establishes its baseline.
+Sidebar tabs no longer wait through a 150 ms debounce.
 People and donation lists use a bounded profile/domain/version cache (4 MiB total,
 1 MiB per value), cleared on logout; editor state is never cached. Donation rows do
 not wait for connection status. Merge candidates load only in Accounts.

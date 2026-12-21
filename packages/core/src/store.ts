@@ -4,7 +4,7 @@ import { DonationFx, type CbrRate } from './donation-fx.js';
 import { CurrentChatQueries } from './current-chat.js';
 import { AnalyticsReportCache } from './analytics-report-cache.js';
 import { ChannelRecords } from './channel-records.js';
-import { SubscriberHistory, type SubscriberQuery, type Publication } from './subscriber-history.js';
+import { SubscriberHistory, type SubscriberQuery, type PublicationInput } from './subscriber-history.js';
 import { SessionGroups, logicalReadDatabase } from './session-groups.js';
 import { AnalyticsHistory } from './analytics-history.js';
 import { EventIngestion } from './event-ingestion.js';
@@ -1089,7 +1089,7 @@ export class StreamStore {
   subscriberHistory(query: SubscriberQuery) {
     return new SubscriberHistory(this.db).query(query);
   }
-  youtubePublications(account: string, items: Publication[], at: number) {
+  youtubePublications(account: string, items: PublicationInput[], at: number) {
     new SubscriberHistory(this.db).publications(account, items, at);
   }
   personFollowing(personId: string, sessionId = '') {

@@ -646,6 +646,12 @@ const followCooldownSchema = `
 CREATE INDEX IF NOT EXISTS subscriber_follows_account_user_time ON subscriber_follows(account_id,external_id,followed_at_ms);
 PRAGMA user_version=38;
 `;
+// Existing rows have no recorded provenance. Preserve their known kinds until
+// Analytics supplies a classification, so upgrades cannot discard confirmed data.
+const publicationSourceSchema = `
+ALTER TABLE youtube_publications ADD COLUMN kind_source TEXT NOT NULL DEFAULT 'legacy' CHECK(kind_source IN ('legacy','duration','analytics'));
+PRAGMA user_version=41;
+`;
 export const schemaMigrations = [
   schemaV1,
   schemaV2,
@@ -687,5 +693,6 @@ export const schemaMigrations = [
   followCooldownSchema,
   scopedCacheRevisionSchema,
   donorBindingRevisionSchema,
+  publicationSourceSchema,
 ] as const;
 export const CURRENT_SCHEMA_VERSION = schemaMigrations.length;
