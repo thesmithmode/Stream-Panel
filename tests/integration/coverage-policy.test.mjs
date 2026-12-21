@@ -184,6 +184,7 @@ test('the measured snapshot and separately measured files pass the no-regression
       ['packages/core/src/live-stream-report-cache.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
       ['packages/core/src/observed-minute-queries.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
       ['packages/core/src/report-memory.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['apps/web/src/comparison-data.ts', '656fffe2bc5236b7bfb77584a265d5d33700e488'],
     ],
   );
   assert.equal(baselineMap.files().length - supplemental.length, 200);
