@@ -8,6 +8,7 @@ export interface Publication {
   publishedAt: number;
   kind: 'shorts' | 'video' | 'unknown';
 }
+export type PublicationInput = Publication & { kindSource?: 'duration' };
 export interface CountPoint {
   at: number;
   total: number;
@@ -44,7 +45,7 @@ export class SubscriberHistory {
     this.db.prepare('INSERT OR IGNORE INTO subscriber_follows VALUES (?,?,?,?,?)').run(account, id, at, name, second);
     return true;
   }
-  publications(account: string, items: Publication[], at: number) {
+  publications(account: string, items: PublicationInput[], at: number) {
     assertTimestamp(at);
     if (!account || items.length > 1000) throw new Error('INVALID_PUBLICATIONS');
     for (const item of items) {
@@ -59,9 +60,18 @@ export class SubscriberHistory {
     this.db
       .transaction(() => {
         const save = this.db.prepare(
-          `INSERT INTO youtube_publications VALUES (?,?,?,?,?,?) ON CONFLICT(account_id,video_id) DO UPDATE SET title=excluded.title,published_at_ms=excluded.published_at_ms,kind=CASE WHEN excluded.kind='unknown' THEN youtube_publications.kind ELSE excluded.kind END,updated_at_ms=excluded.updated_at_ms`,
+          `INSERT INTO youtube_publications VALUES (?,?,?,?,?,?) ON CONFLICT(account_id,video_id) DO UPDATE SET title=excluded.title,published_at_ms=excluded.published_at_ms,kind=CASE WHEN excluded.kind='unknown' OR (? AND youtube_publications.kind!='unknown') THEN youtube_publications.kind ELSE excluded.kind END,updated_at_ms=excluded.updated_at_ms`,
         );
-        for (const item of items) save.run(account, item.id, item.title, item.publishedAt, item.kind, at);
+        for (const item of items)
+          save.run(
+            account,
+            item.id,
+            item.title,
+            item.publishedAt,
+            item.kind,
+            at,
+            Number(item.kindSource === 'duration'),
+          );
       })
       .immediate();
   }
