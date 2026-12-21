@@ -49,7 +49,7 @@ def read_snapshot(path, now):
     finally: db.close()
 
 def problems(snapshot, now, service_started_at):
-    """Collection problems; empty list means healthy. Startup grace avoids restart loops."""
+    """Restart-worthy heartbeat failures plus observation diagnostics."""
     found = []
     if now - service_started_at < STARTUP_GRACE_MS: return found
     for profile, info in sorted(snapshot['profiles'].items()):
@@ -59,7 +59,7 @@ def problems(snapshot, now, service_started_at):
         for stream in info['live']:
             threshold = YOUTUBE_OBSERVATION_STALE_MS if stream['platform'] == 'youtube' else OBSERVATION_STALE_MS
             if now - stream['observedAt'] > threshold:
-                found.append(f"{profile}:{stream['platform']}_observation_stale")
+                print(f"stream-watchdog diagnostic={profile}:{stream['platform']}_observation_stale")
     return found
 
 def due(state, live, now, panel_active=False):

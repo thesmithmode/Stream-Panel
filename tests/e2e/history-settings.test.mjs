@@ -52,10 +52,17 @@ test(
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await goto(page, app.bootstrap());
-      const response = page.waitForResponse((r) => r.url().includes('/api/v1/analytics?') && r.status() === 200);
+      // A cold request can return one or more successful progress responses.
+      const response = page.waitForResponse(
+        async (r) => r.url().includes('/api/v1/analytics?') && r.status() === 200 && !(await r.json()).preparing,
+      );
       await page.getByRole('button', { name: 'Аналитика', exact: true }).click();
       const data = await (await response).json();
       assert.equal(data.filters.fromMs, 0);
+      const chart = page.locator('.audience-growth');
+      await chart.getByRole('button', { name: 'Предыдущий день с эфиром' }).click();
+      assert.match(await chart.locator('.growth-selection').textContent(), /03\.01\.2000/);
+      assert.equal(await chart.locator('svg g').count(), 2, 'empty years do not create thousands of SVG buttons');
       await page.getByRole('tab', { name: 'Время', exact: true }).click();
       await page.locator('.time-patterns .pattern-controls>summary').click();
       await page.locator('.donation-patterns .controls>summary').click();

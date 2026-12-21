@@ -7,6 +7,7 @@
   import { screenData } from './screen-data';
   import SectionTabs from './SectionTabs.svelte';
   import { latestRequest } from './latest-request';
+  import { createPersonSelectionGate } from './person-selection';
   import { platformClass } from './period';
   import DonorLinks from './DonorLinks.svelte';
   import { api, getProfile, date, money, readWithPreview, type Person, type PersonStats, type PersonTop } from './api';
@@ -44,8 +45,8 @@
     onSection: (section: string) => void;
     period?: string;
     initialId?: string;
-    onSelect: (id: string) => void;
-    onChange: () => Promise<void>;
+    onSelect: (id: string, section?: string) => void;
+    onChange: (affectedPeople?: string[]) => Promise<void>;
   } = $props();
   function selectAccount(ids: string[], checked: boolean) {
     selectedIdentities = checked
@@ -55,7 +56,7 @@
   let detailTab = $state('overview'),
     detailLoading = $state(false),
     showDonorLinks = $state(false);
-  let selectionRequest = 0;
+  const selectionGate = createPersonSelectionGate();
   const botFilter = $derived(includeBots ? 'all' : 'humans');
   const savedDirectory =
     history.state?.peopleDirectory?.profile === getProfile() ? history.state.peopleDirectory : undefined;
@@ -69,11 +70,12 @@
     selectedIdentities = $state<string[]>([]),
     splitName = $state(''),
     merges = $state<MembershipAudit[]>([]),
-    candidates = $state<string[]>([]),
+    candidates = $state<{ id: string; display_name: string; sources: string; reason: 'name' | 'alias' }[]>([]),
     busy = $state(false),
-    sortBy = $state<'default' | 'messages' | 'donations' | 'observed_minutes'>(savedDirectory?.sort ?? 'default'),
-    tops = $state<PersonTop[]>([]);
+    sortBy = $state<'default' | 'messages' | 'donations' | 'observed_minutes'>(savedDirectory?.sort ?? 'default');
   const accounts = $derived(personAccounts(detail?.identities ?? [], detail?.display_name ?? ''));
+  const isChecked = (ids: string[]) => ids.every((id) => selectedIdentities.includes(id));
+  const checkedIdentities = $derived(accounts.flatMap(({ ids }) => (isChecked(ids) ? ids : [])));
   let platformLinks = $state<PlatformLink[]>([]);
   const platformLinkScope = $derived(
     detail ? JSON.stringify([detail.id, detail.identities.map((i: any) => [i.id, i.source, i.external_id])]) : '',
@@ -139,57 +141,30 @@
       .sort((a, b) => b.at - a.at),
   );
 
-  let donorCurrency = $state('RUB'),
-    rankRefresh = $state(0);
-  const donorCurrencies = $derived([...new Set(tops.flatMap((p) => Object.keys(p.donationTotals)))].sort());
-  const rankLabels = $derived(
-    new Map(
-      tops.map((t) => [
-        t.id,
-        sortBy === 'donations'
-          ? Object.entries(t.donationTotals)
-              .map(([currency, amount]) => money(amount, currency))
-              .join(' · ') || `${t.donationCount} донатов`
-          : sortBy === 'observed_minutes'
-            ? formatDuration(t.observedMinutes)
-            : `${t.messageCount} сообщ.`,
-      ]),
-    ),
-  );
-  let pageRows = $state<Person[]>([]),
+  type DirectoryRow = Person & Partial<PersonTop>;
+  type DirectoryPage = { items: DirectoryRow[]; total: number };
+  let rankRefresh = $state(0),
+    rows = $state<DirectoryRow[]>([]),
     peopleOffset = $state<number>(savedDirectory?.offset ?? 0),
     peopleTotal = $state(0),
     peopleLoading = $state(false),
     peopleLoaded = $state(false);
   const directory = latestRequest();
   let selectedSession = '';
-  const rows = $derived(
-    sortBy === 'default'
-      ? pageRows
-      : tops.map(
-          (t) =>
-            ({
-              is_bot: t.is_bot,
-              is_human: t.is_human,
-              is_donor: t.is_donor,
-              id: t.id,
-              display_name: t.display_name,
-              revision: t.revision,
-              event_count:
-                sortBy === 'messages' ? t.messageCount : sortBy === 'donations' ? t.donationCount : t.observedMinutes,
-              sources: t.sources,
-            }) as Person,
-        ),
-  );
-  const visible = $derived(
-    sortBy === 'default'
-      ? rows
-      : rows
-          .filter((person) => botFilter === 'all' || !person.is_bot)
-          .filter((person) =>
-            person.display_name.toLocaleLowerCase('ru-RU').includes(search.trim().toLocaleLowerCase('ru-RU')),
-          ),
-  );
+  function rankLabel(person: DirectoryRow) {
+    if (sortBy === 'donations') {
+      const amount = person.donationTotals?.RUB;
+      return amount === undefined ? 'Нет курса' : money(amount, 'RUB');
+    }
+    if (sortBy === 'observed_minutes') return formatDuration(person.observedMinutes ?? 0);
+    return `${person.messageCount} сообщ.`;
+  }
+  function showDirectory(result: DirectoryPage) {
+    rows = result.items;
+    peopleTotal = result.total;
+    peopleLoading = false;
+    peopleLoaded = true;
+  }
   $effect(() => {
     detailTab = ['overview', 'activity', 'messages', 'donations', 'notes', 'accounts'].includes(section)
       ? section
@@ -205,8 +180,9 @@
   ] as const;
   let directoryScroll = savedDirectory?.scroll ?? 0,
     forceDirectory = false;
-  let directoryKey = untrack(() => JSON.stringify([search, period, sortBy]));
+  let directoryKey = untrack(() => JSON.stringify([search, period, sortBy, botFilter]));
   function clearSelection() {
+    selectionGate.clear();
     selectedId = '';
     detail = null;
     stats = null;
@@ -233,22 +209,33 @@
       .join(' · ');
   }
   $effect(() => {
-    if (detailTab === 'accounts' && detail)
-      untrack(() => {
-        void loadAudit().catch((e) => (error = e.message));
-        const id = detail.id;
-        void api<string[]>(`persons/${id}/candidates`)
-          .then((value) => {
-            if (selectedId === id) candidates = value;
-          })
-          .catch((e) => (error = e.message));
-      });
+    if (detailTab !== 'accounts' || !detail) return;
+    const id = detail.id;
+    let active = true;
+    const reportError = (e: Error) => {
+      if (active) error = e.message;
+    };
+    untrack(() => {
+      void loadAudit(() => active).catch(reportError);
+      candidates = [];
+      void screenData<typeof candidates>(`persons/${id}/candidates?details=1`, 'classifications')
+        .then((value) => {
+          if (active) candidates = value;
+        })
+        .catch(reportError);
+    });
+    return () => {
+      active = false;
+    };
   });
   $effect(() => {
-    const key = JSON.stringify([search, period, sortBy]);
+    const key = JSON.stringify([search, period, sortBy, botFilter]);
     if (key !== directoryKey) {
       directoryKey = key;
       peopleOffset = 0;
+      rows = [];
+      peopleTotal = 0;
+      peopleLoaded = false;
     }
   });
   function rememberDirectory() {
@@ -260,174 +247,154 @@
     const term = search.trim(),
       offset = peopleOffset,
       currentPeriod = period,
-      bots = botFilter;
+      bots = botFilter,
+      by = sortBy;
     void rankRefresh;
     const forced = forceDirectory;
     forceDirectory = false;
-    if (sortBy !== 'default') {
-      peopleLoading = false;
-      return;
-    }
+    error = '';
     peopleLoading = true;
-    const timer = setTimeout(
-      () => {
-        const query = new URLSearchParams({
-          search: term,
-          period: currentPeriod,
-          bots,
-          offset: String(offset),
-          limit: '50',
-        });
-        void directory.run(
-          (signal) =>
-            screenData<{ items: Person[]; total: number }>(
-              `persons/page?${query}`,
-              'people',
-              signal,
-              forced,
-              (result) => {
-                if (!signal.aborted) {
-                  pageRows = result.items;
-                  peopleTotal = result.total;
-                  peopleLoading = false;
-                  peopleLoaded = true;
-                }
-              },
-            ),
-          (result) => {
-            pageRows = result.items;
-            peopleTotal = result.total;
-            peopleLoading = false;
-            peopleLoaded = true;
-            if (offset >= result.total && offset > 0)
-              peopleOffset = Math.max(0, Math.floor(Math.max(0, result.total - 1) / 50) * 50);
-          },
-          (failure) => {
-            error = failure.message;
-            peopleLoading = false;
-          },
-        );
-      },
-      term ? 200 : 0,
-    );
+    const load = () => {
+      const query = new URLSearchParams({
+        search: term,
+        period: currentPeriod,
+        bots,
+        offset: String(offset),
+        limit: '50',
+      });
+      if (by !== 'default') {
+        query.set('by', by);
+        if (by === 'donations') query.set('currency', 'RUB');
+      }
+      void directory.run(
+        (signal) =>
+          screenData<DirectoryPage>(`persons/page?${query}`, 'people', signal, forced, (result) => {
+            if (!signal.aborted) showDirectory(result);
+          }),
+        (result) => {
+          showDirectory(result);
+          if (offset >= result.total && offset > 0)
+            peopleOffset = Math.max(0, Math.floor(Math.max(0, result.total - 1) / 50) * 50);
+        },
+        (failure) => {
+          error = failure.message;
+          peopleLoading = false;
+        },
+      );
+    };
+    const timer = term ? setTimeout(load, 200) : undefined;
+    if (!term) untrack(load);
     return () => {
       clearTimeout(timer);
       directory.cancel();
     };
   });
-  $effect(() => {
-    const by = sortBy,
-      currency = donorCurrency;
-    void rankRefresh;
-    const session = period;
-    let cancelled = false;
-    if (by === 'default') {
-      tops = [];
-      return;
-    }
-    const q = new URLSearchParams({ by });
-    if (session) q.set('period', session);
-    if (by === 'donations') q.set('currency', currency);
-    void api<PersonTop[]>(`persons/tops?${q}`)
-      .then((rows) => {
-        if (!cancelled) tops = rows;
-      })
-      .catch((e) => {
-        if (!cancelled) error = e.message;
-      });
-    return () => {
-      cancelled = true;
-    };
-  });
   async function loadStats(id: string) {
-    const request = selectionRequest;
+    const request = selectionGate.currentRequest();
+    const read = selectionGate.beginRead('stats');
     const requestedPeriod = period;
     const q = period ? `?period=${period}` : '';
     const value = await api<PersonStats>(`persons/${id}/stats${q}`);
-    if (request === selectionRequest && selectedId === id && period === requestedPeriod) stats = value;
+    if (selectionGate.isCurrent(request, id, requestedPeriod) && selectionGate.isLatestRead(read, 'stats'))
+      stats = value;
   }
   async function refreshPerson(id: string, notify = true) {
+    const request = selectionGate.currentRequest();
+    const requestedPeriod = period;
+    if (!selectionGate.isCurrent(request, id, requestedPeriod)) {
+      if (notify) await onChange();
+      return;
+    }
+    const read = selectionGate.beginRead('person');
     const person = await api(`persons/${id}?events=false`);
-    if (selectedId === id) {
+    if (selectionGate.isCurrent(request, id, requestedPeriod) && selectionGate.isLatestRead(read, 'person')) {
       detail = person;
       await loadStats(id);
     }
     if (notify) await onChange();
   }
-  async function select(id: string) {
-    const request = ++selectionRequest;
-    if (selectedId !== id && initialId !== id) onSelect(id);
+  async function select(id: string, section?: string) {
+    const requestedPeriod = period;
+    const request = selectionGate.begin(id, requestedPeriod);
+    const personRead = selectionGate.beginRead('person');
+    const statsRead = selectionGate.beginRead('stats');
+    const isCurrent = () => selectionGate.isCurrent(request, selectedId, period);
+    if (selectedId !== id && initialId !== id) onSelect(id, section);
     if (selectedId !== id) {
       showDonorLinks = false;
     }
     selectedId = id;
-    selectedSession = period;
+    selectedSession = requestedPeriod;
     error = '';
     stats = null;
     detail = null;
+    selectedIdentities = [];
+    splitName = '';
+    target = '';
+    candidates = [];
     detailLoading = true;
-    try {
-      const [person, metrics] = await Promise.all([
-        readWithPreview<Person>(`persons/${id}?events=false`, (cached) => {
-          if (request === selectionRequest && selectedId === id && period === selectedSession) {
-            detail = cached;
-            name = cached.display_name;
-            detailLoading = false;
-          }
-        }),
-        readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, (cached) => {
-          if (request === selectionRequest && selectedId === id && period === selectedSession) stats = cached;
-        }),
-      ]);
-      if (request !== selectionRequest || selectedId !== id || period !== selectedSession) return;
+    const showPerson = (person: Person) => {
+      if (!isCurrent() || !selectionGate.isLatestRead(personRead, 'person')) return;
+      if (!detail || name === detail.display_name) name = person.display_name;
       detail = person;
-      name = detail.display_name;
-      selectedIdentities = [];
-      target = '';
-      candidates = [];
-      stats = metrics;
+      detailLoading = false;
+    };
+    const showStats = (metrics: PersonStats) => {
+      if (isCurrent() && selectionGate.isLatestRead(statsRead, 'stats')) stats = metrics;
+    };
+    try {
+      await Promise.all([
+        readWithPreview<Person>(`persons/${id}?events=false`, showPerson).then(showPerson),
+        readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, showStats)
+          .then(showStats)
+          .catch((e) => {
+            if (isCurrent() && selectionGate.isLatestRead(statsRead, 'stats')) error = (e as Error).message;
+          }),
+      ]);
     } catch (e) {
-      if (request === selectionRequest && selectedId === id && period === selectedSession) error = (e as Error).message;
+      if (isCurrent() && selectionGate.isLatestRead(personRead, 'person')) error = (e as Error).message;
     } finally {
-      if (request === selectionRequest && selectedId === id && period === selectedSession) detailLoading = false;
+      if (isCurrent()) detailLoading = false;
     }
   }
-  async function loadAudit() {
+  async function loadAudit(isCurrent = () => true) {
     const [joined, separated] = await Promise.all([
       api<MembershipRecord[]>('merges'),
       api<MembershipRecord[]>('splits'),
     ]);
+    if (!isCurrent()) return;
     merges = [
       ...joined.map((row) => ({ ...row, kind: 'merge' as const })),
       ...separated.map((row) => ({ ...row, kind: 'split' as const })),
     ].sort((a, b) => b.created_at_ms - a.created_at_ms);
   }
-  async function operation(action: () => Promise<void>) {
+  async function operation(action: () => Promise<{ id: string; affected: string[] } | void>) {
+    const request = selectionGate.currentRequest();
     busy = true;
     error = '';
     try {
-      const editingTab = detailTab;
-      await action();
-      detailTab = editingTab;
-      onSection(detailTab);
-      await onChange();
-      await loadAudit();
+      const result = await action();
+      if (!result) return;
+      // Preserve the current section only when the operation itself changes the card.
+      if (selectionGate.isCurrent(request, selectedId, period)) await select(result.id, detailTab);
+      await onChange(result.affected);
+      if (detailTab !== 'accounts') await loadAudit();
     } catch (e) {
       error = (e as Error).message;
     } finally {
       busy = false;
     }
   }
-  async function merge() {
-    const other = target ? await api<Person>(`persons/${encodeURIComponent(target)}?events=false`) : null;
-    if (!other || !detail) return;
+  async function merge(source: Person, targetId: string) {
+    const other = targetId ? await api<Person>(`persons/${encodeURIComponent(targetId)}?events=false`) : null;
+    if (!other) return;
     await api('persons/merge', {
-      sourceId: detail.id,
+      sourceId: source.id,
       targetId: other.id,
-      sourceRevision: detail.revision,
+      sourceRevision: source.revision,
       targetRevision: other.revision,
     });
-    await select(other.id);
+    return { id: other.id, affected: [source.id, other.id] };
   }
   $effect(() => {
     const id = initialId,
@@ -443,7 +410,15 @@
     const update = (event: Event) => {
       forceDirectory = !(event instanceof CustomEvent) || !event.detail?.validated || !!event.detail.force;
       rankRefresh++;
-      if (selectedId) void refreshPerson(selectedId, false).catch((e) => (error = e.message));
+      const affected = event instanceof CustomEvent && event.detail?.affectedPeople;
+      if (selectedId && detail && (!affected || affected.includes(selectedId))) {
+        const request = selectionGate.currentRequest(),
+          id = selectedId,
+          requestedPeriod = period;
+        void refreshPerson(id, false).catch((e) => {
+          if (selectionGate.isCurrent(request, id, requestedPeriod)) error = e.message;
+        });
+      }
     };
     window.addEventListener('sp:data-refresh', update);
     return () => window.removeEventListener('sp:data-refresh', update);
@@ -461,29 +436,21 @@
           onclick={() => (sortBy = key)}>{label}</button
         >{/each}
     </div>
-    {#if sortBy === 'donations'}<div class="donor-filters"
-        >{#if donorCurrencies.length > 1}<label
-            >Сортировать по валюте<select aria-label="Валюта сортировки донатеров" bind:value={donorCurrency}
-              >{#each [...new Set(['RUB', ...donorCurrencies])] as c}<option value={c}>{c}</option>{/each}</select
-            ></label
-          >{/if}</div
-      >{/if}
     <div class="search">
       <input aria-label="Поиск человека" placeholder="Найти по имени…" bind:value={search} />
     </div>
     <div class="people-list">
-      {#if peopleLoading && !peopleLoaded && sortBy === 'default'}<p class="small muted" role="status"
-          >Загружаем людей…</p
-        >{/if}
-      {#if !visible.length && (peopleLoaded || !peopleLoading)}<div class="empty-small">
+      {#if peopleLoading && !peopleLoaded}<p class="small muted" role="status">Загружаем людей…</p>{/if}
+      {#if !rows.length && (peopleLoaded || !peopleLoading)}<div class="empty-small">
           <Icon name="people" size={36} />
           <p>{search.trim() ? 'Никого не найдено' : 'Пока никого нет'}</p>
           <span class="small muted"
             >{search.trim() ? 'Попробуйте другое имя.' : 'Аккаунты и донаты появятся после подключения.'}</span
           >
-        </div>{/if}{#each visible as person (person.id)}<button
+        </div>{/if}{#each rows as person (person.id)}<button
           class:chosen={selectedId === person.id}
           class="person-row"
+          data-person-id={person.id}
           class:bot-person={person.is_bot}
           class:human-person={person.is_human}
           aria-label={person.display_name}
@@ -491,11 +458,15 @@
           ><span class="avatar sr-only">{person.display_name.slice(0, 1).toUpperCase()}</span><span
             ><strong class={platformClass(person.sources)} class:youtube-secondary={person.youtubeSecondary}
               >{person.display_name}</strong
-            ><small class:sr-only={!person.sources?.includes(',')}>{sourcesLabel(person.sources)}</small></span
-          >{#if sortBy !== 'default'}<span class="count">{rankLabels.get(person.id)}</span>{/if}</button
+            ><small class:sr-only={sortBy === 'default' || !person.sources?.includes(',')}
+              >{sourcesLabel(person.sources)}</small
+            ></span
+          >{#if sortBy !== 'default'}<span class="count">{rankLabel(person)}</span>{:else}<span class="row-source"
+              >{sourcesLabel(person.sources)}</span
+            ><Icon name="arrow" size={16} />{/if}</button
         >{/each}
     </div>
-    {#if sortBy === 'default' && peopleTotal > 50}<div class="people-pages" aria-label="Страницы людей">
+    {#if peopleTotal > 50}<div class="people-pages" aria-label="Страницы людей">
         <button
           class="outline small"
           disabled={peopleLoading || peopleOffset === 0}
@@ -531,8 +502,7 @@
           onState={(state) => {
             const human = state.manualHuman || state.automaticHuman,
               bot = Number(!human && (state.manualBot || state.knownBot));
-            pageRows = pageRows.map((p) => (p.id === detail.id ? { ...p, is_bot: bot, is_human: human } : p));
-            tops = tops.map((p) => (p.id === detail.id ? { ...p, is_bot: bot, is_human: human } : p));
+            rows = rows.map((p) => (p.id === detail.id ? { ...p, is_bot: bot, is_human: human } : p));
           }}
           onChange={() => refreshPerson(detail.id)}
         />
@@ -625,14 +595,19 @@
               <input bind:value={name} /><button
                 class="outline"
                 disabled={busy}
-                onclick={() =>
-                  operation(async () => {
-                    await api(`persons/${detail.id}/rename`, { name });
-                    await select(detail.id);
-                  })}>Сохранить</button
+                onclick={() => {
+                  const personId = detail.id,
+                    newName = name;
+                  void operation(async () => {
+                    await api(`persons/${personId}/rename`, { name: newName });
+                    return { id: personId, affected: [personId] };
+                  });
+                }}
               >
-            </div></label
-          >
+                Сохранить
+              </button>
+            </div>
+          </label>
 
           <h3
             >Связанные аккаунты <Help
@@ -645,7 +620,7 @@
               ><label class="identity-row"
                 ><input
                   type="checkbox"
-                  checked={identity.ids.every((id) => selectedIdentities.includes(id))}
+                  checked={isChecked(identity.ids)}
                   onchange={(event) => selectAccount(identity.ids, event.currentTarget.checked)}
                 /><strong class:twitch={identity.source === 'twitch'} class:youtube={identity.source === 'youtube'}
                   >{identity.display_name}</strong
@@ -662,12 +637,16 @@
                 name={identity.display_name}
               /></div
             >{/each}
-          {#if selectedIdentities.length}<div class="inline">
+          {#if checkedIdentities.length}<div class="inline">
               <input aria-label="Имя нового человека" placeholder="Имя нового человека" bind:value={splitName} /><button
                 class="outline"
                 disabled={busy || !splitName.trim()}
-                onclick={() =>
-                  operation(async () => {
+                onclick={() => {
+                  const personId = detail.id,
+                    revision = detail.revision,
+                    identityIds = [...checkedIdentities],
+                    newName = splitName;
+                  void operation(async () => {
                     if (
                       !(await confirmAction(
                         'Разъединить аккаунты?',
@@ -676,14 +655,40 @@
                     )
                       return;
                     const result = await api<{ id: string }>('persons/split', {
-                      identityIds: selectedIdentities,
-                      name: splitName,
-                      revision: detail.revision,
+                      sourceId: personId,
+                      identityIds,
+                      name: newName,
+                      revision,
                     });
-                    await select(result.id);
-                  })}>Разъединить выбранные</button
+                    return { id: result.id, affected: [personId, result.id] };
+                  });
+                }}
               >
+                Разъединить выбранные
+              </button>
             </div>{/if}
+          {#if candidates.length}<section class="possible-matches" aria-label="Возможные совпадения">
+              <h3>Возможные совпадения</h3>
+              {#each candidates as candidate (candidate.id)}<div
+                  class="possible-match"
+                  class:matching={candidate.id === target}
+                >
+                  <span
+                    ><strong>{candidate.display_name}</strong><small
+                      >{sourcesLabel(candidate.sources)} · {candidate.reason === 'name'
+                        ? 'совпадает имя'
+                        : 'совпадает прежнее имя'}</small
+                    ></span
+                  >
+                  <button
+                    type="button"
+                    class="outline small"
+                    disabled={busy}
+                    aria-pressed={candidate.id === target}
+                    onclick={() => (target = candidate.id)}>{candidate.id === target ? 'Выбрано' : 'Выбрать'}</button
+                  >
+                </div>{/each}
+            </section>{/if}
           <h3>Объединить с человеком</h3>
           <div class="inline">
             <PersonPicker
@@ -692,17 +697,22 @@
               bind:value={target}
               includeBots={true}
               excludeId={selectedId ?? ''}
-              suggestedIds={candidates}
+              suggestedIds={candidates.map((candidate) => candidate.id)}
             />
             <button
               class="primary"
               disabled={busy || !target}
-              onclick={() =>
-                operation(async () => {
+              onclick={() => {
+                const source = detail,
+                  targetId = target;
+                void operation(async () => {
                   if (await confirmAction('Объединить людей?', 'Аккаунты и история обеих карточек будут объединены.'))
-                    await merge();
-                })}>Объединить</button
+                    return merge(source, targetId);
+                });
+              }}
             >
+              Объединить
+            </button>
           </div>
           {#if target}<p class="small muted">
               Все события и наблюдения этих групп будут связаны. Содержимое событий сохранится; отмена доступна ниже.
@@ -719,8 +729,9 @@
                   ><button
                     class="outline small"
                     disabled={busy || merge.undone_at_ms !== null}
-                    onclick={() =>
-                      operation(async () => {
+                    onclick={() => {
+                      const personId = selectedId;
+                      void operation(async () => {
                         if (
                           !(await confirmAction(
                             'Отменить изменение связей?',
@@ -729,9 +740,12 @@
                         )
                           return;
                         await api(`${merge.kind === 'split' ? 'splits' : 'merges'}/${merge.id}/undo`, {});
-                        await select(selectedId);
-                      })}>Отменить</button
+                        return { id: personId, affected: [merge.source_person_id, merge.target_person_id] };
+                      });
+                    }}
                   >
+                    Отменить
+                  </button>
                 </div>{/each}
             </section>{/if}
         {:else if detailTab === 'donations'}
@@ -779,17 +793,6 @@
     color: var(--muted);
     font-size: 11px;
     overflow-wrap: anywhere;
-  }
-  .donor-filters {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding: 8px 12px;
-  }
-  .donor-filters label {
-    display: grid;
-    gap: 6px;
-    font-size: 12px;
   }
   .twitch {
     color: var(--twitch, #a970ff) !important;
@@ -841,9 +844,59 @@
     text-align: center;
     font-size: 12px;
   }
+  .row-source {
+    color: var(--muted);
+    max-width: 48%;
+    text-align: right;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .person-row :global(svg) {
+    flex-shrink: 0;
+    color: var(--muted);
+  }
   .people-pages button {
     min-width: 0;
+    min-height: 44px;
+  }
+  .possible-matches {
+    margin: 0.75rem 0 1rem;
+    padding: 0.65rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .possible-matches h3 {
+    margin: 0 0 0.35rem;
+    font-size: 0.95rem;
+  }
+  .possible-match {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.35rem 0;
+  }
+  .possible-match > span {
+    display: grid;
+    min-width: 0;
+    gap: 0.15rem;
+    overflow-wrap: anywhere;
+  }
+  .possible-match.matching button {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: #b99afa12;
+  }
+  .possible-match + .possible-match {
+    border-top: 1px solid var(--border);
+  }
+  .possible-match button {
+    flex: none;
     min-height: 40px;
+  }
+  .possible-match small {
+    color: var(--muted);
   }
   .person-scroll {
     min-height: 0;
@@ -1004,6 +1057,39 @@
     }
     .person-detail > header {
       padding-top: 4px;
+      flex-wrap: wrap;
+    }
+    .person-detail > header h2 {
+      flex-basis: 100%;
+    }
+    .people-directory .tops-tabs button {
+      min-height: 44px;
+    }
+    .person-detail .person-scroll button {
+      min-height: 44px;
+    }
+    .person-detail .person-scroll :global(.inline) {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .person-detail .person-scroll :global(.inline > *) {
+      width: 100%;
+      min-width: 0;
+    }
+    .person-detail .person-scroll :global(.donor-links form),
+    .person-detail .person-scroll :global(.person-donations form) {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .person-detail .person-scroll :global(.donor-links form > *),
+    .person-detail .person-scroll :global(.person-donations form > *) {
+      width: 100%;
+      min-width: 0;
+    }
+    .account-follow-history summary {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
     }
     .person-scroll {
       overflow: visible;

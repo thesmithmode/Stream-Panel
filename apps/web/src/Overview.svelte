@@ -6,7 +6,7 @@
   import ActionMenu from './ActionMenu.svelte';
   import SectionTabs from './SectionTabs.svelte';
   import { untrack } from 'svelte';
-  import { readWithPreview } from './api';
+  import { screenData } from './screen-data';
   import { cachedAnalytics, loadAnalytics, readAnalyticsSnapshot } from './analytics-cache';
   import { ConnectionError } from './request';
   import StreamDonations from './StreamDonations.svelte';
@@ -21,6 +21,7 @@
   import type { Session } from './api';
   import { api, getProfile, money, type Summary } from './api';
   let {
+    donationConnection,
     section = '',
     profile,
     twitchIntervalTime = 'clock',
@@ -33,6 +34,7 @@
     changed,
     onStream,
   }: {
+    donationConnection: string;
     section?: string;
     profile: string;
     twitchIntervalTime?: 'clock' | 'elapsed';
@@ -243,7 +245,13 @@
             (row, i) => !i || row.title !== history[i - 1]!.title || row.categoryName !== history[i - 1]!.categoryName,
           );
       };
-      void readWithPreview<TitleHistory>(`sessions/${current}/metadata`, applyMetadata, controller.signal, profile)
+      void screenData<TitleHistory>(
+        `sessions/${current}/metadata`,
+        'streamFacts:' + current,
+        controller.signal,
+        false,
+        applyMetadata,
+      )
         .then(applyMetadata)
         .catch(() => {});
       return () => {
@@ -261,10 +269,12 @@
     const applySupplement = (extra: Supplement) => {
       if (!controller.signal.aborted) supplemental = extra;
     };
-    void readWithPreview<Supplement>(
+    void screenData<Supplement>(
       `sessions/${encodeURIComponent(current)}/supplementary-chat`,
-      applySupplement,
+      'streamFacts:' + current,
       controller.signal,
+      false,
+      applySupplement,
     )
       .then(applySupplement)
       .catch(() => {});
@@ -300,7 +310,7 @@
         .join(' · ')}</p
     >
   </section>{/if}
-<section class="stream-kpis" aria-label="Итоги эфира">
+<section class="stream-kpis" class:secondary-view={activeTab !== 'summary'} aria-label="Итоги эфира">
   {#if session}<div><span>Длительность</span><strong>{durationLabel(streamDurationMs / 60000)}</strong></div>{/if}
   <div
     ><span>Средние зрители</span><strong
@@ -326,6 +336,7 @@
 {#if clipMessage}<p class="small clip-message" class:clip-error={clipError} role="status">{clipMessage}</p>{/if}
 <SectionTabs
   items={tabs}
+  compact={{ current: 'В чате' }}
   bind:value={activeTab}
   onchange={() => onSection(activeTab)}
   label="Разделы эфира"
@@ -381,11 +392,12 @@
     </section>
 
     <Insights sessionId={sessionFilter} refreshToken={summary} {onPerson} {onStream} />
-    {#if sessionFilter}<StreamDonations sessionId={sessionFilter} {onPerson} {changed} /><Following
-        hideEmpty
+    {#if sessionFilter}<StreamDonations
+        connection={donationConnection}
         sessionId={sessionFilter}
         {onPerson}
-      />{/if}
+        {changed}
+      /><Following hideEmpty sessionId={sessionFilter} {onPerson} />{/if}
   {:else if activeTab === 'current' && live}
     <CurrentChatParticipants sessionId={sessionFilter} {onPerson} />
   {:else if activeTab === 'people'}
@@ -438,6 +450,20 @@
 </div>
 
 <style>
+  @media (max-width: 720px) {
+    :global(.stream-page) .stream-kpis.secondary-view > div {
+      display: none;
+    }
+    :global(.stream-page) .stream-kpis.secondary-view:has(.clip-button) {
+      display: block;
+    }
+    :global(.stream-page) .stream-kpis.secondary-view .clip-button {
+      width: 100%;
+    }
+    :global(.stream-page) .stream-kpis strong {
+      font-size: clamp(18px, 5.6vw, 23px);
+    }
+  }
   .clip-button {
     align-self: center;
     justify-self: start;

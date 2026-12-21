@@ -20,6 +20,7 @@ export interface Route {
   section?: string;
   page?: number;
   historyMode?: HistoryMode;
+  compare?: string[];
   month?: string;
   day?: string;
   returnTo?: string;
@@ -30,6 +31,7 @@ export function readRoute(search: string, profile: Route['profile'] = 'ruslan'):
     view = q.get('view'),
     session = q.get('stream') ?? '';
   const page = Number(q.get('page'));
+  const compare = q.getAll('compare');
   const mode = q.get('mode'),
     month = q.get('month') ?? '',
     day = q.get('day') ?? '';
@@ -37,6 +39,13 @@ export function readRoute(search: string, profile: Route['profile'] = 'ruslan'):
   return {
     ...(view === 'sessions' && (mode === 'list' || mode === 'calendar') ? { historyMode: mode } : {}),
     ...(calendar ? { month } : {}),
+    ...(view === 'sessions' &&
+    compare.length >= 2 &&
+    compare.length <= 4 &&
+    new Set(compare).size === compare.length &&
+    compare.every((id) => id && id.length <= 256)
+      ? { compare }
+      : {}),
     ...(calendar && day.startsWith(month + '-') && calendarRange(day, 'day') ? { day } : {}),
     ...(Number.isSafeInteger(page) && page > 0 && page <= 100000 ? { page } : {}),
     view: views.includes(view as View) && !(view === 'stream' && !session) ? (view as View) : 'overview',
@@ -56,6 +65,7 @@ export function safeReturn(value: string | null): string | undefined {
 }
 export function routeUrl(route: Route): string {
   const q = new URLSearchParams({ view: route.view, profile: route.profile });
+  if (route.view === 'sessions') for (const id of route.compare ?? []) q.append('compare', id);
   if (route.session) q.set('stream', route.session);
   if (route.person) q.set('person', route.person);
   if (route.page && Number.isSafeInteger(route.page) && route.page > 0 && route.page <= 100000)

@@ -110,14 +110,10 @@ test(
       await page.locator('.person-row').filter({ hasText: 'Old donor' }).waitFor();
       assert.ok((await page.locator('.person-row').first().textContent()).includes('Old donor'));
       for (const p of ['7', '30', 'all']) {
-        const response = page.waitForResponse((r) => r.url().includes('/persons/tops?'));
         await page.getByLabel('Период аналитики').selectOption(p);
-        await response;
-        await page.waitForFunction(() => document.querySelector('.person-row'));
-        if (p === '7') {
-          await page.locator('.person-row').filter({ hasText: 'Large donor' }).waitFor();
-          assert.ok((await page.locator('.person-row').first().textContent()).includes('Large donor'));
-        }
+        const first = page.locator('.person-row').first();
+        await first.filter({ hasText: p === '7' ? 'Large donor' : 'Old donor' }).waitFor();
+        if (p === 'all') await page.locator('.person-row').filter({ hasText: 'Unknown donor' }).waitFor();
       }
       assert.equal(
         await page.getByLabel('Валюта сортировки донатеров').count(),

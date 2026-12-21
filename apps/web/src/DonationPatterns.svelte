@@ -119,7 +119,8 @@
   }
   @media (max-width: 480px) {
     .bar-row {
-      grid-template-columns: 40px minmax(20px, 1fr) 100px;
+      grid-template-columns: 44px minmax(20px, 1fr) minmax(88px, 100px);
+      gap: 8px;
     }
   }
 </style>

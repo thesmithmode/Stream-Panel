@@ -116,6 +116,12 @@ test(
         );
         await navigate(page, 'Интеграции');
         await page.getByRole('heading', { name: 'YouTube · второй канал', exact: true }).waitFor();
+        if (viewport.width <= 720) {
+          const setup = page.getByRole('button', { name: 'Настроить YouTube · второй канал', exact: true });
+          assert.equal(await setup.getAttribute('aria-expanded'), 'false');
+          await setup.click();
+          assert.equal(await setup.getAttribute('aria-expanded'), 'true');
+        }
         await page.getByLabel('Второй YouTube Client ID', { exact: true }).fill('fixture-client');
         await page.getByLabel('Второй YouTube Client secret', { exact: true }).fill('fixture-secret');
         await page

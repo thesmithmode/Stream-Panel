@@ -37,3 +37,29 @@ test('history pages survive reload and reject invalid page numbers', () => {
   for (const page of ['-1', '1.5', 'Infinity', '100001', 'NaN'])
     assert.equal(readRoute('?view=sessions&page=' + page).page, undefined);
 });
+test('comparison keeps order, calendar and page and drops malformed selections', () => {
+  const route = {
+    view: 'sessions',
+    session: '',
+    person: '',
+    profile: 'gulnaz',
+    historyMode: 'calendar',
+    month: '2026-10',
+    day: '2026-10-04',
+    page: 1,
+    compare: ['a', 'b', 'c'],
+  } as const;
+  const { compare, ...rest } = route;
+  assert.deepEqual(
+    readRoute(new URL(routeUrl({ ...rest, compare: [...compare] }), 'https://panel.test').search),
+    route,
+  );
+  for (const query of [
+    'compare=x',
+    'compare=x&compare=x',
+    'compare=&compare=b',
+    'compare=1&compare=2&compare=3&compare=4&compare=5',
+  ])
+    assert.equal(readRoute('?view=sessions&' + query).compare, undefined);
+  assert.equal(readRoute('?view=people&compare=a&compare=b').compare, undefined);
+});

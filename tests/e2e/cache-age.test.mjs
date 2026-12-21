@@ -38,7 +38,7 @@ test(
       await navigate(page, 'Обзор');
       await page.locator('.channel-metrics').waitFor();
       await page.clock.install();
-      await page.clock.setSystemTime(Date.now() + 180000);
+      await page.clock.setSystemTime(Math.floor(Date.now() / 60000) * 60000 + 180000);
       await navigate(page, 'Аналитика');
       await page.waitForFunction(
         () => document.querySelector('.analytics-results')?.getAttribute('aria-busy') === 'false',
@@ -56,6 +56,7 @@ test(
       );
       assert.equal(reads.filter((p) => p === '/api/v1/analytics/subscribers').length, 0);
       for (const [name, path, selector] of [
+        ['Стримы', '/api/v1/donations/totals', '.donation-total'],
         ['Люди', '/api/v1/persons/page', '.person-row'],
         ['Донаты', '/api/v1/donations', '[data-donation-id]'],
       ]) {
@@ -66,15 +67,24 @@ test(
         await page.locator('.channel-records').waitFor();
         await page.waitForLoadState('networkidle');
         const before = reads.filter((p) => p === path).length;
+        const statuses = reads.filter((p) => p === '/api/v1/status').length;
         await navigate(page, name);
         await page.locator(selector).first().waitFor();
         await page.waitForLoadState('networkidle');
+        assert.equal(reads.filter((p) => p === '/api/v1/status').length, statuses, `${name} reuses connection status`);
         assert.equal(
           reads.filter((p) => p === path).length,
           before,
           `${name} returns from cache without another list request`,
         );
       }
+      await navigate(page, 'Стримы');
+      await page.locator('.donation-total').waitFor();
+      await page.waitForLoadState('networkidle');
+      const totalsUpdated = page.waitForRequest('**/api/v1/donations/totals');
+      await page.clock.setSystemTime(Date.now() + 61000);
+      await page.evaluate(() => window.dispatchEvent(new Event('sp:clock-refresh')));
+      await totalsUpdated;
       await saveCoverage(page);
     } finally {
       await browser?.close();

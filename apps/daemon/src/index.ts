@@ -11,6 +11,8 @@ import { createServer } from 'node:net';
 import { startAnalyticsWarmer } from './analytics-warmer.js';
 import { startEventRetention } from './event-retention.js';
 import { activatePendingRestore } from './restore-service.js';
+import { startCollectorRuntimes } from './collector-lifecycle.js';
+import { createCollectorStartup, runInitialCollectorAttempt } from './collector-startup.js';
 
 const dir = process.env.STREAM_PANEL_DATA_DIR;
 const origin = process.env.STREAM_PANEL_PUBLIC_ORIGIN;
@@ -97,35 +99,44 @@ try {
   await hosted.app.close();
   throw error;
 }
-let closing = false,
-  collectorsStarted = false;
-const startCollectors = async () => {
-  if (collectorsStarted || closing) return;
-  for (const marker of ['deploying', 'initializing']) {
-    try {
-      await access(join(dir, marker));
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.error('Maintenance state unavailable; collectors remain stopped');
-        return;
+let closing = false;
+const collectorStartup = createCollectorStartup({
+  isMaintenance: async () => {
+    for (const marker of ['deploying', 'initializing']) {
+      try {
+        await access(join(dir, marker));
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          console.error('Maintenance state unavailable; collectors remain stopped');
+          return true;
+        }
       }
     }
-  }
-  collectorsStarted = true;
-  // Promotion can clear maintenance between scheduler ticks; recheck backup immediately.
-  void runBackup();
-  await Promise.all(
-    [...hosted.runtimes.values()].map((runtime) => runtime.db.call('collectionLifecycle', 'start', Date.now())),
-  );
-  for (const runtime of hosted.runtimes.values()) {
-    void runtime.twitch.start();
-    void runtime.da.start();
-    void runtime.youtube.start();
-  }
-};
-await startCollectors();
-void runBackup();
+    return false;
+  },
+  start: () => startCollectorRuntimes(hosted.runtimes.values(), () => closing),
+  onStarted: () => {
+    // Promotion can clear maintenance between scheduler ticks; recheck backup immediately.
+    void runBackup();
+    stopAnalyticsWarming = startAnalyticsWarmer(
+      () => hosted.runtimes.values(),
+      () => !closing && collectorStartup.started,
+      () => console.error('Historical analytics preparation failed'),
+    );
+    stopDonationFx = startDonationFx(
+      () => hosted.runtimes.values(),
+      () => !closing && collectorStartup.started,
+      () => console.error('CBR rates unavailable; donations preserved, historical conversion will retry'),
+    );
+    stopEventRetention = startEventRetention(
+      () => hosted.runtimes.values(),
+      () => !closing && collectorStartup.started,
+      () => console.error('Recent event cleanup failed'),
+    );
+  },
+  onError: (error) => console.error('Collector startup failed; will retry', error),
+});
 // Check persisted due time and retry backoff; collecting platforms is independent.
 const backupTimer = setInterval(() => {
   if (!closing) void runBackup();
@@ -137,28 +148,16 @@ const retentionTimer = setInterval(
   60 * 60 * 1000,
 );
 const heartbeatTimer = setInterval(() => {
-  if (collectorsStarted && !closing)
+  if (collectorStartup.started && !closing)
     for (const runtime of hosted.runtimes.values())
       void runtime.db
         .call('collectionLifecycle', 'heartbeat', Date.now())
         .catch(() => console.error('Collector heartbeat failed'));
 }, 30000);
-const stopAnalyticsWarming = startAnalyticsWarmer(
-  () => hosted.runtimes.values(),
-  () => !closing && collectorsStarted,
-  () => console.error('Historical analytics preparation failed'),
-);
-const stopDonationFx = startDonationFx(
-  () => hosted.runtimes.values(),
-  () => !closing && collectorsStarted,
-  () => console.error('CBR rates unavailable; donations preserved, historical conversion will retry'),
-);
-const stopEventRetention = startEventRetention(
-  () => hosted.runtimes.values(),
-  () => !closing && collectorsStarted,
-  () => console.error('Recent event cleanup failed'),
-);
-const timer = setInterval(() => void startCollectors(), 2000);
+let stopAnalyticsWarming = () => {},
+  stopDonationFx = () => {},
+  stopEventRetention = () => {};
+const timer = setInterval(() => void collectorStartup.attempt(), 2000);
 const shutdown = async (code = 0) => {
   if (closing) return;
   closing = true;
@@ -172,7 +171,8 @@ const shutdown = async (code = 0) => {
   const timeout = setTimeout(() => process.exit(1), 10000);
   timeout.unref();
   try {
-    if (collectorsStarted)
+    await collectorStartup.stop();
+    if (collectorStartup.started)
       await Promise.allSettled(
         [...hosted.runtimes.values()].map((runtime) => runtime.db.call('collectionLifecycle', 'stop', Date.now())),
       );
@@ -191,6 +191,14 @@ for (const runtime of hosted.runtimes.values())
   });
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => void shutdown());
+
+await runInitialCollectorAttempt(
+  collectorStartup.attempt,
+  () => collectorStartup.started,
+  () => {
+    if (!closing) void runBackup();
+  },
+);
 
 // Readiness includes installed signal handlers, so immediate shutdown closes SQLite.
 console.log(`Stream Panel server listening on ${network.bindHost}:${port}`);

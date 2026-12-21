@@ -704,6 +704,24 @@ export class TwitchConnection implements ProviderConnection {
     this.sockets.clear();
     this.socket = null;
   }
+  /** True only when a connected, authorized client has neither a running poll nor its next poll timer. */
+  needsCycleRecovery(): boolean {
+    return (
+      !this.stopped &&
+      !!this.config.value.twitch &&
+      this.status.state === 'connected' &&
+      this.tick === null &&
+      this.reconcilingGeneration === null &&
+      this.retry === null &&
+      this.now() >= this.rateLimitedUntil
+    );
+  }
+  /** Restore only the missing poll schedule; leave EventSub and normal retries untouched. */
+  async recoverCycle(): Promise<void> {
+    if (!this.needsCycleRecovery()) return;
+    const generation = this.authGeneration;
+    void this.reconcile().catch((error) => this.report(error, generation));
+  }
   async disconnect(): Promise<void> {
     await this.stop();
     delete this.config.value.twitch;

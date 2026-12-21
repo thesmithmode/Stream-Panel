@@ -56,6 +56,7 @@ test('rate backfill waits for collection, persists one batch, retries failures, 
     errors = 0,
     loads = 0,
     writes = 0,
+    defers = 0,
     queries = 0;
   const runtime = {
     db: {
@@ -64,8 +65,13 @@ test('rate backfill waits for collection, persists one batch, retries failures, 
           queries++;
           return [day];
         }
-        writes++;
-        assert.deepEqual(args.slice(0, 3), [day, result.effectiveDay, result.rates]);
+        if (method === 'deferExchangeDate') {
+          defers++;
+          assert.equal(args[0], day);
+        } else {
+          writes++;
+          assert.deepEqual(args.slice(0, 3), [day, result.effectiveDay, result.rates]);
+        }
       },
     },
   };
@@ -86,6 +92,7 @@ test('rate backfill waits for collection, persists one batch, retries failures, 
     await settle();
     assert.equal(errors, 1);
     assert.equal(writes, 0);
+    assert.equal(defers, 1);
     t.mock.timers.tick(60000);
     await settle();
     assert.equal(writes, 1);
@@ -94,6 +101,106 @@ test('rate backfill waits for collection, persists one batch, retries failures, 
     t.mock.timers.tick(120000);
     await settle();
     assert.equal(loads, 2);
+  } finally {
+    stop();
+    t.mock.timers.reset();
+  }
+});
+test('one date failure does not block later dates or profiles', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let enabled = false;
+  const calls: string[] = [],
+    runtime = (name: string, dates: string[]) => ({
+      db: {
+        call: async (method: string, ...args: unknown[]) => {
+          calls.push(`${name}:${method}:${String(args[0] ?? '')}`);
+          if (method === 'pendingExchangeDates') return dates;
+          return undefined;
+        },
+      },
+    });
+  try {
+    const stop = startDonationFx(
+      () => [runtime('a', ['bad-day', day]), runtime('b', [day])] as any,
+      () => enabled,
+      () => {},
+      async (d) => {
+        if (d === 'bad-day') throw Error('offline');
+        return result;
+      },
+    );
+    enabled = true;
+    t.mock.timers.tick(60000);
+    await settle();
+    assert.ok(calls.includes('a:deferExchangeDate:bad-day'));
+    assert.ok(calls.includes(`a:saveExchangeRates:${day}`));
+    assert.ok(calls.includes(`b:saveExchangeRates:${day}`));
+    stop();
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+test('a rate outage stops after two consecutive failures per profile and does not defer untried days', async () => {
+  const days = Array.from({ length: 10 }, (_, i) => '2026-10-' + (29 - i));
+  const attempted: string[] = [],
+    deferred: string[] = [],
+    saved: string[] = [];
+  const runtimes = [days, [day]].map((dates) => ({
+    db: {
+      call: async (method: string, value: string) => {
+        if (method === 'pendingExchangeDates') return dates;
+        if (method === 'deferExchangeDate') deferred.push(value);
+        if (method === 'saveExchangeRates') saved.push(value);
+      },
+    },
+  }));
+  const stop = startDonationFx(
+    () => runtimes as any,
+    () => true,
+    () => {},
+    async (date) => {
+      attempted.push(date);
+      if (date === days[1] || date === day) return result;
+      throw Error('CBR_UNAVAILABLE');
+    },
+  );
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(attempted, [...days.slice(0, 4), day]);
+    assert.deepEqual(deferred, [days[0], days[2], days[3]]);
+    assert.deepEqual(saved, [days[1], day]);
+  } finally {
+    stop();
+  }
+});
+
+test('disabling during a CBR request prevents both saving and deferring', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let enabled = false,
+    release!: (value: any) => void;
+  const calls: string[] = [],
+    runtime = {
+      db: {
+        call: async (method: string) => {
+          calls.push(method);
+          return method === 'pendingExchangeDates' ? [day] : undefined;
+        },
+      },
+    };
+  const stop = startDonationFx(
+    () => [runtime] as any,
+    () => enabled,
+    () => {},
+    () => new Promise((resolve) => (release = resolve)),
+  );
+  try {
+    enabled = true;
+    t.mock.timers.tick(60000);
+    await settle();
+    enabled = false;
+    release(result);
+    await settle();
+    assert.deepEqual(calls, ['pendingExchangeDates']);
   } finally {
     stop();
     t.mock.timers.reset();
@@ -135,5 +242,41 @@ test('shutdown during pending query or network load never writes or visits anoth
     }
   } finally {
     t.mock.timers.reset();
+  }
+});
+
+test('unavailable storage for pending days or retry state does not interrupt the next profile', async () => {
+  const calls: string[] = [];
+  let errors = 0;
+  const runtimes = ['offline', 'unwritable', 'ok'].map((profile) => ({
+    db: {
+      call: async (method: string) => {
+        calls.push(profile + ' ' + method);
+        if (profile === 'offline' || method === 'deferExchangeDate') throw Error('DB_UNAVAILABLE');
+        if (method === 'pendingExchangeDates') return [profile === 'unwritable' ? '2026-10-29' : day];
+      },
+    },
+  }));
+  const stop = startDonationFx(
+    () => runtimes as any,
+    () => true,
+    () => errors++,
+    async (date) => {
+      if (date !== day) throw Error('CBR_UNAVAILABLE');
+      return result;
+    },
+  );
+  try {
+    await settle();
+    assert.equal(errors, 3);
+    assert.deepEqual(calls, [
+      'offline pendingExchangeDates',
+      'unwritable pendingExchangeDates',
+      'unwritable deferExchangeDate',
+      'ok pendingExchangeDates',
+      'ok saveExchangeRates',
+    ]);
+  } finally {
+    stop();
   }
 });

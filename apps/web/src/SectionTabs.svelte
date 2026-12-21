@@ -6,10 +6,12 @@
     label,
     panelId,
     icons,
+    compact,
     onchange,
   }: {
     onchange?: () => void;
     icons?: Record<string, string>;
+    compact?: Record<string, string>;
     panelId: string;
     items: readonly (readonly [string, string])[];
     value?: string;
@@ -35,6 +37,7 @@
       type="button"
       role="tab"
       id={`${id}-${key}`}
+      aria-label={text}
       aria-selected={value === key}
       aria-controls={panelId}
       tabindex={value === key ? 0 : -1}
@@ -44,6 +47,8 @@
         onchange?.();
       }}
       onkeydown={(event) => keydown(event, index)}
-      >{#if icons?.[key]}<Icon name={icons[key]} />{/if}{text}</button
+      >{#if icons?.[key]}<Icon name={icons[key]} />{/if}{#if compact?.[key]}<span class="tab-full">{text}</span><span
+          class="tab-short">{compact[key]}</span
+        >{:else}{text}{/if}</button
     >{/each}</div
 >

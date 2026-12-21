@@ -66,3 +66,33 @@ test('time panel negotiates a lossless compact clock without changing the defaul
     await app.close();
   }
 });
+
+test('cold analytics batches bounded slices, never consumes a preview or caches progress', async () => {
+  const app = Fastify();
+  let calls = 0;
+  registerStreamsRoutes(
+    app,
+    {
+      call: async (method: string) => {
+        if (method === 'cachedStreamPreview') return { streamPreview: true, preparing: true };
+        assert.equal(method, 'analytics');
+        return { preparing: ++calls < 10, ready: calls };
+      },
+    } as never,
+    { value: { excludedBotLogins: [] } } as never,
+  );
+  try {
+    const path = '/api/v1/analytics?from=100&to=200&panel=dynamics';
+    const partial = await app.inject(path);
+    assert.deepEqual(partial.json(), { preparing: true, ready: 8 });
+    assert.equal(partial.headers.etag, undefined);
+    assert.deepEqual((await app.inject('/api/v1/analytics?session=active&streamPreview=1')).json(), {
+      streamPreview: true,
+      preparing: true,
+    });
+    assert.equal(calls, 8);
+    assert.deepEqual((await app.inject(path)).json(), { preparing: false, ready: 10 });
+  } finally {
+    await app.close();
+  }
+});

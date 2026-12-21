@@ -31,7 +31,7 @@ export async function fetchCbrRates(day: string, request: typeof fetch = fetch) 
   if (xml.length > 256000) throw new Error('INVALID_CBR_RESPONSE');
   return parseCbrRates(xml, day);
 }
-type Runtime = { db: StorePort<'pendingExchangeDates' | 'saveExchangeRates'> };
+type Runtime = { db: StorePort<'pendingExchangeDates' | 'saveExchangeRates' | 'deferExchangeDate'> };
 /** Bounded history backfill and new tips share the same persisted daily rates. */
 export function startDonationFx(
   runtimes: () => Iterable<Runtime>,
@@ -45,16 +45,33 @@ export function startDonationFx(
     if (enabled())
       for (const runtime of runtimes()) {
         if (stopped) break;
+        let days: string[];
         try {
-          const days = await runtime.db.call('pendingExchangeDates', Date.now());
-          for (const day of days) {
-            if (stopped) break;
-            const { effectiveDay, rates } = await load(day);
-            if (stopped) break;
-            await runtime.db.call('saveExchangeRates', day, effectiveDay, rates, Date.now());
-          }
+          days = await runtime.db.call('pendingExchangeDates', Date.now());
         } catch {
           onError();
+          continue;
+        }
+        let failures = 0;
+        for (const day of days) {
+          if (stopped || !enabled()) break;
+          try {
+            const { effectiveDay, rates } = await load(day);
+            if (stopped || !enabled()) break;
+            await runtime.db.call('saveExchangeRates', day, effectiveDay, rates, Date.now());
+            failures = 0;
+          } catch {
+            onError();
+            if (!stopped && enabled()) {
+              try {
+                await runtime.db.call('deferExchangeDate', day, Date.now());
+              } catch {
+                onError();
+              }
+            }
+            // Skip a broken date, but don't exhaust the entire batch during an outage.
+            if (++failures >= 2) break;
+          }
         }
       }
     if (!stopped) timer = setTimeout(() => void run(), 60000);

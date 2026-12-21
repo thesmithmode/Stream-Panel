@@ -159,7 +159,7 @@
     title={locked ? lockReason : labels[selected]}
     onkeydown={keyboard}
   >
-    <span class="thumb" style:transform={`translateX(${choices.indexOf(selected) * (compact ? 17 : 21)}px)`}
+    <span class="thumb" class:thumb-unknown={selected === 'unknown'} class:thumb-human={selected === 'human'}
       >{#if locked}<svg
           class="classification-lock"
           role="img"
@@ -181,9 +181,11 @@
         aria-checked={selected === kind}
         tabindex={selected === kind ? 0 : -1}
         disabled={disabled(kind)}
-        onclick={() => void select(kind)}><span class="stop"></span></button
+        onclick={() => void select(kind)}
+        ><span class="stop"></span>{#if !compact}<span class="choice">{labels[kind]}</span>{/if}</button
       >{/each}
   </div>
+
   {#if error}<p class="classification-error" role="alert">{error}</p>{/if}
 </div>
 
@@ -194,6 +196,9 @@
     align-items: center;
     width: 71px;
     flex: 0 0 71px;
+  }
+  .choice {
+    display: none;
   }
   .compact {
     width: 59px;
@@ -211,6 +216,12 @@
   .compact .thumb {
     width: 15px;
     height: 16px;
+  }
+  .compact .thumb-unknown {
+    transform: translateX(17px);
+  }
+  .compact .thumb-human {
+    transform: translateX(34px);
   }
   .compact .classification-error {
     left: 0;
@@ -282,6 +293,12 @@
     pointer-events: none;
     transition: transform 0.16s ease;
   }
+  .thumb-unknown {
+    transform: translateX(21px);
+  }
+  .thumb-human {
+    transform: translateX(42px);
+  }
   .loading {
     opacity: 0.4;
   }
@@ -315,6 +332,60 @@
   @media (prefers-reduced-motion: reduce) {
     .thumb {
       transition: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .classification-control:not(.compact) {
+      width: 100%;
+      flex-basis: 100%;
+    }
+    .classification-control:not(.compact) .classification {
+      width: 100%;
+      height: auto;
+      background: var(--bg);
+      border-radius: 9px;
+    }
+    .classification-control:not(.compact) .classification button {
+      flex: 1 1 0;
+      width: auto;
+      min-width: 44px;
+      height: 44px;
+      border-radius: 6px;
+      color: var(--muted);
+    }
+    .classification-control:not(.compact) .classification button[data-kind='unknown'] {
+      flex-grow: 1.45;
+    }
+    .classification-control:not(.compact) .classification button[aria-checked='true'] {
+      color: var(--text);
+      background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+    }
+    .classification-control:not(.compact) .thumb,
+    .classification-control:not(.compact) .stop {
+      display: none;
+    }
+    .classification-control:not(.compact).locked {
+      opacity: 1;
+    }
+    .classification-control:not(.compact).locked .thumb {
+      display: block;
+      position: static;
+      width: 0;
+      height: 0;
+      transform: none;
+    }
+    .classification-control:not(.compact).locked .classification-lock {
+      top: 2px;
+      left: auto;
+      right: 2px;
+      transform: none;
+      color: var(--muted);
+    }
+    .choice {
+      display: inline;
+      font-size: 13px;
+      font-weight: 500;
     }
   }
 </style>

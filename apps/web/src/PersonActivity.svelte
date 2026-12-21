@@ -1,7 +1,8 @@
 <script lang="ts">
   import { latestRequest } from './latest-request';
   import { onMount } from 'svelte';
-  import { api, date } from './api';
+  import { date } from './api';
+  import { screenData } from './screen-data';
   import { formatDuration } from './duration';
   let { personId }: { personId: string } = $props();
   let data = $state<any>(null),
@@ -9,7 +10,7 @@
   const request = latestRequest();
   const refresh = () =>
     request.run(
-      (signal) => api(`persons/${personId}/activity`, undefined, signal),
+      (signal) => screenData(`persons/${personId}/activity`, 'people', signal),
       (result) => {
         data = result;
         error = '';
@@ -41,8 +42,14 @@
       >Активность YouTube оценена по сообщениям.</p
     >{/if}
   <div class="hours" aria-label="Активность человека по часам"
-    >{#each data.hours as h}<div title={`${h.hour}:00 · ${formatDuration(h.minutes)}`}
-        ><i style:height={`${(h.minutes / maximum) * 90}px`}></i><small>{h.hour}</small></div
+    >{#each data.hours as h}<div
+        class:major-hour={h.hour % 6 === 0}
+        role="img"
+        aria-label={`${h.hour}:00 · ${formatDuration(h.minutes)}`}
+        title={`${h.hour}:00 · ${formatDuration(h.minutes)}`}
+        ><i style:height={`${(h.minutes / maximum) * 90}px`}></i><small aria-hidden="true"
+          >{String(h.hour).padStart(2, '0')}</small
+        ></div
       >{/each}</div
   >
   <h3>Посещения стримов</h3>
@@ -90,5 +97,17 @@
     justify-content: space-between;
     gap: 12px;
     font-size: 13px;
+  }
+  @media (max-width: 500px) {
+    .hours small {
+      visibility: hidden;
+    }
+    .hours .major-hour small {
+      visibility: visible;
+    }
+    .visits {
+      max-height: none;
+      overflow: visible;
+    }
   }
 </style>

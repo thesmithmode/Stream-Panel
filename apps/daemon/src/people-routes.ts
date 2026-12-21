@@ -12,6 +12,7 @@ type Store = StorePort<
   | 'setPersonBot'
   | 'bindDonorNickname'
   | 'candidatePersons'
+  | 'personMatches'
   | 'createPersonNote'
   | 'deletePersonNote'
   | 'donorBindings'
@@ -121,6 +122,8 @@ export function registerPeopleRoutes(
       Number(q.offset ?? 0),
       Number(q.limit ?? 50),
       string(q.bots) || (botsFor(q) === false ? 'all' : 'humans'),
+      string(q.by) || 'default',
+      string(q.currency) || 'RUB',
     );
   });
   app.get('/api/v1/persons', async (request) =>
@@ -199,6 +202,7 @@ export function registerPeopleRoutes(
     );
   });
   app.get('/api/v1/persons/:id/candidates', async (request) => {
+    if (object(request.query).details === '1') return db.call('personMatches', string(object(request.params).id));
     const person = await db.call('person', string(object(request.params).id), false);
     return db.call('candidatePersons', String(person.display_name));
   });
@@ -223,7 +227,14 @@ export function registerPeopleRoutes(
     const b = object(request.body);
     if (!Array.isArray(b.identityIds) || b.identityIds.length > 1000) throw new Error('INVALID_SPLIT');
     return {
-      id: await db.call('splitIdentities', b.identityIds.map(string), string(b.name), Number(b.revision), Date.now()),
+      id: await db.call(
+        'splitIdentities',
+        b.identityIds.map(string),
+        string(b.name),
+        Number(b.revision),
+        Date.now(),
+        b.sourceId === undefined ? undefined : string(b.sourceId),
+      ),
     };
   });
   app.get('/api/v1/splits', async () => db.call('splits'));

@@ -260,6 +260,7 @@ test(
       c = start(dir, port, { STREAM_PANEL_BACKUP_KEY_FILE: join(dir, 'missing-private-key') });
       await c.ready();
       assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+      await c.diagnostics(/Backup failed; see protected status/);
       c.child.kill('SIGTERM');
       const result = await c.exit;
       assert.equal(result.code, 0);
@@ -305,10 +306,10 @@ test(
     const { mkdir, writeFile, readFile } = await import('node:fs/promises');
     const { StreamStore } = await import('../../dist/packages/core/src/store.js');
     const root = await mkdtemp(join(tmpdir(), 'sp-local-cli-')),
-      legacy = join(root, 'old'),
-      dir = join(root, 'new'),
+      legacy = join(root, '.local/share/stream-panel'),
+      dir = join(root, '.local/share/stream-panel-local'),
       port = await freePort();
-    await mkdir(legacy);
+    await mkdir(legacy, { recursive: true });
     const store = new StreamStore(join(legacy, 'data.sqlite'));
     store.startSession('owner', 'old-stream', Date.now() - 60000, 'platform', Date.now() - 60000);
     store.close();
@@ -320,8 +321,10 @@ test(
       const c = spawn(process.execPath, ['dist/apps/daemon/src/local.js'], {
         env: {
           ...process.env,
-          STREAM_PANEL_DATA_DIR: dir,
-          STREAM_PANEL_LEGACY_DIR: legacy,
+          HOME: root,
+          XDG_DATA_HOME: undefined,
+          STREAM_PANEL_DATA_DIR: browser === '0' ? dir : undefined,
+          STREAM_PANEL_LEGACY_DIR: browser === '0' ? legacy : undefined,
           STREAM_PANEL_PORT: String(port),
           STREAM_PANEL_INITIAL_PASSWORD: password ?? '',
           STREAM_PANEL_NO_BROWSER: browser,
@@ -569,3 +572,167 @@ test(
     }
   },
 );
+
+test('shutdown deadline also covers a stalled collector start after promotion', { timeout: 25000 }, async () => {
+  const { writeFile, unlink } = await import('node:fs/promises');
+  const dir = await mkdtemp(join(tmpdir(), 'sp-promoting-'));
+  const port = await freePort();
+  let server;
+  try {
+    const marker = join(dir, 'deploying');
+    await writeFile(marker, '');
+    const preload = `
+      import {isMainThread} from 'node:worker_threads';
+      if (isMainThread) {
+        const { StoreClient } = await import(${JSON.stringify(new URL('../../dist/apps/daemon/src/db.js', import.meta.url).href)});
+        const call = StoreClient.prototype.call;
+        StoreClient.prototype.call = function(...args) {
+          if (args[0]==='collectionLifecycle' && args[1]==='start'){
+            console.error('fixture: collector start pending');
+            return new Promise(()=>{});
+          }
+          return call.apply(this,args);
+        };
+        // Shorten the existing ten-second exit deadline for this child only.
+        const schedule = globalThis.setTimeout;
+        globalThis.setTimeout = (fn, delay, ...args) =>
+          schedule(fn, delay === 10000 ? 200 : delay, ...args);
+      }
+    `;
+    server = start(dir, port, {}, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
+    await server.ready();
+    await unlink(marker);
+    await server.diagnostics(/fixture: collector start pending/);
+    server.child.kill('SIGTERM');
+    const watchdog = setTimeout(() => server.child.kill('SIGKILL'), 3000);
+    const result = await server.exit;
+    clearTimeout(watchdog);
+    assert.equal(result.signal, null, 'service must exit before the supervisor kills it');
+    assert.equal(result.code, 1, 'incomplete shutdown must be reported');
+  } finally {
+    if (server) {
+      server.child.kill('SIGKILL');
+      await server.exit;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  'interrupted restore without a pending snapshot clears its marker and releases the reserved socket',
+  { timeout: 20000 },
+  async () => {
+    const { writeFile, access } = await import('node:fs/promises');
+    const dir = await mkdtemp(join(tmpdir(), 'sp-interrupted-restore-'));
+    const port = await freePort();
+    let server;
+    try {
+      const marker = join(dir, 'restoring');
+      await writeFile(marker, 'pending');
+      server = start(dir, port);
+      await server.ready();
+      await assert.rejects(access(marker), { code: 'ENOENT' });
+      assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+      server.child.kill('SIGTERM');
+      assert.equal((await server.exit).code, 0);
+    } finally {
+      if (server) {
+        server.child.kill('SIGKILL');
+        await server.exit;
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'one failed lifecycle write is retried and both profiles run without restarting the web server',
+  { timeout: 30000 },
+  async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const dir = await mkdtemp(join(tmpdir(), 'sp-start-retry-'));
+    const port = await freePort();
+    let server;
+    try {
+      const preload = `
+      import {isMainThread} from 'node:worker_threads';
+      if(isMainThread){
+        const { StoreClient } = await import(${JSON.stringify(new URL('../../dist/apps/daemon/src/db.js', import.meta.url).href)});
+        const call=StoreClient.prototype.call;
+        StoreClient.prototype.call=function(...args){
+          if(args[0]==='collectionLifecycle' && args[1]==='start'){
+            StoreClient.prototype.call=call;
+            return Promise.reject(new Error('fixture: temporary storage error'));
+          }
+          return call.apply(this,args);
+        };
+      }
+    `;
+      server = start(dir, port, {}, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
+      await server.ready();
+      await server.diagnostics(/Collector startup failed; will retry/);
+      const url = `http://127.0.0.1:${port}/healthz`;
+      assert.equal((await fetch(url)).status, 200);
+      const db = new Database(join(dir, 'data.sqlite'), { readonly: true });
+      try {
+        const deadline = Date.now() + 10000;
+        const running = ['ruslan', 'gulnaz'].map((profile) =>
+          db.prepare(`SELECT running FROM p_${profile}_collector_state`),
+        );
+        while (!running.every((stmt) => stmt.get()?.running === 1)) {
+          assert.ok(Date.now() < deadline, 'retry failed to restore both profiles');
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+      } finally {
+        db.close();
+      }
+      assert.equal((await fetch(url)).status, 200);
+      server.child.kill('SIGTERM');
+      assert.equal((await server.exit).code, 0);
+    } finally {
+      if (server) {
+        server.child.kill('SIGKILL');
+        await server.exit;
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test('shutdown deadline covers a stalled initial collector start', { timeout: 20000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-initial-stall-'));
+  let server;
+  try {
+    const preload = `
+      import {isMainThread} from 'node:worker_threads';
+      if (isMainThread) {
+        const { StoreClient } = await import(${JSON.stringify(new URL('../../dist/apps/daemon/src/db.js', import.meta.url).href)});
+        const call = StoreClient.prototype.call;
+        StoreClient.prototype.call = function(...args) {
+          if (args[0]==='collectionLifecycle' && args[1]==='start') {
+            console.error('fixture: initial collector start pending');
+            return new Promise(()=>{});
+          }
+          return call.apply(this,args);
+        };
+        const schedule = globalThis.setTimeout;
+        globalThis.setTimeout = (fn, delay, ...args) =>
+          schedule(fn, delay === 10000 ? 200 : delay, ...args);
+      }
+    `;
+    server = start(dir, await freePort(), {}, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
+    await server.diagnostics(/fixture: initial collector start pending/);
+    server.child.kill('SIGTERM');
+    const watchdog = setTimeout(() => server.child.kill('SIGKILL'), 3000);
+    const result = await server.exit;
+    clearTimeout(watchdog);
+    assert.equal(result.signal, null, 'shutdown handlers must already be installed');
+    assert.equal(result.code, 1, 'stalled startup must report incomplete shutdown');
+  } finally {
+    if (server) {
+      server.child.kill('SIGKILL');
+      await server.exit;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});

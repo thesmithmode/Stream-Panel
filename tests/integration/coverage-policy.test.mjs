@@ -169,7 +169,23 @@ test('the measured snapshot and separately measured files pass the no-regression
   const supplemental = Object.entries(baseline.files).filter(([, summary]) => summary.sourceSha);
   assert.deepEqual(
     supplemental.map(([path, summary]) => [path, summary.sourceSha]),
-    [['apps/web/src/viewed-data.ts', '9bc797f1314a92d61527f85ca7904bfd1c2596e4']],
+    [
+      ['apps/web/src/viewed-data.ts', '9bc797f1314a92d61527f85ca7904bfd1c2596e4'],
+      // Combined coverage from workflow 50527250117, artifact 17326140332.
+      ['apps/daemon/src/collector-lifecycle.ts', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+      ['apps/web/src/ComparisonPanel.svelte', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+      ['apps/web/src/StreamComparison.svelte', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+      ['packages/core/src/stream-comparison.ts', '4a44054421fe89fedb0fa5dfc0026c8c5a0fccff'],
+      // Measured locally with Node and Chromium on the same source revision.
+      ['apps/daemon/src/collector-startup.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['apps/web/src/panel-cache.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['apps/web/src/person-selection.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['apps/web/src/server-versions.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['packages/core/src/live-stream-report-cache.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['packages/core/src/observed-minute-queries.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['packages/core/src/report-memory.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
+      ['apps/web/src/comparison-data.ts', '656fffe2bc5236b7bfb77584a265d5d33700e488'],
+    ],
   );
   assert.equal(baselineMap.files().length - supplemental.length, 200);
   assert.deepEqual(
