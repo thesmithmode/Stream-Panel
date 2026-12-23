@@ -196,11 +196,13 @@ export class SharedIdentities {
               display_name: string;
             }
           ).display_name;
+          // Membership edits have already recorded revisions for undo in this
+          // transaction. Only the initial name reconciliation is a separate edit.
           for (const h of holders) {
             if (
               h.profile.db
-                .prepare('UPDATE persons SET display_name=? WHERE id=? AND display_name<>?')
-                .run(name, h.id, name).changes
+                .prepare('UPDATE persons SET display_name=?,revision=revision+? WHERE id=? AND display_name<>?')
+                .run(name, Number(initialNames), h.id, name).changes
             )
               touched.add(h.profile.name);
             h.profile.db.prepare('INSERT OR IGNORE INTO person_names VALUES (?)').run(h.id);

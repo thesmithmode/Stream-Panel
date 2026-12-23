@@ -32,7 +32,9 @@ test('human name follows common account membership across profiles without renam
     b.syncSharedIdentities();
     assert.equal(b.person(bp).display_name, 'Человек');
     assert.equal((a.person(ap).identities as { display_name: string }[])[0]!.display_name, 'AccountNick');
-    b.renamePerson(bp, 'Общее имя');
+    const previous = a.personRevision(ap);
+    b.renamePerson(bp, 'Общее имя', b.personRevision(bp));
+    assert.throws(() => a.renamePerson(ap, 'Stale', previous), /REVISION_CONFLICT/);
     assert.equal(a.person(ap).display_name, 'Общее имя');
     assert.equal(a.recentEvents()[0]!.person_name, 'Общее имя');
     const session = a.startSession('ruslan', 'live', at, 'platform', at);
@@ -60,12 +62,14 @@ test('existing divergent human names converge once, independently of profile sta
     b.close();
     const raw = new Database(path);
     raw.prepare('UPDATE p_gulnaz_persons SET display_name=? WHERE id=?').run('Legacy local name', bp);
+    const before = raw.prepare('SELECT revision FROM p_gulnaz_persons WHERE id=?').pluck().get(bp) as number;
     raw.prepare('DELETE FROM sp_identity_names_applied').run();
     raw.close();
     b = new StreamStore(path, 'gulnaz');
     a = new StreamStore(path, 'ruslan');
     assert.equal(a.person(ap).display_name, 'Chosen name');
     assert.equal(b.person(bp).display_name, 'Chosen name');
+    assert.ok(b.personRevision(bp) > before);
     assert.deepEqual(a.syncSharedIdentities(), []);
   } finally {
     a.close();

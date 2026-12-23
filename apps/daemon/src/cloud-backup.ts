@@ -66,7 +66,13 @@ export class CloudBackup {
     // Legacy Storage endpoints can report a missing object with HTTP 400.
     // Only an explicit missing-object code permits trying the chunk manifest.
     if ((missing || conflict) && response.status === 400) {
-      const problem = JSON.parse((await this.bytes(response, 16 * 1024)).toString());
+      const body = await this.bytes(response, 16 * 1024);
+      let problem;
+      try {
+        problem = JSON.parse(body.toString());
+      } catch {
+        throw new Error('BACKUP_UPLOAD_FAILED');
+      }
       if (missing && (problem?.code === 'NoSuchKey' || problem?.code === 'not_found' || problem?.error === 'not_found'))
         return null;
       // Standard uploads can wrap a 409 duplicate in HTTP 400. The caller still
@@ -283,17 +289,20 @@ export class CloudBackup {
     if (obsolete.length) {
       for (const name of published) {
         if (!keep.has(name) || name === filename || !entries.has(name + '.manifest.json')) continue;
-        const manifest = await this.readManifest(name);
-        const sizes = new Map(
-          (await this.list(this.prefix + '/' + name + '.parts')).map((part) => [
-            name + '.parts/' + part.name,
-            Number(part.metadata?.size),
-          ]),
-        );
-        if (manifest.parts.some((part) => sizes.get(part.name) !== part.size)) {
-          obsolete.length = 0;
-          break;
+        try {
+          const manifest = await this.readManifest(name);
+          const sizes = new Map(
+            (await this.list(this.prefix + '/' + name + '.parts')).map((part) => [
+              name + '.parts/' + part.name,
+              Number(part.metadata?.size),
+            ]),
+          );
+          if (manifest.parts.every((part) => sizes.get(part.name) === part.size)) continue;
+        } catch {
+          // Unreadable recovery points cannot justify pruning a fallback.
         }
+        obsolete.length = 0;
+        break;
       }
     }
     const removeParts = async (folder: string) => {

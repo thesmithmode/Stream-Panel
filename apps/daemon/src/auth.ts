@@ -33,6 +33,7 @@ const hashPassword = (password: string, salt: string): Promise<Buffer> =>
     ),
   );
 
+const busyTimeout = 'busy_timeout = 5000';
 export class AccountStore {
   private db: Database.Database;
   private attempts = new Map<string, { count: number; until: number }>();
@@ -43,7 +44,7 @@ export class AccountStore {
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path);
-    this.db.pragma('busy_timeout = 5000');
+    this.db.pragma(busyTimeout);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = FULL');
     this.db.pragma('foreign_keys = ON');
@@ -150,6 +151,8 @@ export class AccountStore {
     if (now - this.activityWrittenAt < 60000) return;
     this.activityWrittenAt = now;
     try {
+      // A watchdog update must not stall authenticated requests behind another writer.
+      this.db.pragma('busy_timeout = 0');
       this.db
         .prepare(
           'INSERT INTO sp_panel_activity VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET last_seen_ms=max(last_seen_ms, excluded.last_seen_ms)',
@@ -157,6 +160,8 @@ export class AccountStore {
         .run(now);
     } catch {
       /* Activity is advisory only. */
+    } finally {
+      this.db.pragma(busyTimeout);
     }
   }
   validCsrf(session: UserSession, token: unknown): boolean {

@@ -55,7 +55,7 @@ export function registerRouteSchemas(app: FastifyInstance) {
     ),
     '/api/v1/sessions/:id/unmerge': body(),
     '/api/v1/sessions/:id/delete': body(),
-    '/api/v1/persons/:id/rename': body({ name: { type: 'string', minLength: 1, maxLength: 200 } }, ['name']),
+    '/api/v1/persons/:id/rename': body({ revision, name: { type: 'string', minLength: 1, maxLength: 200 } }, ['name']),
     '/api/v1/persons/merge': body(
       {
         sourceId: text,

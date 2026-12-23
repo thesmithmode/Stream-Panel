@@ -21,3 +21,17 @@ export const object = (value: unknown): Record<string, unknown> => {
   return value as Record<string, unknown>;
 };
 export const string = (value: unknown): string => (typeof value === 'string' ? value : '');
+
+export function discardResponse(response: Response): void {
+  void response.body?.cancel().catch(() => {});
+}
+
+// OAuth errors may include a provider-specific reason or an HTML gateway page.
+export async function oauthObject(response: Response): Promise<Record<string, unknown>> {
+  try {
+    return object(await response.json());
+  } catch (error) {
+    if (response.ok) throw error;
+    return {};
+  }
+}
