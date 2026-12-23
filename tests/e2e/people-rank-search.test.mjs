@@ -73,15 +73,14 @@ test(
 
       await page.getByLabel('Поиск человека').fill('');
       await page.locator(`.person-row[data-person-id="${selectedId}"]`).click();
-      const classificationTargets = await page
-        .getByRole('radiogroup', { name: 'Тип участника' })
-        .getByRole('radio')
-        .evaluateAll((buttons) =>
-          buttons.map((button) => {
-            const box = button.getBoundingClientRect();
-            return { width: box.width, height: box.height };
-          }),
-        );
+      const classification = page.getByRole('radiogroup', { name: 'Тип участника' });
+      await classification.waitFor();
+      const classificationTargets = await classification.getByRole('radio').evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const box = button.getBoundingClientRect();
+          return { width: box.width, height: box.height };
+        }),
+      );
       assert.equal(classificationTargets.length, 3);
       assert.ok(classificationTargets.every(({ width, height }) => width >= 44 && height >= 44));
       await page.getByRole('tab', { name: 'Аккаунты', exact: true }).click();
