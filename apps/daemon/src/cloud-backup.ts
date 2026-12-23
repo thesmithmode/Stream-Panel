@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readFile, rm } from 'node:fs/promises';
-import { retainedBackups } from './backup-policy.js';
+import { backupTimestamp, retainedBackups } from './backup-policy.js';
 import { BACKUP_STREAM_MAX_SIZE } from './backup-stream.js';
 export const CLOUD_PART_SIZE = 16 * 1024 * 1024;
 const singleLimit = 48 * 1024 * 1024;
@@ -24,6 +24,7 @@ export class CloudBackup {
       bucket?: string | undefined;
       prefix?: string | undefined;
       budgetBytes?: number | undefined;
+      pending?: () => readonly string[];
     },
     private request: typeof fetch = fetch,
   ) {
@@ -164,7 +165,10 @@ export class CloudBackup {
           offset += bytes.length;
         }
         manifest.sha256 = digest.digest('hex');
-        await this.put(`${filename}.manifest.json`, Buffer.from(JSON.stringify(manifest)), stored);
+        // Once publication starts a lost response may hide a committed manifest.
+        // Leave its verified parts available for both recovery and immutable retry.
+        stored.length = 0;
+        await this.put(`${filename}.manifest.json`, Buffer.from(JSON.stringify(manifest)));
       }
     } catch (error) {
       // Only objects whose immutable POST succeeded belong to this attempt.
@@ -260,21 +264,97 @@ export class CloudBackup {
       .reverse() as string[];
     if (!beforeUpload && !owned.includes(filename)) throw new Error('BACKUP_UPLOAD_NOT_VERIFIED');
     const remove: string[] = [];
-    const keep = retainedBackups(owned, Date.now(), filename);
+    const pending = new Set(this.options.pending?.());
+    if (beforeUpload) pending.add(filename);
+    else pending.delete(filename);
+    // A previous attempt can leave a manifest without all its parts. Pending
+    // uploads cannot displace any recovery point until verification succeeds.
+    const published = owned.filter((name) => !pending.has(name));
+    const keep = retainedBackups(published, Date.now(), filename);
+    for (const name of pending) keep.add(name);
     // A delayed retry can run after every point has aged out. Always retain both
     // the latest recovery point and the archive whose verified upload we report.
-    if (owned[0]) keep.add(owned[0]);
+    if (published[0]) keep.add(published[0]);
     if (owned.includes(filename)) keep.add(filename);
-    for (const name of owned.filter((n) => !keep.has(n))) {
-      if (listed.some((x: { name: string }) => x.name === `${name}.manifest.json`)) {
-        const parts = await this.list(`${this.prefix}/${name}.parts`);
-        for (const part of parts)
-          if (typeof part.name === 'string' && /^\d{4}\.part$/.test(part.name))
-            remove.push(`${this.prefix}/${name}.parts/${part.name}`);
+    const obsolete = owned.filter((n) => !keep.has(n));
+    const entries = new Set(listed.map((row) => row.name));
+    // For older installations the queue can already have dropped a failed
+    // archive. Check the surviving manifests before pruning their fallbacks.
+    if (obsolete.length) {
+      for (const name of published) {
+        if (!keep.has(name) || name === filename || !entries.has(name + '.manifest.json')) continue;
+        const manifest = await this.readManifest(name);
+        const sizes = new Map(
+          (await this.list(this.prefix + '/' + name + '.parts')).map((part) => [
+            name + '.parts/' + part.name,
+            Number(part.metadata?.size),
+          ]),
+        );
+        if (manifest.parts.some((part) => sizes.get(part.name) !== part.size)) {
+          obsolete.length = 0;
+          break;
+        }
+      }
+    }
+    const removeParts = async (folder: string) => {
+      const prefix = this.prefix + '/' + folder;
+      for (const part of await this.list(prefix))
+        if (typeof part.name === 'string' && /^\d{4}\.part$/.test(part.name)) remove.push(prefix + '/' + part.name);
+    };
+    for (const name of obsolete) {
+      if (entries.has(name + '.manifest.json')) {
+        await removeParts(name + '.parts');
         remove.push(`${this.prefix}/${name}.manifest.json`);
       } else remove.push(`${this.prefix}/${name}`);
     }
+    // Uploads are serialized per installation. Only collect abandoned parts
+    // outside the full retention window, never a queued or published archive.
+    for (const folder of entries) {
+      if (typeof folder !== 'string' || !folder.endsWith('.parts')) continue;
+      const name = folder.slice(0, -6);
+      const at = backupTimestamp(name);
+      if (
+        at === null ||
+        at > Date.now() - 30 * 86400000 ||
+        name === filename ||
+        pending.has(name) ||
+        entries.has(name) ||
+        entries.has(name + '.manifest.json')
+      )
+        continue;
+      await removeParts(folder);
+    }
     await this.removeObjects(remove);
+  }
+  private async readManifest(filename: string) {
+    const manifest = JSON.parse(
+      (
+        await this.bytes(
+          (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${filename}.manifest.json`))!,
+          manifestLimit,
+        )
+      ).toString(),
+    ) as Manifest;
+    if (
+      manifest.format !== 'stream-panel-chunks-v1' ||
+      manifest.filename !== filename ||
+      !Number.isSafeInteger(manifest.size) ||
+      manifest.size <= singleLimit ||
+      manifest.size > BACKUP_STREAM_MAX_SIZE ||
+      !/^[a-f0-9]{64}$/.test(manifest.sha256) ||
+      !Array.isArray(manifest.parts) ||
+      manifest.parts.length !== Math.ceil(manifest.size / CLOUD_PART_SIZE)
+    )
+      throw new Error('BACKUP_INVALID');
+    for (const [index, part] of manifest.parts.entries()) {
+      if (
+        part.name !== partName(filename, index) ||
+        part.size !== Math.min(CLOUD_PART_SIZE, manifest.size - index * CLOUD_PART_SIZE) ||
+        !/^[a-f0-9]{64}$/.test(part.sha256)
+      )
+        throw new Error('BACKUP_INVALID');
+    }
+    return manifest;
   }
   async downloadFile(filename: string, destination: string) {
     if (!validName.test(filename)) throw new Error('BACKUP_NOT_FOUND');
@@ -290,34 +370,9 @@ export class CloudBackup {
     try {
       if (direct) await file.writeFile(await this.bytes(direct, singleLimit));
       else {
-        const manifest = JSON.parse(
-          (
-            await this.bytes(
-              (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${filename}.manifest.json`))!,
-              manifestLimit,
-            )
-          ).toString(),
-        ) as Manifest;
-        if (
-          manifest.format !== 'stream-panel-chunks-v1' ||
-          manifest.filename !== filename ||
-          !Number.isSafeInteger(manifest.size) ||
-          manifest.size <= singleLimit ||
-          manifest.size > BACKUP_STREAM_MAX_SIZE ||
-          !/^[a-f0-9]{64}$/.test(manifest.sha256) ||
-          !Array.isArray(manifest.parts) ||
-          manifest.parts.length !== Math.ceil(manifest.size / CLOUD_PART_SIZE)
-        )
-          throw new Error('BACKUP_INVALID');
+        const manifest = await this.readManifest(filename);
         const digest = createHash('sha256');
-        let size = 0;
-        for (const [index, part] of manifest.parts.entries()) {
-          if (
-            part.name !== partName(filename, index) ||
-            part.size !== Math.min(CLOUD_PART_SIZE, manifest.size - size) ||
-            !/^[a-f0-9]{64}$/.test(part.sha256)
-          )
-            throw new Error('BACKUP_INVALID');
+        for (const part of manifest.parts) {
           const bytes = await this.bytes(
             (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${part.name}`))!,
             part.size,
@@ -325,7 +380,6 @@ export class CloudBackup {
           if (bytes.length !== part.size || hash(bytes) !== part.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
           await file.writeFile(bytes);
           digest.update(bytes);
-          size += bytes.length;
         }
         if (digest.digest('hex') !== manifest.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
       }

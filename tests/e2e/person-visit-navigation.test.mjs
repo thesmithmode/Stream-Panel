@@ -77,6 +77,10 @@ test(
       assert.equal(reads, 0, 'paging uses the existing visits response');
       assert.equal(await visits.getByRole('link').count(), 3);
       assert.equal(await visits.getByRole('button', { name: 'Более ранние посещения' }).isDisabled(), true);
+      await page.getByRole('tab', { name: 'Заметки', exact: true }).click();
+      await page.getByLabel('Новая заметка').waitFor();
+      await page.goBack();
+      await visits.getByText('29–31 из 31', { exact: true }).waitFor();
       const earliest = visits.getByRole('link').last();
       assert.equal(new URL(await earliest.getAttribute('href'), app.origin).searchParams.get('stream'), sessions[0]);
       for (const width of [390, 1280, 320]) {

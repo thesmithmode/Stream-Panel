@@ -52,7 +52,7 @@ test(
       if (new URL(r.url()).pathname === '/api/v1/analytics') reportRequests.push(r.url());
     });
     page.on('response', (r) => {
-      if (new URL(r.url()).pathname === '/api/v1/analytics/audience') audienceResponses.push(r.json());
+      if (r.ok() && new URL(r.url()).pathname === '/api/v1/analytics/audience') audienceResponses.push(r.json());
     });
     try {
       await goto(page, origin);
@@ -66,6 +66,19 @@ test(
       await audience.getByRole('button', { name: 'Следующие', exact: true }).waitFor();
       await page.waitForFunction(() => document.querySelectorAll('.compact-audience-table tbody tr').length === 100);
       const initialReports = reportRequests.length;
+      const endpoint = '**/api/v1/analytics/audience?*';
+      await page.route(endpoint, (route) => route.fulfill({ status: 503, json: { error: 'STORAGE_BUSY' } }));
+      await audience.getByRole('button', { name: 'Следующие', exact: true }).click();
+      await page.getByRole('alert').filter({ hasText: 'STORAGE_BUSY' }).waitFor();
+      await audience.getByText('Страница 1', { exact: true }).waitFor();
+      await page.getByLabel('Поиск участника').fill('unavailable');
+      await audience.getByRole('button', { name: 'Повторить поиск' }).waitFor();
+      assert.equal(await audience.locator('.audience-row').count(), 0);
+      await page.unroute(endpoint);
+      await audience.getByRole('button', { name: 'Повторить поиск' }).click();
+      await audience.locator('.analytics-empty').waitFor();
+      await page.getByLabel('Поиск участника').fill('');
+      await page.waitForFunction(() => document.querySelectorAll('.compact-audience-table tbody tr').length === 100);
       await audience.getByRole('button', { name: 'Следующие', exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll('.compact-audience-table tbody tr').length === 25);
       await audience.getByRole('button', { name: 'Предыдущие', exact: true }).click();
@@ -73,6 +86,36 @@ test(
       await page.getByLabel('Поиск участника').fill('viewer124');
       await page.waitForFunction(() => document.querySelectorAll('.compact-audience-table tbody tr').length === 1);
       assert.equal(await audience.getByRole('button', { name: 'viewer124', exact: true }).count(), 1);
+      const field = page.getByLabel('Поиск участника');
+      const settled = (n) =>
+        page.waitForFunction(
+          (count) =>
+            document.querySelectorAll('.compact-audience-table tbody tr').length === count &&
+            !document.querySelector('.audience-pagination').textContent.includes('Загрузка'),
+          n,
+        );
+      await settled(1);
+      await field.fill('');
+      await settled(100);
+      const held = Promise.withResolvers(),
+        releaseSearch = Promise.withResolvers();
+      await page.route(endpoint, async (route) => {
+        held.resolve();
+        await releaseSearch.promise;
+        await route.continue().catch(() => {});
+      });
+      try {
+        await field.fill('viewer124');
+        await held.promise;
+        await page.waitForFunction(() => document.querySelectorAll('.compact-audience-table tbody tr').length === 1);
+        await field.fill('');
+        await settled(100);
+      } finally {
+        releaseSearch.resolve();
+        await page.unroute(endpoint);
+      }
+      await field.fill('viewer124');
+      await settled(1);
       await audience.getByLabel('Сортировка').selectOption('messages');
       await page.getByLabel('Только ядро', { exact: true }).check();
       await page.waitForFunction(() => document.querySelectorAll('.compact-audience-table tbody tr').length === 1);

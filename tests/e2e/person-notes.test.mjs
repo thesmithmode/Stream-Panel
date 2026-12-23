@@ -210,6 +210,7 @@ test('a deleted cached note keeps its draft when the first response arrives', { 
   try {
     await seed(app);
     const person = (await app.db.call('persons')).find((p) => p.display_name === 'Тестовый зритель');
+    await app.db.call('createPersonNote', person.id, 'Другая запись');
     const original = await app.db.call('createPersonNote', person.id, 'Исходная заметка');
     browser = await launchBrowser();
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -231,17 +232,22 @@ test('a deleted cached note keeps its draft when the first response arrives', { 
     await notes();
     await held.promise;
     const panel = page.getByRole('region', { name: 'Заметки о человеке' });
-    await panel.getByRole('button', { name: 'Редактировать заметку' }).click();
+    await panel
+      .locator('article')
+      .filter({ hasText: 'Исходная заметка' })
+      .getByRole('button', { name: 'Редактировать заметку' })
+      .click();
     await panel.getByLabel('Текст заметки').fill('Черновик из кеша');
     const response = page.waitForResponse((r) => r.url().endsWith('/notes') && r.request().method() === 'GET');
     release.resolve();
-    assert.deepEqual(await (await response).json(), []);
+    assert.equal((await (await response).json()).length, 1);
     await panel.getByRole('button', { name: 'Сохранить как новую заметку' }).waitFor();
     assert.equal(await panel.getByLabel('Текст удалённой заметки').inputValue(), 'Черновик из кеша');
+    assert.ok(await panel.getByRole('button', { name: 'Редактировать заметку' }).isDisabled());
     await panel.getByRole('button', { name: 'Сохранить как новую заметку' }).click();
     await panel.getByText('Черновик из кеша', { exact: true }).waitFor();
     const rows = await app.db.call('personNotes', person.id);
-    assert.equal(rows.length, 1);
+    assert.equal(rows.length, 2);
     assert.notEqual(rows[0].id, original.id);
     assert.equal(rows[0].body, 'Черновик из кеша');
     await saveCoverage(page);

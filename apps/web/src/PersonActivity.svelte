@@ -19,6 +19,7 @@
       (signal) => screenData(`persons/${personId}/activity`, 'people', signal),
       (result) => {
         data = result;
+        if (page !== current) selectPage(current);
         error = '';
         loading = false;
       },
@@ -52,11 +53,14 @@
   function openVisit(event: MouseEvent, id: string) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
+    onStream(id);
+  }
+  function selectPage(next: number) {
+    page = next;
     history.replaceState(
-      { ...history.state, viewerVisit: { person: personId, profile: getProfile(), page: current } },
+      { ...history.state, viewerVisit: { person: personId, profile: getProfile(), page: next } },
       '',
     );
-    onStream(id);
   }
   const maximum = $derived(Math.max(1, ...(data?.hours ?? []).map((h: any) => h.minutes)));
 </script>
@@ -98,14 +102,14 @@
             class="outline"
             aria-label="Более поздние посещения"
             disabled={current === 0}
-            onclick={() => (page = current - 1)}><Icon name="back" size={16} /></button
+            onclick={() => selectPage(current - 1)}><Icon name="back" size={16} /></button
           >
           <span>{current * pageSize + 1}–{current * pageSize + visible.length} из {visits.length}</span>
           <button
             class="outline"
             aria-label="Более ранние посещения"
             disabled={current === lastPage}
-            onclick={() => (page = current + 1)}><Icon name="arrow" size={16} /></button
+            onclick={() => selectPage(current + 1)}><Icon name="arrow" size={16} /></button
           >
         </div>
       {/if}

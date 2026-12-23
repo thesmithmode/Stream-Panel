@@ -5,6 +5,7 @@ Scheduled snapshots are independent of platform collectors. A one-minute schedul
 Cloud rotation preserves the latest recovery point and the archive being uploaded,
 even if a delayed retry places both outside the 30-day window. The verified archive
 remains downloadable after rotation. Later uploads can prune it under the usual rules.
+Pending uploads cannot displace a verified point. A lost manifest response leaves its verified parts available for recovery. Before pruning older points, rotation checks the parts and sizes of retained multipart archives. Unpublished parts become eligible for cleanup after 30 days only when their archive is outside the retry queue.
 
 The allocation check accepts nonnegative safe integer byte counts as numbers or
 decimal digit strings. Missing, null, blank or malformed sizes stop the upload.

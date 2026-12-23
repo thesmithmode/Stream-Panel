@@ -38,6 +38,10 @@ Ownership after maintenance:
   label. Keep both buttons in place when either direction is disabled.
 - Header Back uses native browser history, including section tabs. The browser's
   Back and Forward controls have the same behavior. Reload retains the entry.
+- Save the visit page in the current history entry as soon as it changes.
+  Restore it only for the same profile and person, including after a tab change.
+- While an edited note has unsaved changes or a draft recovered after deletion,
+  keep other edit buttons disabled until the draft is saved or discarded.
 - Direct links without an in-app predecessor replace their entry with a parent
   screen; they do not push a parent that would create a Back loop.
 - All people is an explicit directory action, not a second Back. Directory search,

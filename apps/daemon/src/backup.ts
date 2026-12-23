@@ -252,6 +252,7 @@ export class BackupService {
             bucket: this.options.bucket,
             prefix: 'stream-panel/' + this.ledger!.installationId,
             budgetBytes: this.options.cloudBudgetBytes,
+            pending: () => this.ledger!.pending,
           },
           this.request,
         );
