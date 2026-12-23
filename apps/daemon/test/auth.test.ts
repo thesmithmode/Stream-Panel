@@ -97,6 +97,20 @@ test('authenticated requests record throttled panel activity for the server watc
     now += 1000;
     auth.session(`sp_session=${login.token}`);
     assert.equal(seen(), 61000);
+    const writer = new Database(path);
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      now += 60000;
+      const start = performance.now();
+      assert.ok(auth.session(`sp_session=${login.token}`));
+      assert.ok(performance.now() - start < 1000, 'activity must not wait for a busy database');
+      assert.equal(seen(), 61000);
+    } finally {
+      writer.close();
+    }
+    now += 60000;
+    assert.ok(auth.session(`sp_session=${login.token}`));
+    assert.equal(seen(), now);
   } finally {
     auth.close();
     await rm(dir, { recursive: true, force: true });

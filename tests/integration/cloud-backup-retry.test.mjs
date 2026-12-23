@@ -54,6 +54,7 @@ test('immutable upload retry verifies an existing object without taking ownershi
       [400, '409', 'The resource already exists', 'original', 'ok'],
       [400, '409', 'The resource already exists', 'another!', 'mismatch'],
       [409, '', '', 'original', 'ok'],
+      [400, null, '', 'original', 'reject'],
       [400, '400', 'Invalid request', 'original', 'reject'],
       [400, '409', 'Unrelated conflict', 'original', 'reject'],
     ]) {
@@ -67,6 +68,7 @@ test('immutable upload retry verifies an existing object without taking ownershi
           deletes++;
           return Response.json({});
         }
+        if (init.method === 'POST' && code === null) return new Response('<html>', { status });
         if (init.method === 'POST') return Response.json({ statusCode: code, message }, { status });
         reads++;
         return new Response(stored);
@@ -248,4 +250,16 @@ test('lost manifest reply keeps verified parts and retries preserve the last usa
   await cloud.uploadFile(name, local);
   assert.ok(objects.has(name + '.parts/0000.part'));
   assert.ok(!objects.has(old));
+  const broken = name.replace('2002', '2003') + '.manifest.json';
+  objects.set(broken, Buffer.from('{'));
+  await writeFile(local, 'next');
+  const next = name.replace('2002', '2004');
+  options.budgetBytes = mib;
+  await assert.rejects(cloud.uploadFile(next, local), /BACKUP_CLOUD_BUDGET_EXCEEDED/);
+  assert.ok(objects.has(name + '.manifest.json'));
+  assert.ok(objects.has(name + '.parts/0000.part'));
+  options.budgetBytes = 50 * mib;
+  await cloud.uploadFile(next, local);
+  assert.equal(Buffer.from(objects.get(next)).toString(), 'next');
+  assert.ok(!objects.has(broken));
 });

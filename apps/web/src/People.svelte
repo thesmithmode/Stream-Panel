@@ -68,6 +68,7 @@
     stats = $state<PersonStats | null>(null),
     error = $state(''),
     name = $state(''),
+    nameRevision = $state(0),
     target = $state(''),
     selectedIdentities = $state<string[]>([]),
     splitName = $state(''),
@@ -303,6 +304,13 @@
     if (selectionGate.isCurrent(request, id, requestedPeriod) && selectionGate.isLatestRead(read, 'stats'))
       stats = value;
   }
+  function showPerson(person: Person) {
+    if (!detail || name === detail.display_name) {
+      name = person.display_name;
+      nameRevision = person.revision;
+    }
+    detail = person;
+  }
   async function refreshPerson(id: string, notify = true) {
     const request = selectionGate.currentRequest();
     const requestedPeriod = period;
@@ -311,9 +319,9 @@
       return;
     }
     const read = selectionGate.beginRead('person');
-    const person = await api(`persons/${id}?events=false`);
+    const person = await api<Person>(`persons/${id}?events=false`);
     if (selectionGate.isCurrent(request, id, requestedPeriod) && selectionGate.isLatestRead(read, 'person')) {
-      detail = person;
+      showPerson(person);
       await loadStats(id);
     }
     if (notify) await onChange();
@@ -338,10 +346,9 @@
     target = '';
     candidates = [];
     detailLoading = true;
-    const showPerson = (person: Person) => {
+    const applyPerson = (person: Person) => {
       if (!isCurrent() || !selectionGate.isLatestRead(personRead, 'person')) return;
-      if (!detail || name === detail.display_name) name = person.display_name;
-      detail = person;
+      showPerson(person);
       detailLoading = false;
     };
     const showStats = (metrics: PersonStats) => {
@@ -349,7 +356,7 @@
     };
     try {
       await Promise.all([
-        readWithPreview<Person>(`persons/${id}?events=false`, showPerson).then(showPerson),
+        readWithPreview<Person>(`persons/${id}?events=false`, applyPerson).then(applyPerson),
         readWithPreview<PersonStats>(`persons/${id}/stats${period ? `?period=${period}` : ''}`, showStats)
           .then(showStats)
           .catch((e) => {
@@ -385,7 +392,10 @@
       await onChange(result.affected);
       if (detailTab !== 'accounts') await loadAudit();
     } catch (e) {
-      error = (e as Error).message;
+      const message = (e as Error).message;
+      error = message.includes('REVISION_CONFLICT')
+        ? 'Карточка изменилась. Откройте её заново и проверьте данные.'
+        : message;
     } finally {
       busy = false;
     }
@@ -610,9 +620,10 @@
                 disabled={busy}
                 onclick={() => {
                   const personId = detail.id,
+                    revision = nameRevision,
                     newName = name;
                   void operation(async () => {
-                    await api(`persons/${personId}/rename`, { name: newName });
+                    await api(`persons/${personId}/rename`, { name: newName, revision });
                     return { id: personId, affected: [personId] };
                   });
                 }}
@@ -776,7 +787,7 @@
             />{/key}
         {:else if detailTab === 'notes'}
           <PersonMetadata personId={detail.id} onChange={() => refreshPerson(detail.id)} />
-          <PersonNotes personId={detail.id} />
+          {#key detail.id}<PersonNotes personId={detail.id} />{/key}
         {:else}
           <PersonActivity personId={detail.id} {onStream} />
         {/if}

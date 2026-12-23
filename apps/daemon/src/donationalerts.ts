@@ -16,6 +16,8 @@ type DonationalertsStore = StorePort<
 >;
 import { moneyToMinor, daDonorExternalId, type EventInput } from '../../../packages/core/src/domain.js';
 import {
+  discardResponse,
+  oauthObject,
   object,
   string,
   type ConnectionStatus,
@@ -106,6 +108,7 @@ export class DonationAlertsConnection implements ProviderConnection {
   private generation = 0;
   private httpTail = Promise.resolve();
   private lastRequest = 0;
+  private cancelWait?: () => void;
   private refreshPromise: Promise<void> | null = null;
   private oauthState: { value: string; expiresAt: number } | null = null;
   constructor(
@@ -146,7 +149,7 @@ export class DonationAlertsConnection implements ProviderConnection {
       }),
       signal: AbortSignal.timeout(15000),
     });
-    const body = object(await response.json());
+    const body = await oauthObject(response);
     if (generation !== this.generation) throw new Error('DA_AUTH_CANCELLED');
     if (!response.ok || !string(body.access_token)) throw new Error(`DA_OAUTH_HTTP_${response.status}`);
     if (!string(body.refresh_token)) throw new Error('DA_OAUTH_REFRESH_REQUIRED');
@@ -173,7 +176,7 @@ export class DonationAlertsConnection implements ProviderConnection {
         }),
         signal: AbortSignal.timeout(15000),
       });
-      const body = object(await response.json());
+      const body = await oauthObject(response);
       if (generation !== this.generation) throw new Error('DA_AUTH_CANCELLED');
       if (!response.ok)
         throw new Error(
@@ -195,8 +198,18 @@ export class DonationAlertsConnection implements ProviderConnection {
   private async api(path: string, init: RequestInit = {}, retried = false): Promise<unknown> {
     const generation = this.generation;
     const task = this.httpTail.then(async () => {
+      if (generation !== this.generation) throw new Error('DA_AUTH_CANCELLED');
       const wait = 1100 - (Date.now() - this.lastRequest);
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      if (wait > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, wait);
+          this.cancelWait = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        delete this.cancelWait;
+      }
       if (generation !== this.generation) throw new Error('DA_AUTH_CANCELLED');
       this.lastRequest = Date.now();
       const headers = new Headers(init.headers);
@@ -212,6 +225,7 @@ export class DonationAlertsConnection implements ProviderConnection {
       () => {},
     );
     const response = await task;
+    if (!response.ok || generation !== this.generation) discardResponse(response);
     if (generation !== this.generation) throw new Error('DA_AUTH_CANCELLED');
     if (response.status === 401 && !retried) {
       await this.refresh();
@@ -219,8 +233,9 @@ export class DonationAlertsConnection implements ProviderConnection {
       return this.api(path, init, true);
     }
     if (response.status === 429) {
-      const seconds = Number(response.headers.get('retry-after')) || 60;
-      this.lastRequest = Date.now() + seconds * 1000;
+      const seconds = Number(response.headers.get('retry-after'));
+      const delay = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) : 60;
+      this.lastRequest = Date.now() + delay * 1000;
       throw new Error('DA_RATE_LIMIT');
     }
     if (!response.ok) throw new Error(`DA_HTTP_${response.status}`);
@@ -538,6 +553,7 @@ export class DonationAlertsConnection implements ProviderConnection {
     this.stopped = true;
     this.oauthState = null;
     ++this.generation;
+    this.cancelWait?.();
     if (this.retry) clearTimeout(this.retry);
     if (this.history) clearInterval(this.history);
     this.retry = this.history = null;
