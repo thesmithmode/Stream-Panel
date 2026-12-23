@@ -20,15 +20,20 @@
     showRegulars?: boolean;
     timezone?: string;
     selectedAt?: number | null;
-    onselect?: (point: ReturnType<typeof chartSeries>[number]) => void;
+    onselect?: (point: ReturnType<typeof chartSeries>[number] | null) => void;
   } = $props();
   let availableWidth = $state(800),
     pageOffset = $state(0),
     focusedAt = $state<number | null>(null);
   const pages = $derived(chartPages(points, resolution));
   const visiblePoints = $derived(pages[pageOffset] ?? []);
+  function changePage(offset: number) {
+    pageOffset = offset;
+    focusedAt = null;
+    onselect?.(null);
+  }
   $effect(() => {
-    if (pageOffset >= pages.length) pageOffset = 0;
+    if (pageOffset > 0 && pageOffset >= pages.length) changePage(0);
   });
   const layout = $derived(
     chartLayout(visiblePoints[0]?.at ?? 0, (visiblePoints.at(-1)?.at ?? 0) + 60000, availableWidth, resolution),
@@ -112,6 +117,10 @@
         {/each}
         <g clip-path={`url(#${id}-plot)`}>
           {#each buckets as p}
+            {@const leftAt = Math.max(start, p.at)}
+            {@const x = plotLeft + ((leftAt - start) / (end - start)) * (plotWidth - plotLeft - 24)}
+            {@const span = ((Math.min(end, p.at + p.width) - leftAt) / (end - start)) * (plotWidth - plotLeft - 24)}
+            {@const drawnWidth = Math.max(0.2, span * 0.9)}
             {@const barHeight = height(p.value)}
             {@const botHeight = p.value > 0 ? (barHeight * p.botValue) / p.value : 0}
             {@const regularHeight = p.value > 0 ? (barHeight * p.regularValue) / p.value : 0}
@@ -135,45 +144,45 @@
             >
               <rect
                 class="total-segment"
-                x={plotLeft + ((p.at - start) / (end - start)) * (plotWidth - plotLeft - 24)}
+                {x}
                 y={p.known ? 250 - barHeight : 245}
-                width={Math.max(0.2, (p.width / (end - start)) * (plotWidth - plotLeft - 24) * 0.9)}
+                width={drawnWidth}
                 height={p.known ? barHeight : 5}
                 class:unknown={!p.known}
                 class:estimated={metric === 'estimated'}><title>{titles.get(p.at)}</title></rect
               >
               {#if split && p.known && regularHeight > 0}<rect
                   class="regular-segment"
-                  x={plotLeft + ((p.at - start) / (end - start)) * (plotWidth - plotLeft - 24)}
+                  {x}
                   y={250 - botHeight - regularHeight}
-                  width={Math.max(0.2, (p.width / (end - start)) * (plotWidth - plotLeft - 24) * 0.9)}
+                  width={drawnWidth}
                   height={regularHeight}><title>{titles.get(p.at)}</title></rect
                 >{/if}
               {#if split && p.known && followerHeight > 0}<rect
                   class="follower-segment"
-                  x={plotLeft + ((p.at - start) / (end - start)) * (plotWidth - plotLeft - 24)}
+                  {x}
                   y={250 - botHeight - regularHeight - followerHeight}
-                  width={Math.max(0.2, (p.width / (end - start)) * (plotWidth - plotLeft - 24) * 0.9)}
+                  width={drawnWidth}
                   height={followerHeight}><title>{titles.get(p.at)}</title></rect
                 >{/if}
               {#if split && p.known && unknownHeight > 0}<rect
                   class="unknown-segment"
-                  x={plotLeft + ((p.at - start) / (end - start)) * (plotWidth - plotLeft - 24)}
+                  {x}
                   y={250 - botHeight - regularHeight - followerHeight - unknownHeight}
-                  width={Math.max(0.2, (p.width / (end - start)) * (plotWidth - plotLeft - 24) * 0.9)}
+                  width={drawnWidth}
                   height={unknownHeight}><title>{titles.get(p.at)}</title></rect
                 >{/if}
               {#if p.known && botHeight > 0}<rect
                   class="bot-segment"
-                  x={plotLeft + ((p.at - start) / (end - start)) * (plotWidth - plotLeft - 24)}
+                  {x}
                   y={250 - botHeight}
-                  width={Math.max(0.2, (p.width / (end - start)) * (plotWidth - plotLeft - 24) * 0.9)}
+                  width={drawnWidth}
                   height={botHeight}><title>{titles.get(p.at)}</title></rect
                 >{/if}
               <rect
-                x={plotLeft + ((p.at - start) / (end - start)) * (plotWidth - plotLeft - 24)}
+                {x}
                 y="25"
-                width={Math.max(1, (p.width / (end - start)) * (plotWidth - plotLeft - 24))}
+                width={Math.max(1, span)}
                 height="225"
                 fill="transparent"
                 style="pointer-events:all;fill:transparent"><title>{titles.get(p.at)}</title></rect
@@ -210,13 +219,17 @@
       </svg></div
     >
     {#if pages.length > 1}<div class="chart-pages"
-        ><button class="outline small" disabled={pageOffset + 1 >= pages.length} onclick={() => pageOffset++}
-          >Раньше</button
+        ><button
+          class="outline small"
+          disabled={pageOffset + 1 >= pages.length}
+          onclick={() => changePage(pageOffset + 1)}>Раньше</button
         ><span
           >{new Date(start).toLocaleDateString('ru-RU', { timeZone: timezone })} · {timeLabel(start)}–{timeLabel(
             end,
           )}</span
-        ><button class="outline small" disabled={pageOffset === 0} onclick={() => pageOffset--}>Позже</button></div
+        ><button class="outline small" disabled={pageOffset === 0} onclick={() => changePage(pageOffset - 1)}
+          >Позже</button
+        ></div
       >{/if}
     <div class="chart-caption"
       ><Help

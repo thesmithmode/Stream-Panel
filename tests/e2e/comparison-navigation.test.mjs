@@ -5,7 +5,7 @@ import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, reload, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { navigate, refreshData } from '../helpers/navigation.mjs';
 
-async function setup(t, direct = false) {
+async function setup(t, direct = false, count = 2) {
   const app = await application();
   let browser;
   t.after(async () => {
@@ -14,7 +14,7 @@ async function setup(t, direct = false) {
   });
   const url = new URL(app.bootstrap());
   url.searchParams.set('view', 'sessions');
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < count; i++) {
     const start = Date.UTC(2025, 9, i + 1, 13);
     const id = await app.db.call('startSession', 'owner', 'stream' + i, start, 'platform', start);
     await app.db.call('endSession', id, start + 3600000);
@@ -90,5 +90,37 @@ test('restores a saved comparison before the network responds after reload', { t
   release.resolve();
   await page.getByText('Показаны сохранённые данные. Обновляем сравнение…').waitFor({ state: 'hidden' });
   await button('Закрыть сравнение').click();
+  await saveCoverage(page);
+});
+
+test('a mobile comparison keeps the chosen pair when opening a stream or refreshing', { timeout: 60000 }, async (t) => {
+  const { page } = await setup(t, true, 4);
+  const ids = new URL(page.url()).searchParams.getAll('compare'),
+    table = page.locator('.stream-comparison');
+  await table.waitFor();
+  await table.locator('select').selectOption(ids[3]);
+  const compact = table.locator('thead .title').last();
+  await compact.click();
+  await page.locator('.stream-facts').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('stream'), ids[3]);
+  await page.goBack();
+  await table.waitFor();
+  assert.equal(
+    await table.locator('select').inputValue(),
+    ids[3],
+    'Back preserves the second visible stream, not the next one by position',
+  );
+  await reload(page);
+  await table.waitFor();
+  assert.equal(await table.locator('select').inputValue(), ids[3]);
+  const link = table.getByRole('link', { name: /Открыть эфир/ }).last();
+  assert.equal(new URL(await link.getAttribute('href'), page.url()).searchParams.get('stream'), ids[3]);
+  const opened = page.context().waitForEvent('page');
+  await link.click({ button: 'middle' });
+  const other = await opened;
+  await other.locator('.stream-facts').waitFor();
+  assert.equal(new URL(other.url()).searchParams.get('stream'), ids[3]);
+  assert.equal(await table.locator('select').inputValue(), ids[3], 'the original comparison stays put');
+  await other.close();
   await saveCoverage(page);
 });

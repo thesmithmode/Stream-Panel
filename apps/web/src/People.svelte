@@ -39,6 +39,7 @@
     initialId = '',
     onChange,
     onSelect,
+    onStream,
   }: {
     includeBots?: boolean;
     section?: string;
@@ -46,6 +47,7 @@
     period?: string;
     initialId?: string;
     onSelect: (id: string, section?: string) => void;
+    onStream: (id: string) => void;
     onChange: (affectedPeople?: string[]) => Promise<void>;
   } = $props();
   function selectAccount(ids: string[], checked: boolean) {
@@ -147,6 +149,8 @@
     rows = $state<DirectoryRow[]>([]),
     peopleOffset = $state<number>(savedDirectory?.offset ?? 0),
     peopleTotal = $state(0),
+    displayedOffset = $state(0),
+    directoryError = $state(''),
     peopleLoading = $state(false),
     peopleLoaded = $state(false);
   const directory = latestRequest();
@@ -159,10 +163,10 @@
     if (sortBy === 'observed_minutes') return formatDuration(person.observedMinutes ?? 0);
     return `${person.messageCount} сообщ.`;
   }
-  function showDirectory(result: DirectoryPage) {
+  function showDirectory(result: DirectoryPage, offset: number) {
     rows = result.items;
     peopleTotal = result.total;
-    peopleLoading = false;
+    displayedOffset = offset;
     peopleLoaded = true;
   }
   $effect(() => {
@@ -252,7 +256,7 @@
     void rankRefresh;
     const forced = forceDirectory;
     forceDirectory = false;
-    error = '';
+    directoryError = '';
     peopleLoading = true;
     const load = () => {
       const query = new URLSearchParams({
@@ -269,15 +273,16 @@
       void directory.run(
         (signal) =>
           screenData<DirectoryPage>(`persons/page?${query}`, 'people', signal, forced, (result) => {
-            if (!signal.aborted) showDirectory(result);
+            if (!signal.aborted) showDirectory(result, offset);
           }),
         (result) => {
-          showDirectory(result);
+          showDirectory(result, offset);
+          peopleLoading = false;
           if (offset >= result.total && offset > 0)
             peopleOffset = Math.max(0, Math.floor(Math.max(0, result.total - 1) / 50) * 50);
         },
         (failure) => {
-          error = failure.message;
+          directoryError = failure.message;
           peopleLoading = false;
         },
       );
@@ -439,9 +444,19 @@
     <div class="search">
       <input aria-label="Поиск человека" placeholder="Найти по имени…" bind:value={search} />
     </div>
-    <div class="people-list">
+    <div class="people-list" aria-busy={peopleLoading}>
+      {#if directoryError}<div class="notice error" role="alert">
+          Не удалось загрузить список: {directoryError}.
+          <button
+            class="outline small"
+            onclick={() => {
+              forceDirectory = true;
+              rankRefresh++;
+            }}>Повторить загрузку списка</button
+          >
+        </div>{/if}
       {#if peopleLoading && !peopleLoaded}<p class="small muted" role="status">Загружаем людей…</p>{/if}
-      {#if !rows.length && (peopleLoaded || !peopleLoading)}<div class="empty-small">
+      {#if !rows.length && peopleLoaded && !directoryError}<div class="empty-small">
           <Icon name="people" size={36} />
           <p>{search.trim() ? 'Никого не найдено' : 'Пока никого нет'}</p>
           <span class="small muted"
@@ -473,12 +488,10 @@
           aria-label="Предыдущие люди"
           onclick={() => (peopleOffset = Math.max(0, peopleOffset - 50))}>Предыдущие</button
         >
-        <span class="small muted"
-          >{peopleOffset + 1}–{Math.min(peopleOffset + 50, peopleTotal)} из {peopleTotal} записей</span
-        >
+        <span class="small muted">{displayedOffset + 1}–{displayedOffset + rows.length} из {peopleTotal} записей</span>
         <button
           class="outline small"
-          disabled={peopleLoading || peopleOffset + 50 >= peopleTotal}
+          disabled={peopleLoading || !!directoryError || peopleOffset + 50 >= peopleTotal}
           aria-label="Следующие люди"
           onclick={() => (peopleOffset += 50)}>Следующие</button
         >
@@ -765,7 +778,7 @@
           <PersonMetadata personId={detail.id} onChange={() => refreshPerson(detail.id)} />
           <PersonNotes personId={detail.id} />
         {:else}
-          <PersonActivity personId={detail.id} />
+          <PersonActivity personId={detail.id} {onStream} />
         {/if}
       </div>{/if}
   </section>

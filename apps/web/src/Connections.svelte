@@ -59,8 +59,7 @@
       clientSecret: secondarySecret,
     });
     secondarySecret = '';
-    window.open(result.url, '_blank', 'noopener,noreferrer');
-    message = 'Выберите второй канал в Google.';
+    offerLogin(result.url, 'Выберите второй канал в Google.');
   }
   async function youtubeLogin() {
     const result = await api<{ url: string }>('youtube/connect', {
@@ -68,13 +67,33 @@
       clientSecret: youtubeSecret,
     });
     youtubeSecret = '';
-    window.open(result.url, '_blank', 'noopener,noreferrer');
-    message = 'Завершите вход в Google в открытой вкладке.';
+    offerLogin(result.url, 'Завершите вход в Google.');
   }
   let expanded = $state<Record<string, boolean>>({});
   let noticeFor = $state('');
+  let loginUrl = $state('');
+  function offerLogin(url: string, instructions: string) {
+    const address = new URL(url);
+    if (address.protocol !== 'https:') throw new Error('Нет действительной ссылки для входа.');
+    loginUrl = address.href;
+    message = instructions;
+    // After the network request some browsers no longer allow an automatic tab.
+    // The native link reuses the same attempt and never relies on window.open's return value.
+    try {
+      window.open(loginUrl, '_blank', 'noopener,noreferrer');
+    } catch {
+      // Embedded browsers that reject the call can still follow the link.
+    }
+  }
+  $effect(() => {
+    if (loginUrl && ['connected', 'degraded'].includes(status[noticeFor]?.state)) {
+      loginUrl = '';
+      message = '';
+    }
+  });
   async function run(provider: string, action: () => Promise<void>) {
     noticeFor = provider;
+    loginUrl = '';
     busy = true;
     error = '';
     message = '';
@@ -107,11 +126,20 @@
       utcOffsetMinutes: 0,
     });
     daSecret = daToken = daRefresh = '';
-    if (result.url) window.open(result.url, '_blank', 'noopener,noreferrer');
-    message = result.url ? 'Завершите вход в открытой вкладке.' : 'Подключение запущено.';
+    if (result.url) offerLogin(result.url, 'Завершите вход в DonationAlerts.');
+    else message = 'Подключение запущено.';
   }
 </script>
 
+{#snippet notice(provider: string)}
+  {#if noticeFor === provider}
+    {#if error}<p role="alert" class="notice error">{error}</p>{/if}
+    {#if message}<p role="status" class="notice">
+        {message}
+        {#if loginUrl}<a href={loginUrl} target="_blank" rel="noopener noreferrer">Продолжить вход</a>{/if}
+      </p>{/if}
+  {/if}
+{/snippet}
 {#snippet syncInfo(provider: string)}
   <div class="integration-sync"
     ><span>Синхронизация</span><time
@@ -226,10 +254,7 @@
           </p>{/if}
       {/if}
 
-      {#if noticeFor === 'twitch'}
-        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
-        {#if message}<p role="status" class="notice">{message}</p>{/if}
-      {/if}</div
+      {@render notice('twitch')}</div
     ></section
   >
   <section class="panel settings">
@@ -329,10 +354,7 @@
           </p>{/if}
       {/if}
 
-      {#if noticeFor === 'donationalerts'}
-        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
-        {#if message}<p role="status" class="notice">{message}</p>{/if}
-      {/if}</div
+      {@render notice('donationalerts')}</div
     ></section
   >
   <section class="panel settings">
@@ -412,10 +434,7 @@
         >
       {/if}
 
-      {#if noticeFor === 'youtube'}
-        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
-        {#if message}<p role="status" class="notice">{message}</p>{/if}
-      {/if}</div
+      {@render notice('youtube')}</div
     ></section
   >
   <section class="panel settings" aria-label="Дополнительный YouTube">
@@ -457,10 +476,7 @@
             })}>Отключить второй YouTube</button
         >{/if}
 
-      {#if noticeFor === 'youtubeSecondary'}
-        {#if error}<p role="alert" class="notice error">{error}</p>{/if}
-        {#if message}<p role="status" class="notice">{message}</p>{/if}
-      {/if}</div
+      {@render notice('youtubeSecondary')}</div
     ></section
   >
   {#if status.user?.canViewCredentials ?? !status.serverMode}<Credentials />{/if}

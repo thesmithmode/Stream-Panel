@@ -82,6 +82,38 @@ test(
       await page.unroute('**/api/v1/backups');
       await region.getByRole('button', { name: 'Обновить список копий', exact: true }).click();
       await region.getByRole('alert').waitFor({ state: 'detached' });
+      // Manual creation should acknowledge and expose the new verified file beside its control,
+      // without waiting for the next status poll.
+      const backupSection = page.getByRole('region', { name: 'Резервные копии', exact: true });
+      // A verified local snapshot is a long transaction (the daemon gives the DB copy up to
+      // ten minutes). Model a healthy response outside the ordinary 12-second read deadline.
+      let backupAttempts = 0;
+      await page.route('**/api/v1/backup', async (route) => {
+        backupAttempts++;
+        const verified = await route.fetch();
+        await new Promise((resolve) => setTimeout(resolve, 13000));
+        await route.fulfill({ response: verified });
+      });
+      const created = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === '/api/v1/backup' && r.request().method() === 'POST',
+        { timeout: 35000 },
+      );
+      await backupSection.getByRole('button', { name: 'Создать резервную копию', exact: true }).click();
+      const newName = (await (await created).json()).filename;
+      await page.unroute('**/api/v1/backup');
+      assert.equal(backupAttempts, 1, 'a slow mutation must never be replayed');
+      assert.ok(newName && newName !== filename);
+      await backupSection.getByRole('status').filter({ hasText: newName }).waitFor();
+      const createdFile = region.locator('article').filter({ has: page.getByText(newName, { exact: true }) });
+      await createdFile.getByRole('link', { name: 'Скачать копию' }).waitFor();
+      await backupSection.getByRole('button', { name: 'Создать резервную копию' }).click();
+      await backupSection.getByRole('alert').filter({ hasText: 'раз в 10 минут' }).waitFor();
+      assert.equal(await backupSection.getByRole('status').filter({ hasText: newName }).count(), 0);
+      assert.equal(await createdFile.getByRole('link', { name: 'Скачать копию' }).count(), 1);
+      await page.route('**/api/v1/backup', (route) => route.abort());
+      await backupSection.getByRole('button', { name: 'Создать резервную копию' }).click();
+      await backupSection.getByRole('alert').filter({ hasText: 'Проверьте список копий перед повтором' }).waitFor();
+      await page.unroute('**/api/v1/backup');
       await navigate(page, 'Интеграции');
       const credentials = page.getByLabel('Сохранённые ключи интеграций');
       await page.route('**/api/v1/integrations/credentials', (route) =>

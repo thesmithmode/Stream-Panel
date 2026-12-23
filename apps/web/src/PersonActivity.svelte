@@ -1,26 +1,36 @@
 <script lang="ts">
   import { latestRequest } from './latest-request';
   import { onMount } from 'svelte';
-  import { date } from './api';
+  import { date, getProfile } from './api';
+  import { routeUrl } from './route';
+  import Icon from './Icon.svelte';
   import { screenData } from './screen-data';
   import { formatDuration } from './duration';
-  let { personId }: { personId: string } = $props();
+  let { personId, onStream }: { personId: string; onStream: (id: string) => void } = $props();
+  const pageSize = 7;
+  let page = $state(0);
   let data = $state<any>(null),
-    error = $state('');
+    error = $state(''),
+    loading = $state(false);
   const request = latestRequest();
-  const refresh = () =>
-    request.run(
+  function refresh() {
+    loading = true;
+    return request.run(
       (signal) => screenData(`persons/${personId}/activity`, 'people', signal),
       (result) => {
         data = result;
         error = '';
+        loading = false;
       },
       (failure) => {
         error = failure.message;
+        loading = false;
       },
     );
+  }
   $effect(() => {
-    personId;
+    const stored = history.state?.viewerVisit;
+    page = stored?.person === personId && stored.profile === getProfile() ? stored.page : 0;
     data = null;
     error = '';
     void refresh();
@@ -34,13 +44,29 @@
       window.removeEventListener('sp:data-refresh', update);
     };
   });
+  const visits = $derived((data?.visits ?? []) as { session: string; at: number; minutes: number }[]);
+  const lastPage = $derived(Math.max(0, Math.ceil(visits.length / pageSize) - 1));
+  const current = $derived(Math.min(page, lastPage));
+  const end = $derived(visits.length - current * pageSize);
+  const visible = $derived(visits.slice(Math.max(0, end - pageSize), end).reverse());
+  function openVisit(event: MouseEvent, id: string) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    history.replaceState(
+      { ...history.state, viewerVisit: { person: personId, profile: getProfile(), page: current } },
+      '',
+    );
+    onStream(id);
+  }
   const maximum = $derived(Math.max(1, ...(data?.hours ?? []).map((h: any) => h.minutes)));
 </script>
 
-{#if error}<p role="alert">{error}</p>{:else if data}
-  <h3>Обычно в чате · МСК</h3>{#if data.hasEstimatedActivity}<p class="small muted"
-      >Активность YouTube оценена по сообщениям.</p
-    >{/if}
+{#if error}<p role="alert">{error}</p><button class="outline" disabled={loading} onclick={refresh}
+    >Повторить загрузку активности</button
+  >{/if}
+{#if data}
+  <h3>{['Обычно в чате', data.timezone === 'Europe/Moscow' ? 'МСК' : data.timezone].filter(Boolean).join(' · ')}</h3
+  >{#if data.hasEstimatedActivity}<p class="small muted">Активность YouTube оценена по сообщениям.</p>{/if}
   <div class="hours" aria-label="Активность человека по часам"
     >{#each data.hours as h}<div
         class:major-hour={h.hour % 6 === 0}
@@ -52,13 +78,40 @@
         ></div
       >{/each}</div
   >
-  <h3>Посещения стримов</h3>
-  {#if data.visits.length}<div class="visits"
-      >{#each data.visits.slice(-30).reverse() as visit}<div
-          ><span>{date(visit.at)}</span><strong>{formatDuration(visit.minutes)}</strong></div
-        >{/each}</div
-    >{:else}<p class="muted">Активность в стримах пока не зафиксирована.</p>{/if}
-{:else}<p role="status">Загружаем активность…</p>{/if}
+  <section aria-label="Посещения стримов">
+    <h3>Посещения стримов</h3>
+    {#if visible.length}
+      <div class="visits">
+        {#each visible as visit (visit.session)}
+          <a
+            href={routeUrl({ view: 'stream', session: visit.session, person: '', profile: getProfile() })}
+            aria-label={`Открыть эфир: ${date(visit.at)} МСК, посещение ${formatDuration(visit.minutes)}`}
+            onclick={(event) => openVisit(event, visit.session)}
+          >
+            <span>{date(visit.at)}</span><strong>{formatDuration(visit.minutes)}</strong><Icon name="arrow" size={16} />
+          </a>
+        {/each}
+      </div>
+      {#if lastPage > 0}
+        <div class="visit-pages">
+          <button
+            class="outline"
+            aria-label="Более поздние посещения"
+            disabled={current === 0}
+            onclick={() => (page = current - 1)}><Icon name="back" size={16} /></button
+          >
+          <span>{current * pageSize + 1}–{current * pageSize + visible.length} из {visits.length}</span>
+          <button
+            class="outline"
+            aria-label="Более ранние посещения"
+            disabled={current === lastPage}
+            onclick={() => (page = current + 1)}><Icon name="arrow" size={16} /></button
+          >
+        </div>
+      {/if}
+    {:else}<p class="muted">Активность в стримах пока не зафиксирована.</p>{/if}
+  </section>
+{:else if !error}<p role="status">Загружаем активность…</p>{/if}
 
 <style>
   .hours {
@@ -88,15 +141,36 @@
   }
   .visits {
     display: grid;
-    gap: 8px;
-    max-height: 180px;
-    overflow: auto;
   }
-  .visits > div {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
+  .visits a {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    color: inherit;
+    text-decoration: none;
     font-size: 13px;
+    border-bottom: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+  }
+  .visits a:hover,
+  .visits a:focus-visible {
+    text-decoration: underline;
+  }
+  .visit-pages {
+    display: flex;
+    gap: 0.7rem;
+    align-items: center;
+    justify-content: center;
+    margin-block: 0.45rem;
+    font-size: 13px;
+  }
+  .visit-pages button {
+    min-width: 44px;
+    min-height: 44px;
+    display: grid;
+    place-items: center;
   }
   @media (max-width: 500px) {
     .hours small {
@@ -104,10 +178,6 @@
     }
     .hours .major-hour small {
       visibility: visible;
-    }
-    .visits {
-      max-height: none;
-      overflow: visible;
     }
   }
 </style>

@@ -23,7 +23,8 @@ export class FrontendProcess {
       { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] },
     );
     this.child = child;
-    child.once('exit', () => {
+    // close also fires after a failed spawn, which has no exit event.
+    child.once('close', () => {
       if (this.child === child) this.child = undefined;
       if (!this.stopped) this.retry = setTimeout(() => void this.start().catch(() => {}), 1000);
     });
@@ -55,7 +56,7 @@ export class FrontendProcess {
     if (!child) return;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => child.kill('SIGKILL'), 4000);
-      child.once('exit', () => {
+      child.once('close', () => {
         clearTimeout(timer);
         resolve();
       });

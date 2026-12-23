@@ -4,7 +4,13 @@ import type { View } from './route';
 import type { CalendarDay } from '../../../packages/core/src/stream-calendar';
 
 type Scope = { profile: Profile; tab: View; session: string; page: number; day: string | null };
-type Snapshot = { changes: Changes; sessions: Session[]; summary: Summary; calendarDays: CalendarDay[] | null };
+type Snapshot = {
+  changes: Changes;
+  sessions: Session[];
+  historyHasMore: boolean;
+  summary: Summary;
+  calendarDays: CalendarDay[] | null;
+};
 type Status<T> = { value: T; checkedAt: number; changes: Changes };
 
 function key({ profile, tab, session, page, day }: Scope) {

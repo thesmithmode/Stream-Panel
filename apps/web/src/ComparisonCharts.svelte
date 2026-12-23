@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { date } from './api';
+  import { getProfile } from './api';
+  import { routeUrl } from './route';
   import Icon from './Icon.svelte';
   import AudienceGrowth from './AudienceGrowth.svelte';
   import type { StreamMetric as GrowthStream } from './daily-metrics';
@@ -28,8 +29,8 @@
   let page = $state(0);
   const pageSize = 7;
   $effect(() => {
-    void scope;
-    page = 0;
+    const origin = history.state?.retentionOrigin;
+    page = origin?.scope === scope && Number.isSafeInteger(origin?.page) && origin.page >= 0 ? origin.page : 0;
   });
   let fetched = $state<ComparisonStream[] | null>(null),
     failure = $state('');
@@ -43,7 +44,7 @@
     if (!loader) return;
     const controller = new AbortController();
     void loader({ streamOffset: current * pageSize, streamLimit: pageSize }, controller.signal, (result) => {
-      if (Array.isArray(result?.streamComparison)) fetched = result.streamComparison;
+      if (!controller.signal.aborted && Array.isArray(result?.streamComparison)) fetched = result.streamComparison;
     })
       .then((result) => {
         if (!controller.signal.aborted) fetched = result.streamComparison ?? [];
@@ -56,12 +57,30 @@
   const displayed = $derived(
     fetched ?? [...streams].sort((a, b) => b.startedAt - a.startedAt).slice(page * pageSize, (page + 1) * pageSize),
   );
+  const clock = $derived(
+    new Intl.DateTimeFormat('ru-RU', {
+      timeZone: timezone,
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+  );
+  function open(event: MouseEvent, id: string) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    history.replaceState({ ...history.state, retentionOrigin: { scope, profile: getProfile(), page } }, '');
+    onStream(id);
+  }
   const comparisons = $derived([
     {
       title: 'Возвращаемость по эфирам',
       unit: '%',
       rows: displayed.map((s) => ({
-        label: date(s.startedAt).split(',')[0]!,
+        label: clock.format(s.startedAt),
+        id: s.id,
+        title: s.title?.trim(),
         value: s.audience ? (s.returning * 100) / s.audience : null,
         detail: `${s.returning} из ${s.audience}`,
       })),
@@ -76,7 +95,16 @@
           <thead><tr><th scope="col">Эфир</th><th scope="col">Вернулись</th><th scope="col">Доля</th></tr></thead>
           <tbody
             >{#each chart.rows as row}<tr class="comparison-row">
-                <th scope="row">{row.label}</th>
+                <th scope="row">
+                  {#if row.id}<a
+                      class="retention-stream"
+                      href={routeUrl({ view: 'stream', session: row.id, person: '', profile: getProfile() })}
+                      aria-label={`Открыть эфир: ${[row.title, row.label].filter(Boolean).join(', ')}`}
+                      title={[row.title, row.label].filter(Boolean).join(', ')}
+                      onclick={(event) => open(event, row.id!)}
+                      >{#if row.title}<span>{row.title}</span>{/if}<small>{row.label}</small></a
+                    >{:else}{row.label}{/if}
+                </th>
                 <td>{row.detail}</td>
                 <td
                   ><strong
@@ -163,6 +191,27 @@
     font-size: 14px;
     font-weight: 600;
     line-height: 1.4;
+  }
+  .retention-table tbody th:first-child {
+    padding: 0 3px 0 0;
+  }
+  .retention-stream {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 44px;
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .retention-stream span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .retention-stream small {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
   .track {
     height: 4px;

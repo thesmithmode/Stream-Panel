@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chartLayout, chartPages, countAxis, countAxisInset } from './chart-layout.ts';
+import { chartSeries } from './chart-series.ts';
 test('phone and desktop honor the chosen 1/5/15 minute interval without automatic aggregation', () => {
   for (const resolution of [1, 5, 15]) {
     assert.equal(chartLayout(0, 180 * 60000, 340, resolution).resolution, resolution);
@@ -22,6 +23,22 @@ test('chart pages omit multi-day gaps and preserve every point with at most six 
   assert.deepEqual(pages.toReversed().flat(), points);
   assert.deepEqual(chartPages([]), []);
   for (const page of pages) assert.ok(page.at(-1)!.at - page[0]!.at < 360 * 60000);
+});
+
+test('paging a long stream never splits a minute bucket or changes the count shown on selection', () => {
+  const minute = 60_000;
+  const points = Array.from({ length: 721 }, (_, i) => ({ at: (i + 1) * minute, messages: 1 }));
+  for (const step of [5, 15]) {
+    const pages = chartPages(points, step);
+    assert.ok(pages.length > 1 && pages.every((page) => page.length <= 360));
+    assert.deepEqual(pages.toReversed().flat(), points, 'every minute survives exactly once');
+    const expected = chartSeries(points, 'messages', step);
+    const visible = pages.toReversed().flatMap((page) => chartSeries(page, 'messages', step));
+    assert.deepEqual(
+      visible.map(({ at, value }) => [at, value]),
+      expected.map(({ at, value }) => [at, value]),
+    );
+  }
 });
 
 test('count axes use integer intermediate ticks and round nine up to ten without changing values', () => {

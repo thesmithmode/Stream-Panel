@@ -423,3 +423,69 @@ test(
     }
   },
 );
+
+test(
+  'stream-only refresh expands both ends of the live all-time subscriber graph without reloading counts',
+  { timeout: 30000 },
+  async () => {
+    const a = await application();
+    let browser;
+    try {
+      const h = 3600000,
+        firstView = Date.now() - 4 * h,
+        nextView = firstView + 2 * h;
+      a.configuration.value.twitch = {
+        userId: 'owner',
+        access: 'fixture',
+        refresh: 'fixture',
+        expiresAt: Date.now() + h,
+        scopes: [],
+      };
+      await a.db.call('followingSnapshot', 'twitch', 'owner', [], true, firstView - h, 52);
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      page.setDefaultTimeout(7000);
+      await page.clock.setFixedTime(firstView);
+      await goto(page, a.bootstrap());
+      await page.getByRole('button', { name: 'Аналитика', exact: true }).click();
+      const card = page.locator('.subscriber-growth');
+      await card.locator('[data-source=twitch] strong').getByText('52', { exact: true }).waitFor();
+      const extraCounts = [];
+      page.on('request', (r) => {
+        if (new URL(r.url()).pathname === '/api/v1/analytics/subscribers') extraCounts.push(r.url());
+      });
+      for (const [external, at] of [
+        ['archive', firstView - 3 * h],
+        ['latest', firstView + h],
+      ]) {
+        const id = await a.db.call(
+          'observePlatformStream',
+          'twitch',
+          'owner',
+          external,
+          at,
+          at,
+          'https://twitch.tv/owner',
+          external,
+        );
+        await a.db.call('endSession', id, at + 15 * 60000);
+      }
+      await page.clock.setFixedTime(nextView);
+      const response = page.waitForResponse((r) => {
+        const u = new URL(r.url());
+        return u.pathname === '/api/v1/analytics/subscriber-streams' && u.searchParams.get('source') === 'twitch';
+      });
+      await page.evaluate(() => window.dispatchEvent(new Event('sp:stream-bands-refresh')));
+      const read = await response;
+      assert.equal(Number(new URL(read.url()).searchParams.get('to')), nextView);
+      assert.equal((await read.json()).streams.length, 2);
+      await card.locator('.stream-band[data-source=twitch]').nth(1).waitFor();
+      assert.equal(await card.locator('.stream-band').count(), 2);
+      assert.deepEqual(extraCounts, []);
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await a.close();
+    }
+  },
+);

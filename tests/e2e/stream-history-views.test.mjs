@@ -78,7 +78,7 @@ test('stream history switches views, restores the calendar and handles Moscow da
     let requested;
     const requestStarted = new Promise((resolve) => (requested = resolve));
     await page.route(
-      '**/api/v1/sessions?day=2025-11-01',
+      '**/api/v1/sessions?day=2025-11-01&pageInfo=1',
       async (route) => {
         requested();
         await blocked;
@@ -118,3 +118,150 @@ test('stream history switches views, restores the calendar and handles Moscow da
     await app.close();
   }
 });
+
+test(
+  'exact archive pages do not open a phantom page, and a vanished final page recovers without a month scan',
+  { timeout: 60000 },
+  async () => {
+    const app = await application();
+    let browser;
+    try {
+      const day = '2025-11-03',
+        t = Date.parse(day + 'T01:00:00Z');
+      const seed = async (i) => {
+        const at = t + i * 60000,
+          id = await app.db.call('startSession', 'history', 's' + i, at, 'platform', at);
+        await app.db.call('endSession', id, at + 1000);
+        return id;
+      };
+      for (let i = 0; i < 100; i++) await seed(i);
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
+      page.setDefaultTimeout(8000);
+      await goto(page, app.bootstrap());
+      const base = new URL(page.url());
+      base.search = '?view=sessions&mode=list';
+      await goto(page, base.href);
+      await page.locator('.history-row').last().waitFor();
+      assert.equal(await page.locator('.history-row').count(), 100);
+      assert.equal(
+        await page.getByRole('button', { name: 'Следующие', exact: true }).isVisible(),
+        false,
+        '100 entries are not evidence of a 101st',
+      );
+      const extra = await seed(100);
+      base.search = '?view=sessions&mode=calendar&day=' + day + '&month=2025-11';
+      await goto(page, base.href);
+      const next = page.getByRole('button', { name: 'Следующие', exact: true });
+      await next.click();
+      await page.getByText('Страница 2', { exact: true }).waitFor();
+      assert.equal(await page.locator('.stream-card').count(), 1);
+      await app.db.call('deleteSession', extra, Date.now());
+      const releaseFirst = Promise.withResolvers();
+      await page.route(
+        ({ pathname, searchParams }) =>
+          pathname === '/api/v1/sessions' && searchParams.get('day') === day && !searchParams.has('offset'),
+        async (route) => {
+          await releaseFirst.promise;
+          await route.continue();
+        },
+      );
+      const deleted = page.locator('[data-session-id="' + extra + '"]');
+      try {
+        await reload(page);
+        // Page two is confirmed empty, but the cached first page still includes the deleted stream.
+        await page.waitForFunction(
+          () =>
+            !new URL(location.href).searchParams.get('page') &&
+            document.querySelectorAll('.stream-card').length === 100,
+        );
+        assert.equal(await deleted.count(), 1);
+        assert.equal(await next.isVisible(), false, 'the confirmed empty tail overrides the stale preview');
+      } finally {
+        releaseFirst.resolve();
+      }
+      await deleted.waitFor({ state: 'detached' });
+      assert.equal(await page.locator('.stream-card').count(), 100);
+      assert.equal(await page.getByText('В этот день стримов не было').count(), 0);
+      assert.equal(await next.isVisible(), false);
+      const legacy = await page.request.get(app.origin + '/api/v1/sessions?limit=100');
+      assert.equal((await legacy.json()).length, 100);
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await app.close();
+    }
+  },
+);
+
+test(
+  'authorized old history snapshots still render during an upgrade before the new page response',
+  { timeout: 30000 },
+  async () => {
+    const app = await application(),
+      gate = Promise.withResolvers();
+    let browser;
+    try {
+      const t = Date.parse('2025-11-03T06:00:00Z'),
+        id = await app.db.call('startSession', 'legacy', 'archive', t, 'platform', t);
+      await app.db.call('endSession', id, t + 60000);
+      browser = await launchBrowser();
+      const context = await browser.newContext(),
+        first = await context.newPage();
+      await goto(first, app.bootstrap());
+      const url = new URL(first.url());
+      url.search = '?view=sessions&mode=list';
+      await goto(first, url.href);
+      await first.locator('[data-session-id="' + id + '"]').waitFor();
+      await first.waitForFunction(
+        async () =>
+          await new Promise((resolve, reject) => {
+            const open = indexedDB.open('stream-panel-viewed-data');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              const db = open.result,
+                tx = db.transaction('responses', 'readwrite'),
+                records = tx.objectStore('responses');
+              const cursor = records.openCursor();
+              let converted = false;
+              cursor.onsuccess = () => {
+                const row = cursor.result;
+                if (!row) return;
+                const [account, profile, key] = row.primaryKey;
+                if (key !== 'sessions?pageInfo=1') {
+                  row.continue();
+                  return;
+                }
+                records.put({ ...row.value, value: row.value.value.items }, [account, profile, 'sessions']);
+                row.delete();
+                converted = true;
+              };
+              tx.oncomplete = () => {
+                db.close();
+                resolve(converted);
+              };
+              tx.onerror = () => {
+                db.close();
+                reject(tx.error);
+              };
+            };
+          }),
+      );
+      await first.close();
+      const next = await context.newPage();
+      await next.route('**/api/v1/changes?*', async (route) => {
+        await gate.promise;
+        await route.continue().catch(() => {});
+      });
+      await goto(next, url.href);
+      await next.locator('[data-session-id="' + id + '"]').waitFor({ timeout: 5000 });
+      assert.equal(await next.getByRole('button', { name: 'Следующие', exact: true }).count(), 0);
+      gate.resolve();
+      await saveCoverage(next);
+    } finally {
+      gate.resolve();
+      await browser?.close();
+      await app.close();
+    }
+  },
+);

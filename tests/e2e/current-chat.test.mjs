@@ -222,3 +222,98 @@ test(
     }
   },
 );
+
+test(
+  'live roster distinguishes a first failure from retained data and ages observations without polling offline',
+  { timeout: 60000 },
+  async () => {
+    const a = await application();
+    let browser;
+    try {
+      const now = Date.now(),
+        base = now - 120000;
+      const id = await a.db.call('observePlatformStream', 'twitch', 'owner', 'live', base, now, null, 'Live audience');
+      await a.db.call('recordPoll', id, 'owner', {
+        startedAtMs: base,
+        completedAtMs: now,
+        status: 'complete',
+        userIds: ['speaker'],
+        userNames: { speaker: 'Speaker' },
+      });
+      await a.db.call('ingest', {
+        source: 'twitch',
+        accountId: 'owner',
+        externalId: 'one-message',
+        type: 'chat.message',
+        actor: { externalId: 'speaker', displayName: 'Speaker' },
+        occurredAtMs: now,
+        receivedAtMs: now,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'eventsub',
+        payload: { text: 'hello' },
+      });
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      page.setDefaultTimeout(6000);
+      await page.clock.install({ time: new Date(now) });
+      let fail = true,
+        reads = 0;
+      await page.route('**/current-chat?*', async (route) => {
+        reads++;
+        if (fail) return route.fulfill({ status: 500, json: { error: 'temporary' } });
+        return route.continue();
+      });
+      await goto(page, a.bootstrap());
+      await page.getByRole('button', { name: 'Стримы', exact: true }).click();
+      await page.locator(`[data-session-id="${id}"] .stream-open`).click();
+      await page.getByRole('tab', { name: 'Текущие зрители', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Текущие зрители', exact: true }),
+        alert = panel.getByRole('alert'),
+        age = panel.locator('time');
+      await alert.waitFor();
+      const firstError = await alert.innerText(),
+        firstShowsLoading = await panel.getByText('Загружаем список…', { exact: true }).count();
+      fail = false;
+      await alert.getByRole('button', { name: 'Повторить' }).click();
+      await panel.getByRole('button', { name: 'Speaker', exact: true }).waitFor();
+      assert.equal(await age.textContent(), 'Только что');
+      fail = true;
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('sp:data-refresh', { detail: { force: true } })));
+      await alert.waitFor();
+      assert.match(await alert.innerText(), /Показаны последние полученные данные/);
+      await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { value: false, configurable: true }));
+      const before = reads;
+      await page.clock.fastForward(3 * 60000);
+      const observation = await panel.locator('header p').innerText(),
+        message = await age.innerText();
+      await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }));
+      await page.clock.fastForward(4 * 60000);
+      assert.equal(await age.innerText(), message, 'hidden lists do not repaint');
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await age.filter({ hasText: '7 мин назад' }).waitFor();
+      assert.equal(reads, before, 'aging or resuming the snapshot does not make any offline requests');
+      await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { value: true, configurable: true }));
+      fail = false;
+      await alert.getByRole('button', { name: 'Повторить' }).click();
+      await alert.waitFor({ state: 'hidden' });
+      await panel.getByRole('button', { name: 'Speaker', exact: true }).waitFor();
+      assert.deepEqual(
+        { firstClaimsSnapshot: firstError.includes('последние полученные'), firstShowsLoading, observation, message },
+        {
+          firstClaimsSnapshot: false,
+          firstShowsLoading: 0,
+          observation: 'Twitch · замер 3 мин назад',
+          message: '3 мин назад',
+        },
+      );
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await a.close();
+    }
+  },
+);

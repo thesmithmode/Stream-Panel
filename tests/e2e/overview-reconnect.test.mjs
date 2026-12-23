@@ -130,3 +130,33 @@ test(
     }
   },
 );
+test(
+  'first overview read that exhausts retries offers recovery instead of a permanent loading label',
+  { timeout: 30000 },
+  async () => {
+    const app = await application();
+    let browser;
+    try {
+      await seed(app);
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+      page.setDefaultTimeout(5000);
+      await page.route('**/api/v1/overview', (route) => route.abort('failed'));
+      await goto(page, app.bootstrap());
+      const retry = page.getByRole('button', { name: 'Повторить загрузку итогов' });
+      await retry.waitFor();
+      assert.equal(await page.getByText('Загружаем итоги…', { exact: true }).count(), 0);
+      assert.equal(await page.locator('.channel-metrics').count(), 0);
+      await page.unroute('**/api/v1/overview');
+      await retry.click();
+      const metric = page.locator('.channel-metrics').getByText('Сообщения', { exact: true }).locator('..');
+      await metric.getByText('8', { exact: true }).waitFor();
+      assert.equal(await retry.count(), 0);
+      assert.equal(await page.getByRole('alert').count(), 0);
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await app.close();
+    }
+  },
+);

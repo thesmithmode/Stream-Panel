@@ -144,7 +144,20 @@ test(
         route.fulfill({ status: 400, json: { error: 'BACKUP_NOT_CONFIGURED' } }),
       );
       await page.getByRole('button', { name: 'Создать резервную копию', exact: true }).click();
-      await page.getByRole('alert').filter({ hasText: 'BACKUP_NOT_CONFIGURED' }).waitFor();
+      await page
+        .getByRole('region', { name: 'Резервные копии', exact: true })
+        .getByRole('alert')
+        .filter({ hasText: 'не настроено' })
+        .waitFor();
+      assert.equal(
+        await page
+          .locator('.profile-settings')
+          .getByRole('alert')
+          .filter({ hasText: 'INVALID_ANALYTICS_SETTINGS' })
+          .count(),
+        1,
+        'creating a backup must not clear a profile validation error',
+      );
       await page.getByRole('button', { name: 'Люди', exact: true }).click();
       await page.getByRole('button', { name: viewer.display_name, exact: true }).click();
       await page.getByRole('tab', { name: 'Донаты', exact: true }).click();

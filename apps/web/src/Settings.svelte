@@ -1,6 +1,7 @@
 <script lang="ts">
   import Help from './Help.svelte';
   import { api } from './api';
+  import { ConnectionError } from './request';
   import BackupFiles from './BackupFiles.svelte';
   let {
     profile,
@@ -15,7 +16,11 @@
   let rules = $state<any>(null),
     busy = $state(false),
     message = $state(''),
-    error = $state('');
+    error = $state(''),
+    backupBusy = $state(false),
+    backupMessage = $state(''),
+    backupError = $state(''),
+    backupRevision = $state(0);
   let saved: Record<string, unknown> = {};
   let loadAttempt = $state(0),
     loadError = $state('');
@@ -41,18 +46,27 @@
     };
   });
   async function backup() {
-    busy = true;
-    error = '';
-    message = '';
+    backupBusy = true;
+    backupError = '';
+    backupMessage = '';
     try {
       const result = await api<{ filename: string; cloudError?: string }>('backup', {});
-      message = result.cloudError
+      backupMessage = result.cloudError
         ? 'Локальная копия сохранена. Облачная загрузка не удалась.'
         : `Резервная копия: ${result.filename}`;
+      backupRevision++;
     } catch (e) {
-      error = (e as Error).message;
+      const code = (e as Error).message;
+      backupError =
+        e instanceof ConnectionError
+          ? 'Не удалось подтвердить создание копии. Проверьте список копий перед повтором.'
+          : code === 'BACKUP_RATE_LIMIT'
+            ? 'Копию можно создавать раз в 10 минут. Сохранённые файлы доступны ниже.'
+            : code === 'BACKUP_NOT_CONFIGURED'
+              ? 'Резервное копирование на сервере не настроено.'
+              : code;
     } finally {
-      busy = false;
+      backupBusy = false;
     }
   }
   async function save() {
@@ -61,22 +75,18 @@
     message = '';
     try {
       const scopedProfile = profile;
-      const { twitchIntervalTime, ...analyticsRules } = rules;
-      const modeChanged = twitchIntervalTime !== saved.twitchIntervalTime;
-      const presentationOnly = Object.keys(analyticsRules).every((key) => analyticsRules[key] === saved[key]);
-      const body = presentationOnly
-        ? modeChanged
-          ? { twitchIntervalTime }
-          : {}
-        : modeChanged
-          ? rules
-          : analyticsRules;
+      const submitted = { ...rules };
+      const body = Object.fromEntries(Object.entries(submitted).filter(([key, value]) => value !== saved[key]));
+      const presentationOnly = Object.keys(body).every((key) => key === 'twitchIntervalTime');
       const next = await api<typeof rules>('settings', body, undefined, scopedProfile, !presentationOnly);
       if (profile !== scopedProfile) return;
+      const draft = Object.fromEntries(Object.entries(rules).filter(([key, value]) => value !== submitted[key]));
       saved = { ...next };
-      rules = next;
+      rules = { ...next, ...draft };
       await onChange(next.twitchIntervalTime, presentationOnly);
-      message = 'Настройки профиля сохранены.';
+      message = Object.entries(rules).some(([key, value]) => value !== saved[key])
+        ? 'Есть новые несохранённые изменения.'
+        : 'Настройки профиля сохранены.';
     } catch (e) {
       error = (e as Error).message;
     } finally {
@@ -156,7 +166,7 @@
           </select></label
         >
       </fieldset>
-      <button class="primary" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'}</button>
+      <button class="primary" disabled={busy || backupBusy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'}</button>
     </form>
   {:else if loadError}
     <div class="settings-body">
@@ -184,17 +194,25 @@
       ></div
     ></section
   >{/if}
-{#if canManageBackups}<section class="panel"
-    ><header><h2>Резервные копии</h2></header><div class="settings-body"
-      ><button class="outline" disabled={busy} onclick={backup}>Создать резервную копию</button>
+{#if canManageBackups}<section class="panel" aria-labelledby="backup-settings-heading"
+    ><header><h2 id="backup-settings-heading">Резервные копии</h2></header><div class="settings-body"
+      ><button class="outline" disabled={busy || backupBusy} onclick={backup}
+        >{backupBusy ? 'Создаём копию…' : 'Создать резервную копию'}</button
+      >
+      {#if backupMessage}<p role="status" class="backup-result">{backupMessage}</p>{/if}
+      {#if backupError}<p role="alert" class="notice error">{backupError}</p>{/if}
       {#if status.backup}<p class="small muted">Резервная копия общая для обоих профилей.</p><BackupFiles
           status={status.backup}
+          revision={backupRevision}
         />{/if}</div
     ></section
   >
 {/if}
 
 <style>
+  .backup-result {
+    overflow-wrap: anywhere;
+  }
   .appearance,
   .twitch-settings {
     border: 0;

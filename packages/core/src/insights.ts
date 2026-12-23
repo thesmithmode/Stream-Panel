@@ -1,4 +1,4 @@
-import { dateTimeFormatter } from './date-time-formatter.js';
+import { dateTimeFormatter, localBucketEnd } from './date-time-formatter.js';
 import type { audienceAnalytics } from './analytics.js';
 
 export type InsightGroup = 'schedule' | 'people' | 'content' | 'support' | 'stream';
@@ -153,7 +153,7 @@ export class InsightAccumulator {
   private categories = new Map<string, Category>();
   private streams: Stream[] = [];
   private clock: Intl.DateTimeFormat;
-  private clocks = new Map<number, { day: string; hour: number; date: string }>();
+  private clocks = new Map<number, { day: string; hour: number; date: string; minute: number }>();
   constructor(
     private people: PeopleMap,
     readonly timezone = 'Europe/Moscow',
@@ -163,6 +163,7 @@ export class InsightAccumulator {
       timeZone: timezone,
       weekday: 'short',
       hour: '2-digit',
+      minute: '2-digit',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -174,7 +175,12 @@ export class InsightAccumulator {
       cached = this.clocks.get(key);
     if (cached) return cached;
     const p = Object.fromEntries(this.clock.formatToParts(at).map((p) => [p.type, p.value]));
-    const value = { day: p.weekday!, hour: Number(p.hour), date: `${p.year}-${p.month}-${p.day}` };
+    const value = {
+      day: p.weekday!,
+      hour: Number(p.hour),
+      date: `${p.year}-${p.month}-${p.day}`,
+      minute: 60 * Number(p.hour) + Number(p.minute),
+    };
     this.clocks.set(key, value);
     return value;
   }
@@ -212,7 +218,8 @@ export class InsightAccumulator {
       restarts: [],
     };
     // Current broadcasts can supply a focus comparison but never prove recurring absences.
-    const closed = s.closed;
+    const closed = s.closed,
+      minuteAt = (at: number) => this.local(at).minute;
     this.streams.push(s);
     const beforePause = (at: number) =>
       report.audience.filter((p) =>
@@ -241,22 +248,26 @@ export class InsightAccumulator {
       donorSlots.set(key, ids);
     }
     const e = evidence(s),
-      eligible = new Map<string, number>();
+      eligible = new Map<string, { minutes: number; byDate: Map<string, number> }>();
     for (const w of windows)
       for (let at = w.from; at < w.to;) {
-        const end = Math.min(w.to, (Math.floor(at / 3600000) + 1) * 3600000),
-          local = this.local(at),
-          key = `${local.day}:${local.hour}`;
-        eligible.set(key, (eligible.get(key) ?? 0) + (end - at) / 60000);
+        const local = this.local(at),
+          end = localBucketEnd(at, w.to, local.minute, 60, minuteAt),
+          key = `${local.day}:${local.hour}`,
+          minutes = (end - at) / 60000,
+          slot = eligible.get(key) ?? { minutes: 0, byDate: new Map<string, number>() };
+        slot.minutes += minutes;
+        slot.byDate.set(local.date, (slot.byDate.get(local.date) ?? 0) + minutes);
+        eligible.set(key, slot);
         at = end;
       }
-    const slotKeys = [...eligible].filter(([, minutes]) => minutes >= 15).map(([key]) => key);
+    const slotKeys = [...eligible].filter(([, slot]) => slot.minutes >= 15).map(([key]) => key);
     s.slots = slotKeys;
     const knownSlots = new Set<string>();
     for (const key of slotKeys) {
       const [day, hour] = key.split(':'),
         h = Number(hour),
-        minutes = eligible.get(key)!;
+        { minutes, byDate } = eligible.get(key)!;
       const row = this.slots.get(key) ?? {
         key,
         label: `${day} ${String(h).padStart(2, '0')}:00–${String((h + 1) % 24).padStart(2, '0')}:00`,
@@ -283,8 +294,8 @@ export class InsightAccumulator {
         );
         row.minutes += minutes;
         append(row.evidence, e);
-        const date = this.local(s.at).date;
-        if (!row.dates.includes(date)) append(row.dates, date, 4);
+        for (const [date, dateMinutes] of byDate)
+          if (dateMinutes >= 15 && !row.dates.includes(date)) append(row.dates, date, 4);
       }
       // Use only full combined-platform samples, never sums with a missing platform.
       const points = timeline.filter((p) => {
@@ -389,24 +400,30 @@ export class InsightAccumulator {
           row.money[currency] = (BigInt(row.money[currency] ?? '0') + BigInt(n)).toString();
       }
       if (closed && s.known) {
-        for (const key of knownSlots) {
-          let minutes = 0;
+        if (knownSlots.size) {
+          // A viewer's visits are the same for every candidate hour. Bucket once,
+          // rather than walking the entire visit history again for each hour.
+          const observedBySlot = new Map<string, number>(),
+            wroteIn = new Set<string>();
           for (const span of p.intervals) {
             if (span.kind !== 'observed') continue;
             for (let at = span.from; at < span.to;) {
-              const end = Math.min(span.to, (Math.floor(at / 3600000) + 1) * 3600000),
-                l = this.local(at);
-              if (`${l.day}:${l.hour}` === key) minutes += (end - at) / 60000;
+              const local = this.local(at),
+                end = localBucketEnd(at, span.to, local.minute, 60, minuteAt),
+                key = `${local.day}:${local.hour}`;
+              observedBySlot.set(key, (observedBySlot.get(key) ?? 0) + (end - at) / 60000);
               at = end;
             }
           }
-          const wrote = p.messageMinutes.some((m) => {
-            const l = this.local(m.at);
-            return `${l.day}:${l.hour}` === key;
-          });
-          if (minutes >= 15 || wrote) {
-            hit(row.slots, key, e);
-            if (donorSlots.get(key)?.has(p.id)) row.slots[key]!.donorVisits = (row.slots[key]!.donorVisits ?? 0) + 1;
+          for (const message of p.messageMinutes) {
+            const local = this.local(message.at);
+            wroteIn.add(`${local.day}:${local.hour}`);
+          }
+          for (const key of knownSlots) {
+            if ((observedBySlot.get(key) ?? 0) >= 15 || wroteIn.has(key)) {
+              hit(row.slots, key, e);
+              if (donorSlots.get(key)?.has(p.id)) row.slots[key]!.donorVisits = (row.slots[key]!.donorVisits ?? 0) + 1;
+            }
           }
         }
         for (const key of s.categories) {

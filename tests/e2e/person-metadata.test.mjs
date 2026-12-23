@@ -97,3 +97,67 @@ test(
     }
   },
 );
+
+test(
+  'editing the cached person labels never silently adopts a concurrent revision or discards the draft',
+  { timeout: 45000 },
+  async () => {
+    const app = await application();
+    const captured = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let browser;
+    try {
+      await seed(app);
+      const person = (await app.db.call('persons')).find((p) => p.display_name === 'Тестовый зритель');
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      page.setDefaultTimeout(8000);
+      await goto(page, app.bootstrap());
+      await navigate(page, 'Люди');
+      await page.locator(`[data-person-id="${person.id}"]`).click();
+      const notes = page.getByRole('tab', { name: 'Заметки', exact: true });
+      await notes.click();
+      const form = page.getByRole('region', { name: 'Метки человека' });
+      const selector = form.getByLabel('Ядро аудитории', { exact: true });
+      await selector.selectOption('auto'); // initial canonical data has been read, and cached.
+      await page.getByRole('tab', { name: 'Обзор', exact: true }).click();
+      const original = await app.db.call('personMetadata', person.id);
+      await app.db.call('setPersonMetadata', person.id, ['Вторая вкладка'], false, original.revision);
+      const path = `**/api/v1/persons/${person.id}/metadata`;
+      await page.route(path, async (route) => {
+        if (route.request().method() !== 'GET') return route.continue();
+        const response = await route.fetch();
+        captured.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      await notes.click();
+      await captured.promise;
+      await selector.selectOption('include');
+      await form.getByLabel('Новый тег').fill('Мой черновик');
+      await form.getByRole('button', { name: 'Добавить тег' }).click();
+      const refreshed = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === `/api/v1/persons/${person.id}/metadata` && r.request().method() === 'GET',
+      );
+      release.resolve();
+      await (await refreshed).finished();
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.equal(await selector.inputValue(), 'include', 'a late read lost the unsaved selection');
+      await form.getByRole('button', { name: 'Удалить тег Мой черновик' }).waitFor();
+      const saved = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === `/api/v1/persons/${person.id}/metadata` && r.request().method() === 'POST',
+      );
+      await form.getByRole('button', { name: 'Сохранить метки' }).click();
+      assert.equal((await saved).status(), 409, 'the draft must retain its original revision');
+      assert.deepEqual((await app.db.call('personMetadata', person.id)).tags, ['Вторая вкладка']);
+      await form.getByRole('button', { name: 'Загрузить актуальные метки' }).click();
+      await form.getByRole('button', { name: 'Удалить тег Вторая вкладка' }).waitFor();
+      assert.equal(await selector.inputValue(), 'exclude');
+      await saveCoverage(page);
+    } finally {
+      release.resolve();
+      await browser?.close();
+      await app.close();
+    }
+  },
+);

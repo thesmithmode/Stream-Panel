@@ -393,6 +393,7 @@
 
     <Insights sessionId={sessionFilter} refreshToken={summary} {onPerson} {onStream} />
     {#if sessionFilter}<StreamDonations
+        {onStream}
         connection={donationConnection}
         sessionId={sessionFilter}
         {onPerson}

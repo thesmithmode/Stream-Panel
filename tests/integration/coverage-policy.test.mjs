@@ -185,6 +185,10 @@ test('the measured snapshot and separately measured files pass the no-regression
       ['packages/core/src/observed-minute-queries.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
       ['packages/core/src/report-memory.ts', '6e89f3f15f30018e97552c392be47967a408a9e2'],
       ['apps/web/src/comparison-data.ts', '656fffe2bc5236b7bfb77584a265d5d33700e488'],
+      // Combined coverage from workflow 51142787681, artifact 17582158737 (40/40, 17/17, 5/5).
+      ['apps/web/src/EmptyCalendarMonth.svelte', '86ad5638f9234ebb46c547f60997c7990f0d2a21'],
+      // Combined coverage from workflow 51169170997, artifact 17594451923 (49/49, 39/40, 2/2).
+      ['apps/web/src/person-option-labels.ts', '97e68000dec2723413d5e8242a1fef8ef858cb26'],
     ],
   );
   assert.equal(baselineMap.files().length - supplemental.length, 200);

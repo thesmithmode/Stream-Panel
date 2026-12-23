@@ -126,6 +126,14 @@ export class StreamStore {
       range,
     );
   }
+  sessionHistoryPage(
+    offset: number,
+    limit: number,
+    excludedBotLogins: readonly string[] | false,
+    range?: { from: number; to: number },
+  ) {
+    return this.streams.historyPage(offset, limit, this.queries.botJson(excludedBotLogins), range);
+  }
   compareSessions(ids: string[], settings: ComparisonSettings = {}) {
     if (
       !Array.isArray(ids) ||

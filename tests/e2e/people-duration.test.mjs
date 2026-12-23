@@ -11,6 +11,7 @@ test('People duration cards render the period and average observations as hours'
   const app = await application();
   let browser;
   try {
+    app.configuration.value.analyticsSettings = { timezone: 'UTC' };
     browser = await launchBrowser();
     const endedAt = Math.floor((Date.now() - minute) / minute) * minute;
     const startedAt = endedAt - 120 * minute;
@@ -102,6 +103,10 @@ test('People duration cards render the period and average observations as hours'
     assert.equal(rendered['Наблюдаемое время'], '2 ч');
     assert.equal(rendered['Среднее за посещённый стрим'], '2 ч');
 
+    await page.getByRole('tab', { name: 'Активность', exact: true }).click();
+    await page.getByRole('heading', { name: 'Обычно в чате · UTC', exact: true }).waitFor();
+    const fullHour = new Date(startedAt + 60 * minute).getUTCHours();
+    await page.getByRole('img', { name: `${fullHour}:00 · 1 ч`, exact: true }).waitFor();
     await saveCoverage(page);
     await context.close();
   } finally {

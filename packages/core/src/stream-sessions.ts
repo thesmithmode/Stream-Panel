@@ -235,6 +235,21 @@ export class StreamSessions {
     botJson = '[]',
     range?: { from: number; to: number },
   ): Record<string, unknown>[] {
+    return this.readSessions(sessionId, offset, limit, botJson, range, false).items;
+  }
+
+  historyPage(offset: number, limit: number, botJson: string, range?: { from: number; to: number }) {
+    return this.readSessions(undefined, offset, limit, botJson, range, true);
+  }
+
+  private readSessions(
+    sessionId: string | string[] | undefined,
+    offset: number,
+    limit: number,
+    botJson: string,
+    range: { from: number; to: number } | undefined,
+    lookAhead: boolean,
+  ): { items: Record<string, unknown>[]; hasMore: boolean } {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
       throw new Error('INVALID_PAGINATION');
     const rows = this.reads
@@ -247,16 +262,19 @@ export class StreamSessions {
             (SELECT title FROM stream_samples x WHERE x.session_id=s.id AND trim(title)<>'' ORDER BY observed_at_ms DESC LIMIT 1)
           ) AS primaryTitle,
           (SELECT json_group_array(platform) FROM (SELECT DISTINCT platform FROM platform_streams p WHERE p.session_id=s.id ORDER BY platform)) AS platforms_json,
-          (SELECT json_group_array(json_object('platform',platform,'url',url)) FROM (SELECT DISTINCT platform,url FROM platform_streams p WHERE p.session_id=s.id AND url IS NOT NULL ORDER BY platform,url)) AS urls_json
+          (SELECT json_group_array(json_object('platform',platform,'url',url)) FROM (SELECT platform,url FROM platform_streams p WHERE p.session_id=s.id AND url IS NOT NULL GROUP BY platform,url ORDER BY platform,min(started_at_ms),url)) AS urls_json
         FROM sessions s WHERE ${Array.isArray(sessionId) ? 's.id IN (SELECT value FROM json_each(?))' : '(? IS NULL OR s.id=?)'} AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)
          ${range ? 'AND s.started_at_ms>=? AND s.started_at_ms<?' : ''} ORDER BY started_at_ms DESC,s.id DESC LIMIT ? OFFSET ?`,
       )
       .all(
         ...(Array.isArray(sessionId) ? [JSON.stringify(sessionId)] : [sessionId ?? null, sessionId ?? null]),
         ...(range ? [range.from, range.to] : []),
-        limit,
+        limit + Number(lookAhead),
         sessionId ? 0 : offset,
       ) as Record<string, unknown>[];
+    const hasMore = rows.length > limit;
+    // Only enrich visible sessions. Do not load events, samples or donations for the lookahead row.
+    if (hasMore) rows.pop();
     const ids = JSON.stringify(rows.map((row) => row.id));
     const humanPeople = 'SELECT person_id FROM message_humans',
       twitchFilter = twitchMessageFilterFor(humanPeople),
@@ -322,7 +340,7 @@ export class StreamSessions {
     const samplesBySession = group(samples),
       platformsBySession = group(platforms),
       tipsBySession = group(tips);
-    return rows.map(({ platforms_json, urls_json, members_json, ...row }) => {
+    const items = rows.map(({ platforms_json, urls_json, members_json, ...row }) => {
       const members = JSON.parse(String(members_json)) as string[];
       const links = platformsBySession.get(String(row.id)) ?? [];
       const windows = windowsFromLinks(
@@ -388,6 +406,7 @@ export class StreamSessions {
           }),
       };
     });
+    return { items, hasMore };
   }
 
   platformStreams(sessionId: string): Record<string, unknown>[] {

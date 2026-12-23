@@ -68,6 +68,15 @@ test('settings are validated, isolated by request profile and persist across res
     assert.equal((await get('ruslan')).json().twitchIntervalTime, 'clock');
     const empty = await h.app.inject({ method: 'POST', url: '/api/v1/settings', headers: gulnazHeaders, payload: {} });
     assert.deepEqual(empty.json(), display.json());
+    const partial = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/settings',
+      headers: gulnazHeaders,
+      payload: { minSessions: 7 },
+    });
+    assert.equal(partial.statusCode, 200, partial.body);
+    assert.deepEqual(partial.json(), { ...display.json(), minSessions: 7 });
+    assert.equal((await get('ruslan')).json().minSessions, 1);
     const invalid = await h.app.inject({
       method: 'POST',
       url: '/api/v1/settings',

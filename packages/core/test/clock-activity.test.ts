@@ -1,3 +1,6 @@
+import { personActivity } from '../src/person-activity.js';
+import { timeAudience } from '../src/time-audience.js';
+import { StreamStore } from '../src/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -165,4 +168,51 @@ test('partial display pools only known minutes with a lower-bound marker and pre
   assert.equal(clockActivitySeries(merged, 'youtubeViewers', 60, 'пн', true)[10]!.value, 0);
   assert.equal(clockActivitySeries(merged, 'viewers', 60, 'вт', true)[10]!.value, null);
   assert.equal(JSON.stringify([partial, full]), before);
+});
+
+test('stream clock, hour drilldown and a real viewer profile agree through a mid-hour offset change', () => {
+  const store = new StreamStore(':memory:');
+  try {
+    const from = Date.parse('2026-09-26T13:00:00Z'),
+      to = from + 180 * minute,
+      zone = 'Pacific/Chatham';
+    const session = store.startSession('owner', 'offset', from, 'platform', from);
+    for (let at = from; at < to; at += minute)
+      store.recordPoll(session, 'owner', {
+        startedAtMs: at,
+        completedAtMs: at + 30000,
+        status: 'complete',
+        userIds: ['p'],
+        userNames: { p: 'P' },
+      });
+    store.endSession(session, to);
+    const spans = [{ session, from, to }],
+      people = [{ id: 'p', name: 'P', intervals: spans }];
+    const expected = [
+      [1, 15],
+      [2, 45],
+      [3, 15],
+      [4, 60],
+      [5, 45],
+    ];
+    const all = timeAudience(spans, people, zone);
+    assert.deepEqual(
+      all.filter((b) => b.airtimeMs > 0).map((b) => [b.minute / 60, b.airtimeMs / minute]),
+      expected,
+    );
+    const drill = timeAudience(spans, people, zone, 1, 'вс', 3);
+    assert.equal(
+      drill.reduce((n, b) => n + b.personTimeMs / minute, 0),
+      15,
+    );
+    const db = (store as any).reads,
+      { person_id } = db.prepare("SELECT person_id FROM identities WHERE external_id='p'").get();
+    const profile = personActivity(db, person_id, 5, zone);
+    assert.deepEqual(
+      profile.hours.filter((b) => b.minutes > 0).map((b) => [b.hour, b.minutes]),
+      expected,
+    );
+  } finally {
+    store.close();
+  }
 });

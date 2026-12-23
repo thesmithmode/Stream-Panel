@@ -28,7 +28,27 @@ test(
       assert.deepEqual(unpagedReads, [], 'browsing a page must not also load the unpaged directory');
       await page.getByLabel('Viewer 000', { exact: true }).click();
       await page.getByRole('heading', { name: 'Viewer 000', exact: true }).waitFor();
+      let reject = true;
+      await page.route('**/api/v1/persons/page?*', (route) => {
+        if (reject && new URL(route.request().url()).searchParams.get('offset') === '50')
+          return route.fulfill({ status: 503, json: { error: 'DIRECTORY_UNAVAILABLE' } });
+        return route.continue();
+      });
       await page.getByRole('button', { name: 'Следующие люди' }).click();
+      const list = page.getByRole('region', { name: 'Список людей' });
+      await page.getByRole('alert').filter({ hasText: 'DIRECTORY_UNAVAILABLE' }).waitFor();
+      assert.equal(
+        await list.getByText('1–50 из 501 записей', { exact: true }).count(),
+        1,
+        'the page label describes the people still on screen',
+      );
+      assert.equal(
+        await list.getByRole('button', { name: 'Следующие люди' }).isDisabled(),
+        true,
+        'cannot skip failed page',
+      );
+      reject = false;
+      await list.getByRole('button', { name: 'Повторить загрузку списка' }).click();
       await page.getByLabel('Страницы людей').getByText('51–100 из 501 записей', { exact: true }).waitFor();
       await page.getByLabel('Viewer 050', { exact: true }).waitFor();
       await page.getByRole('heading', { name: 'Viewer 000', exact: true }).waitFor();
@@ -41,6 +61,7 @@ test(
       await page.getByLabel('Страницы людей').getByText('51–100 из 501 записей', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Предыдущие люди' }).click();
       await page.getByLabel('Страницы людей').getByText('1–50 из 501 записей', { exact: true }).waitFor();
+      await page.unroute('**/api/v1/persons/page?*');
       for (const height of [720, 1000]) {
         await page.setViewportSize({ width: 1280, height });
         await page.locator('.people-list').evaluate((el) => (el.scrollTop = el.scrollHeight));

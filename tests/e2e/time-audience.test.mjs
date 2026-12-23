@@ -148,6 +148,63 @@ test(
         await chart.getByRole('button', { name: /13:00–13:/ }).click();
         await chart.locator('tbody tr').first().waitFor();
       }
+      // The minute plot has 1,440 buckets: it must be one keyboard stop, and a phone
+      // user must be able to choose a precise minute without aiming at a sub-pixel bar.
+      await page.setViewportSize({ width: 320, height: 710 });
+      const stops = chart.locator('svg g[tabindex="0"]');
+      assert.equal(await stops.count(), 1, 'one Tab stop, not 1,440');
+      await stops.focus();
+      await page.keyboard.press('End');
+      assert.match(await page.locator(':focus').getAttribute('aria-label'), /^23:59–/);
+      await page.keyboard.press('Home');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('Enter');
+      await chart
+        .locator('.clock-caption[role=status]')
+        .filter({ hasText: /^00:01–00:02:/ })
+        .waitFor();
+      await page.keyboard.press('Tab');
+      assert.equal(await page.locator('.clock-plot :focus').count(), 0);
+      const picker = chart.getByLabel('Выбрать время на графике', { exact: true });
+      await picker.fill('13:01');
+      await picker.press('Tab');
+      await chart
+        .getByRole('region', { name: 'Участники выбранного интервала' })
+        .getByText(/^13:01–13:02/)
+        .waitFor();
+      const tableBox = await chart
+        .locator('.time-audience .compact-data')
+        .evaluate((el) => [el.scrollWidth, el.clientWidth]);
+      assert.ok(
+        tableBox[0] <= tableBox[1] + 1,
+        `all attendance fields fit a phone without sideways scrolling: ${tableBox}`,
+      );
+      assert.equal(
+        await chart.getByRole('button', { name: 'Следующие в интервале' }).count(),
+        0,
+        'two people need no paging controls',
+      );
+      await assertUiLayout(page, { label: 'minute selection at 320px' });
+      if (process.env.STREAM_PANEL_BROWSER_COVERAGE_DIR) {
+        const evidence = process.env.STREAM_PANEL_BROWSER_COVERAGE_DIR;
+        await mkdir(evidence, { recursive: true });
+        await chart.screenshot({ path: join(evidence, 'clock-mobile-precise-time-320.png') });
+      }
+      await chart.getByLabel('Шаг графика').selectOption('5');
+      for (const minute of ['13:04', '13:03']) {
+        await picker.fill(minute);
+        await picker.press('Tab');
+        assert.equal(await picker.inputValue(), '13:00', 'input and detail agree on the selected five-minute slot');
+        await chart
+          .getByRole('region', { name: 'Участники выбранного интервала' })
+          .getByText(/^13:00–13:05/)
+          .waitFor();
+      }
+      await picker.fill('');
+      await picker.press('Tab');
+      await chart.getByRole('region', { name: 'Участники выбранного интервала' }).waitFor({ state: 'hidden' });
+      await chart.getByLabel('Шаг графика').selectOption('1');
+      await page.setViewportSize({ width: 390, height: 844 });
       for (const group of ['weekdays', 'weekends']) {
         await chart.getByLabel('Дни недели').selectOption(group);
         assert.equal(await chart.locator('svg g').count(), 1440, 'day grouping preserves the full day');
@@ -168,6 +225,39 @@ test(
       await page.getByRole('tab', { name: 'Аудитория', exact: true }).click();
       await page.locator('.compact-audience .compact-audience-table').waitFor();
       await page.getByRole('tab', { name: 'Время', exact: true }).click();
+      // Earlier, this resolution was viewed and persisted. A failed online revalidation
+      // must not turn that on-disk preview into a permanently 'complete' in-memory answer.
+      await clockSettings(page);
+      let rejectSummary,
+        fail = true,
+        correct = 0;
+      const heldSummary = new Promise((resolve) => (rejectSummary = resolve));
+      await page.route('**/api/v1/analytics/clock-summary?*', async (route) => {
+        if (new URL(route.request().url()).searchParams.get('clockResolution') !== '5') return route.continue();
+        if (fail) {
+          await heldSummary;
+          return route.fulfill({ status: 400, json: { error: 'OFFLINE_PREVIEW' } });
+        }
+        correct++;
+        return route.continue();
+      });
+      await chart.getByLabel('Метрика графика').selectOption('activeAudience');
+      await chart.getByLabel('Шаг графика').selectOption('5');
+      try {
+        await chart.getByRole('button', { name: /13:00–13:05: 1,33 активных/ }).waitFor();
+      } finally {
+        rejectSummary();
+      }
+      await chart.getByRole('alert').filter({ hasText: 'OFFLINE_PREVIEW' }).waitFor();
+      fail = false;
+      const revalidated = page.waitForResponse(
+        (res) => res.url().includes('/analytics/clock-summary?') && (res.ok() || res.status() === 304),
+      );
+      await chart.getByRole('button', { name: 'Повторить', exact: true }).click();
+      await revalidated;
+      assert.ok(correct > 0, 'retry validated the offline preview with the server');
+      await chart.getByRole('alert').waitFor({ state: 'hidden' });
+      await page.unroute('**/api/v1/analytics/clock-summary?*');
       assert.deepEqual(errors, []);
       const evidence = process.env.STREAM_PANEL_BROWSER_COVERAGE_DIR;
       if (evidence) {

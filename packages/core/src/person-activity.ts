@@ -1,4 +1,4 @@
-import { dateTimeFormatter } from './date-time-formatter.js';
+import { dateTimeFormatter, localBucketEnd } from './date-time-formatter.js';
 import { windowsFromLinks } from './session-windows.js';
 import type Database from 'better-sqlite3';
 import { unionSpans } from './analytics.js';
@@ -48,11 +48,21 @@ export function personActivity(db: Database.Database, id: string, chatWindowMinu
     ),
   );
   const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, minutes: 0 }));
-  const clock = dateTimeFormatter('ru-RU', { timeZone: timezone, hour: '2-digit', hourCycle: 'h23' });
+  const clock = dateTimeFormatter('en-GB', {
+    timeZone: timezone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const minuteAt = (at: number) => {
+    const [hour, minute] = clock.format(at).split(':').map(Number) as [number, number];
+    return hour * 60 + minute;
+  };
   for (const span of spans)
     for (let at = span.from; at < span.to;) {
-      const next = Math.min(span.to, (Math.floor(at / 3600000) + 1) * 3600000);
-      hours[Number(clock.format(at))]!.minutes += (next - at) / 60000;
+      const minute = minuteAt(at),
+        next = localBucketEnd(at, span.to, minute, 60, minuteAt);
+      hours[Math.floor(minute / 60)]!.minutes += (next - at) / 60000;
       at = next;
     }
   const visits = new Map<string, { session: string; at: number; minutes: number }>();
@@ -62,5 +72,10 @@ export function personActivity(db: Database.Database, id: string, chatWindowMinu
     row.minutes += (span.to - span.from) / 60000;
     visits.set(span.session, row);
   }
-  return { hasEstimatedActivity: messages.length > 0, hours, visits: [...visits.values()].sort((a, b) => a.at - b.at) };
+  return {
+    timezone,
+    hasEstimatedActivity: messages.length > 0,
+    hours,
+    visits: [...visits.values()].sort((a, b) => a.at - b.at),
+  };
 }

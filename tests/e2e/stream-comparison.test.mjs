@@ -121,7 +121,7 @@ test(
       await button('Сделать базой').click();
       await table.locator('.base-card').filter({ hasText: 'Финал' }).waitFor();
       await table
-        .getByRole('button', { name: /^Открыть эфир/ })
+        .getByRole('link', { name: /^Открыть эфир/ })
         .first()
         .click();
       await page.locator('.stream-facts').waitFor();
