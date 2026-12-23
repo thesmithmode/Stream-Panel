@@ -109,12 +109,19 @@
     if (mounted) saveAnalyticsView(() => localStorage, profile, view);
   });
   let audienceOffset = $state(0),
-    pagedAudience = $state<any>(null),
+    confirmedAudience = $state<any>(null),
+    previewAudience = $state<any>(null),
+    audienceError = $state(''),
+    audienceRetry = $state(0),
     audienceBusy = $state(false),
     loadedAudienceQuery = $state('');
+  const audienceQueryKey = $derived(JSON.stringify([reportScope, audienceOffset, search, view.sort, view.coreOnly]));
+  const unavailable = $derived(audienceError && !previewAudience && audienceQueryKey !== loadedAudienceQuery);
+  const pagedAudience = $derived(previewAudience ?? confirmedAudience);
   $effect(() => {
     void reportScope;
-    pagedAudience = null;
+    confirmedAudience = null;
+    audienceError = '';
   });
   const visible = $derived(
     data?.audiencePage
@@ -200,6 +207,7 @@
       reportPage(params, signal, 'analytics/clock-summary', filters, preview, scope, requestedProfile);
   });
   $effect(() => {
+    audienceError = '';
     void search;
     void view.sort;
     void view.coreOnly;
@@ -212,12 +220,15 @@
       term = search,
       sort = view.sort,
       core = view.coreOnly;
+    previewAudience = null;
     audienceBusy = false;
     if (!current?.audiencePage || loadedScope !== reportScope) return;
-    const query = JSON.stringify([reportScope, offset, term, sort, core]);
+    void audienceRetry;
+    const query = audienceQueryKey;
     if (query === loadedAudienceQuery) return;
     const controller = new AbortController();
     audienceBusy = true;
+    audienceError = '';
     const timer = window.setTimeout(() => {
       void reportPage(
         { audienceOffset: offset, audienceSearch: term, audienceSort: sort, audienceCoreOnly: core ? 1 : 0 },
@@ -225,17 +236,22 @@
         'analytics/audience',
         current.filters,
         (result) => {
-          if (Array.isArray(result?.audience)) pagedAudience = result;
+          if (!controller.signal.aborted && Array.isArray(result?.audience)) previewAudience = result;
         },
       )
         .then((result) => {
           if (!controller.signal.aborted) {
-            pagedAudience = result;
+            confirmedAudience = result;
             loadedAudienceQuery = query;
           }
         })
         .catch((e) => {
-          if (!controller.signal.aborted) error = e.message;
+          if (controller.signal.aborted) return;
+          audienceError = e.message;
+          // Restore the page whose rows are still visible. Keep a matching cached preview.
+          const previous = confirmedAudience?.audiencePage?.offset ?? 0;
+          if (!previewAudience && JSON.stringify([reportScope, previous, term, sort, core]) === loadedAudienceQuery)
+            audienceOffset = previous;
         })
         .finally(() => {
           if (!controller.signal.aborted) audienceBusy = false;
@@ -368,6 +384,8 @@
         loadedPanel = panel;
         loadedScope = scope;
         loadedRolling = rolling;
+        audienceError = '';
+        confirmedAudience = null;
         loadedAudienceQuery = audienceQuery;
       };
       const q = summaryQuery(fromMs, toMs, source, category, timezone, view.resolution, sort);
@@ -395,8 +413,6 @@
         )
           throw new Error('Сервер вернул данные для других фильтров. Повторите обновление.');
         applyScope();
-        if (JSON.stringify([scope, audienceOffset, search, view.sort, view.coreOnly]) === audienceQuery)
-          pagedAudience = null;
         if (!sameResponse(data, result)) data = mergeResponseBlocks(data, result);
       }
     } catch (e) {
@@ -729,9 +745,11 @@
                 id="analytics-audience"
                 label="О минутах в чате"
                 text="Наблюдаемые минуты Twitch учитывают молчавших участников и исключают неизвестные промежутки. Оценка YouTube показана отдельно. Выберите сортировку по минутам или сообщениям; нажмите имя для подробностей."
-              /><span
-                >{data.audiencePage ? (pagedAudience?.audiencePage?.total ?? data.audiencePage.total) : visible.length} участников</span
-              ></header
+              />{#if !unavailable}<span
+                  >{data.audiencePage
+                    ? (pagedAudience?.audiencePage?.total ?? data.audiencePage.total)
+                    : visible.length} участников</span
+                >{/if}</header
             >
             <p class="small regular-summary"
               >Ядро аудитории: <strong
@@ -741,6 +759,7 @@
                   : 'нет данных'})</strong
               ></p
             >
+            {#if audienceError}<p role="alert">{audienceError}</p>{/if}
             <div class="analytics-controls"
               ><label>Поиск участника<input bind:value={search} placeholder="Имя" /></label><label
                 >Сортировка<select aria-label="Сортировка" bind:value={view.sort}
@@ -752,58 +771,62 @@
                 ></label
               ><label class="check"><input type="checkbox" bind:checked={view.coreOnly} /> Только ядро</label></div
             >
-            <div class="table-wrap compact-audience" role="region" aria-label="Таблица возвращаемости"
-              ><table class="compact-audience-table"
-                ><thead><tr><th>Участник</th><th>Эфиры</th><th>Минуты в чате</th><th>Сообщения</th></tr></thead><tbody
-                  >{#each visible.slice(0, data.audiencePage ? 100 : 200) as e (e.id)}<tr
-                      class="audience-row"
-                      class:bot-person={e.is_bot}
-                      class:human-person={e.is_human}
-                    >
-                      <td class="audience-name" data-label="Участник"
-                        ><div
-                          ><button
-                            class={`text-button ${platformClass(e.sources ?? [e.source])}`}
-                            disabled={busy}
-                            onclick={() => onPerson(e.id)}>{e.name}</button
-                          >{#if e.core}<span class="core-badge">Ядро</span>{:else if e.follower}<span
-                              class="follower-badge">Подписчик</span
-                            >{/if}{#each e.tags ?? [] as tag}<span class="person-tag">{tag}</span>{/each}</div
-                        ><small
-                          >{(e.sources ?? [e.source])
-                            .map((source: string) =>
-                              source === 'youtube' ? 'YouTube' : source === 'donationalerts' ? 'DA' : 'Twitch',
-                            )
-                            .join(' · ')}</small
-                        ></td
+            {#if unavailable}
+              <button class="outline" onclick={() => audienceRetry++}>Повторить поиск</button>
+            {:else}
+              <div class="table-wrap compact-audience" role="region" aria-label="Таблица возвращаемости"
+                ><table class="compact-audience-table"
+                  ><thead><tr><th>Участник</th><th>Эфиры</th><th>Минуты в чате</th><th>Сообщения</th></tr></thead><tbody
+                    >{#each visible.slice(0, data.audiencePage ? 100 : 200) as e (e.id)}<tr
+                        class="audience-row"
+                        class:bot-person={e.is_bot}
+                        class:human-person={e.is_human}
                       >
-                      <td class="audience-stat" data-label="Эфиры"
-                        >{e.attendanceCount ?? e.attendanceSessionIds?.length ?? 0}/{data.summary?.streams ?? 0}</td
-                      ><td class="audience-stat" data-label={e.source === 'youtube' ? 'Мин · оценка' : 'Мин в чате'}
-                        >{num(e.source === 'youtube' ? e.estimatedChatMinutes : e.observedMinutes)}</td
-                      ><td class="audience-stat" data-label="Сообщения">{num(e.messages, 0)}</td>
-                    </tr>{/each}</tbody
-                ></table
-              ></div
-            >
-            {#if !visible.length}<p class="muted analytics-empty"
-                >Нет активности по выбранным фильтрам. Сначала нужны собранные эфиры.</p
-              >{/if}
-            {#if visible.length > 200}<p class="small muted"
-                >Показаны первые 200; используйте поиск или меньший период.</p
-              >{/if}
-            {#if data.audiencePage}<div class="audience-pagination"
-                ><button
-                  class="outline"
-                  disabled={audienceBusy || audienceOffset === 0}
-                  onclick={() => (audienceOffset = Math.max(0, audienceOffset - 100))}>Предыдущие</button
-                ><span>{audienceBusy ? 'Загрузка…' : `Страница ${Math.floor(audienceOffset / 100) + 1}`}</span><button
-                  class="outline"
-                  disabled={audienceBusy ||
-                    audienceOffset + 100 >= (pagedAudience?.audiencePage?.total ?? data.audiencePage.total)}
-                  onclick={() => (audienceOffset += 100)}>Следующие</button
+                        <td class="audience-name" data-label="Участник"
+                          ><div
+                            ><button
+                              class={`text-button ${platformClass(e.sources ?? [e.source])}`}
+                              disabled={busy}
+                              onclick={() => onPerson(e.id)}>{e.name}</button
+                            >{#if e.core}<span class="core-badge">Ядро</span>{:else if e.follower}<span
+                                class="follower-badge">Подписчик</span
+                              >{/if}{#each e.tags ?? [] as tag}<span class="person-tag">{tag}</span>{/each}</div
+                          ><small
+                            >{(e.sources ?? [e.source])
+                              .map((source: string) =>
+                                source === 'youtube' ? 'YouTube' : source === 'donationalerts' ? 'DA' : 'Twitch',
+                              )
+                              .join(' · ')}</small
+                          ></td
+                        >
+                        <td class="audience-stat" data-label="Эфиры"
+                          >{e.attendanceCount ?? e.attendanceSessionIds?.length ?? 0}/{data.summary?.streams ?? 0}</td
+                        ><td class="audience-stat" data-label={e.source === 'youtube' ? 'Мин · оценка' : 'Мин в чате'}
+                          >{num(e.source === 'youtube' ? e.estimatedChatMinutes : e.observedMinutes)}</td
+                        ><td class="audience-stat" data-label="Сообщения">{num(e.messages, 0)}</td>
+                      </tr>{/each}</tbody
+                  ></table
                 ></div
-              >{/if}
+              >
+              {#if !visible.length}<p class="muted analytics-empty"
+                  >Нет активности по выбранным фильтрам. Сначала нужны собранные эфиры.</p
+                >{/if}
+              {#if visible.length > 200}<p class="small muted"
+                  >Показаны первые 200; используйте поиск или меньший период.</p
+                >{/if}
+              {#if data.audiencePage}<div class="audience-pagination"
+                  ><button
+                    class="outline"
+                    disabled={audienceBusy || audienceOffset === 0}
+                    onclick={() => (audienceOffset = Math.max(0, audienceOffset - 100))}>Предыдущие</button
+                  ><span>{audienceBusy ? 'Загрузка…' : `Страница ${Math.floor(audienceOffset / 100) + 1}`}</span><button
+                    class="outline"
+                    disabled={audienceBusy ||
+                      audienceOffset + 100 >= (pagedAudience?.audiencePage?.total ?? data.audiencePage.total)}
+                    onclick={() => (audienceOffset += 100)}>Следующие</button
+                  ></div
+                >{/if}
+            {/if}
           </section>
         {/if}
       {/if}

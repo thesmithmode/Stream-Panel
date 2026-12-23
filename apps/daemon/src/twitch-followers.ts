@@ -64,7 +64,7 @@ export async function collectTwitchFollowers({
       }
       cursor = string(object(result.pagination).cursor);
       if (!cursor) {
-        complete = true;
+        complete = total === null || new Set(followers.map((f) => f.id)).size === total;
         break;
       }
       if (seen.has(cursor)) throw new Error('FOLLOWERS_PAGINATION_LOOP');

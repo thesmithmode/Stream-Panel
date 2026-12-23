@@ -147,7 +147,7 @@
           class="icon-button"
           aria-label="Редактировать заметку"
           title="Редактировать заметку"
-          disabled={busy}
+          disabled={busy || missing || (editing !== null && editBody !== editing.body)}
           onclick={() => {
             error = '';
             missing = false;
