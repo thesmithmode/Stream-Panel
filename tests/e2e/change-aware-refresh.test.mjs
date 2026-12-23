@@ -67,3 +67,32 @@ test(
     }
   },
 );
+
+test(
+  'a system clock correction cannot postpone automatic stream checks or storage health',
+  { timeout: 30000 },
+  async () => {
+    const app = await application();
+    let browser;
+    try {
+      const id = await seed(app);
+      await app.db.call('endSession', id, Date.now());
+      browser = await launchBrowser();
+      const page = await browser.newPage();
+      page.setDefaultTimeout(6000);
+      const start = Date.now();
+      await page.clock.install({ time: start });
+      await goto(page, app.bootstrap());
+      await page.locator('.channel-metrics').waitFor();
+      await page.clock.setSystemTime(start - 86400000);
+      const poll = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/changes', { timeout: 5000 });
+      const status = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/status', { timeout: 5000 });
+      await Promise.all([poll, status, page.clock.fastForward(301000)]);
+      assert.ok(await page.locator('.channel-metrics').isVisible());
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await app.close();
+    }
+  },
+);

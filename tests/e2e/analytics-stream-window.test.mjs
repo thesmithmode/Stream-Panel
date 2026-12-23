@@ -20,7 +20,7 @@ test(
           at,
           'game',
           'Game',
-          '',
+          `Эфир по истории ${i}`,
           ((value) => (value === null || value <= 0 ? value : value + 1))(i % 7),
         );
         await a.db.call('endSession', id, at + 60000);
@@ -59,6 +59,21 @@ test(
       );
       await page.getByText('Возвращаемость по эфирам', { exact: true }).click();
       assert.equal((await (await comparison).json()).streamComparison.length, 7);
+      const retention = page.locator('.retention-disclosure');
+      const next = page.waitForResponse((r) => new URL(r.url()).searchParams.get('streamOffset') === '7');
+      await retention.getByRole('button', { name: 'Следующие эфиры' }).click();
+      const stream = (await (await next).json()).streamComparison[0];
+      const link = retention.getByRole('link', { name: new RegExp(stream.title) });
+      await link.waitFor({ timeout: 2500 });
+      assert.equal(new URL(await link.getAttribute('href'), a.origin).searchParams.get('stream'), stream.id);
+      await link.focus();
+      await page.keyboard.press('Enter');
+      await page.waitForURL(
+        (u) => u.searchParams.get('view') === 'stream' && u.searchParams.get('stream') === stream.id,
+      );
+      await page.goBack();
+      await retention.getByText('8–14 из 65', { exact: true }).waitFor();
+      await link.waitFor();
       assert.deepEqual(errors, []);
       await saveCoverage(page);
     } finally {
@@ -67,3 +82,28 @@ test(
     }
   },
 );
+test('empty all-time dynamics do not request a stream window back to 1970', { timeout: 30000 }, async () => {
+  const app = await application();
+  let browser;
+  try {
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 320, height: 700 } });
+    page.setDefaultTimeout(7000);
+    const historyReads = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/v1/analytics' && url.searchParams.has('streamFrom')) {
+        historyReads.push(url.searchParams.get('streamFrom'));
+      }
+    });
+    await goto(page, app.bootstrap());
+    await page.getByRole('button', { name: 'Аналитика', exact: true }).click();
+    await page.locator('.audience-growth').getByText('Нужны собранные эфиры.', { exact: true }).waitFor();
+    await page.waitForLoadState('networkidle');
+    assert.deepEqual(historyReads, []);
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});

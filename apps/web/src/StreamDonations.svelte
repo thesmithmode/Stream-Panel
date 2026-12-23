@@ -5,7 +5,8 @@
   import { isAudioDonation } from './labels';
   import { onMount, untrack } from 'svelte';
   import Icon from './Icon.svelte';
-  import { api, date, donationMoney, rescanDonations } from './api';
+  import { api, date, donationMoney, getProfile, rescanDonations } from './api';
+  import { routeUrl } from './route';
   type Donation = {
     id: string;
     personId: string | null;
@@ -26,14 +27,28 @@
     connection,
     sessionId,
     onPerson,
+    onStream,
     changed,
-  }: { connection: string; sessionId?: string; onPerson: (id: string) => void; changed: () => Promise<void> } =
-    $props();
+  }: {
+    connection: string;
+    sessionId?: string;
+    onPerson: (id: string) => void;
+    onStream: (id: string) => void;
+    changed: () => Promise<void>;
+  } = $props();
+  const origin = history.state?.donationsOrigin;
+  const savedOffset =
+    !untrack(() => sessionId) &&
+    origin?.profile === getProfile() &&
+    Number.isSafeInteger(origin?.offset) &&
+    origin.offset >= 0
+      ? origin.offset
+      : 0;
   let loaded = $state(false);
   let rows = $state<Donation[]>([]),
     total = $state<number | null>(null),
     statisticsCount = $state<number | null>(null),
-    offset = $state(0),
+    offset = $state<number>(savedOffset),
     displayedOffset = $state(0),
     loading = $state(false),
     busy = $state(false),
@@ -42,13 +57,21 @@
   let editing = $state<Donation | null>(null),
     candidates = $state<Candidate[]>([]),
     recipient = $state(''),
-    finding = $state(false);
+    finding = $state(false),
+    editorError = $state(''),
+    editorConflict = $state(false);
   const value = (row: Donation) => (/^\d+$/.test(row.amountMinor) ? donationMoney(row) : 'Сумма неизвестна');
   let generation = 0,
     editorGeneration = 0;
 
   let importError = $state('');
   const showAll = $derived(!sessionId);
+  function openStream(event: MouseEvent, id: string) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    history.replaceState({ ...history.state, donationsOrigin: { profile: getProfile(), offset: displayedOffset } }, '');
+    onStream(id);
+  }
   async function refresh(force = false) {
     const ticket = ++generation;
     const requestedOffset = offset;
@@ -71,7 +94,9 @@
         force,
         apply,
       );
-      apply(result);
+      if (ticket === generation && requestedOffset > 0 && requestedOffset >= result.total) {
+        offset = Math.max(0, Math.floor((result.total - 1) / 10) * 10);
+      } else apply(result);
       if (ticket === generation) error = '';
     } catch (e) {
       if (ticket === generation) {
@@ -105,20 +130,21 @@
     recipient = row.personId ?? '';
     candidates = [];
     finding = true;
-    error = '';
+    editorError = '';
+    editorConflict = false;
     try {
       const suggested = await api<Candidate[]>(`donations/${encodeURIComponent(row.id)}/candidates`);
       if (ticket === editorGeneration) candidates = suggested;
     } catch (e) {
-      if (ticket === editorGeneration) error = (e as Error).message;
+      if (ticket === editorGeneration) editorError = (e as Error).message;
     } finally {
       if (ticket === editorGeneration) finding = false;
     }
   }
   async function assign() {
-    if (!editing || !recipient) return;
+    if (!editing || !recipient || busy || editorConflict) return;
     busy = true;
-    error = '';
+    editorError = '';
     try {
       await api(`donations/${encodeURIComponent(editing.id)}/assign`, {
         personId: recipient,
@@ -126,13 +152,13 @@
       });
       editing = null;
       editorGeneration++;
-      await changed();
+      await changed().catch(() => (error = 'Привязка сохранена, но список не обновился.'));
     } catch (e) {
-      error =
-        (e as Error).message === 'DONATION_CONFLICT'
-          ? 'Привязка уже изменилась. Закройте форму и откройте донат снова.'
-          : (e as Error).message;
-      await refresh();
+      editorConflict = (e as Error).message.includes('DONATION_CONFLICT');
+      editorError = editorConflict
+        ? 'Привязка уже изменилась. Закройте форму и откройте донат снова.'
+        : (e as Error).message;
+      await refresh(true);
     } finally {
       busy = false;
     }
@@ -197,7 +223,18 @@
               ? `${row.sourceTime} · время DA`
               : date(row.occurredAtMs)}</time
           >
-          {#if showAll && !row.sessionIds?.length}<span class="small muted">Без привязки к эфиру</span>{/if}
+          {#if showAll && row.sessionIds?.length}
+            {@const linked = [...new Set(row.sessionIds)]}
+            {#each linked as id, index (id)}<a
+                class="donation-stream small"
+                href={routeUrl({ view: 'stream', session: id, person: '', profile: getProfile() })}
+                aria-label={linked.length === 1
+                  ? 'Открыть эфир доната'
+                  : `Открыть эфир доната ${index + 1} из ${linked.length}`}
+                onclick={(event) => openStream(event, id)}
+                >{linked.length === 1 ? 'К эфиру' : `Эфир ${index + 1}`}<Icon name="arrow" size={14} /></a
+              >{/each}
+          {:else if showAll}<span class="small muted">Без привязки к эфиру</span>{/if}
           {#if row.message}<p class="donation-message"
               >{#if isAudioDonation({ text: row.message })}<AudioDonation
                   text={row.message}
@@ -225,9 +262,11 @@
                     ? 'Время доната неизвестно: подсказки по чату недоступны.'
                     : 'В этом интервале сообщений нет. Найдите человека по имени.'}</p
                 >{/if}
+              {#if editorError}<p role="alert" class="notice error">{editorError}</p>{/if}
               <PersonPicker label="Получатель привязки доната" bind:value={recipient} disabled={busy || finding} />
               <div class="actions"
-                ><button class="primary small" disabled={busy || finding || !recipient}>Сохранить привязку</button
+                ><button class="primary small" disabled={busy || finding || editorConflict || !recipient}
+                  >Сохранить привязку</button
                 ><button
                   type="button"
                   class="outline small"
@@ -267,6 +306,15 @@
     display: flex;
     align-items: baseline;
     gap: 10px;
+  }
+  .donation-stream {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+    margin-inline-start: 8px;
+    gap: 3px;
+    color: var(--accent);
   }
   .donation-list {
     padding: 0 18px 12px;
@@ -388,6 +436,15 @@
       grid-row: 1;
       min-width: 44px;
       min-height: 44px;
+    }
+    .donation-stream {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      min-width: 44px;
+      margin-inline-start: 8px;
+      gap: 3px;
+      color: var(--accent);
     }
     .donation-list {
       padding: 0 12px 12px;

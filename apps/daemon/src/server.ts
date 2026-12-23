@@ -279,7 +279,9 @@ export async function createApplication(
     if (!hasMode && !hasRules) return profileSettings();
     const previousRules = configuration.value.analyticsSettings;
     const previousMode = configuration.value.twitchIntervalTime;
-    if (hasRules) configuration.value.analyticsSettings = analyticsSettings(rules);
+    // A form submits only the preferences it changed. Do not reset the rest to defaults.
+    if (hasRules)
+      configuration.value.analyticsSettings = analyticsSettings({ ...analyticsSettings(previousRules), ...rules });
     if (twitchIntervalTime === 'clock' || twitchIntervalTime === 'elapsed')
       configuration.value.twitchIntervalTime = twitchIntervalTime;
     try {

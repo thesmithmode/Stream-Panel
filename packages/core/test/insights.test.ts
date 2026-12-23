@@ -454,3 +454,95 @@ test('whole-history participation and support keep counts and proof beyond the r
   assert.equal(support.evidence.length, 3);
   assert.ok(support.evidence.every((e) => ['s0', 's1', 's2'].includes(e.sessionId)));
 });
+
+test('viewer clock slots sum disjoint observed visits and messages without borrowing adjacent or estimated minutes', () => {
+  const e = engine();
+  const p = person('across-hours', 1, '0', 0, 14);
+  const observed = (from: number, to: number) => ({
+    from: base + from * minute,
+    to: base + to * minute,
+    kind: 'observed',
+  });
+  p.intervals = [observed(0, 7), observed(10, 18), observed(70, 84), { ...observed(85, 90), kind: 'estimated' }];
+  p.observedMinutes = 29;
+  p.messageMinutes = [{ at: base + 121 * minute }];
+  e.add(report(0, { duration: 180, people: [p] }), true);
+  const slots = e.snapshot().people.find((v) => v.id === p.id)!.slots;
+  assert.deepEqual(Object.keys(slots).sort(), ['сб:17', 'сб:19']);
+});
+
+test('fractional-offset local hours split broadcast and viewer minutes at the actual hour boundary', () => {
+  const acc = new InsightAccumulator(new Map(), 'Asia/Kathmandu');
+  acc.add(
+    report(0, {
+      duration: 60,
+      people: [person('under', 0, '0', 14, 29), person('threshold', 0, '0', 15, 30), person('above', 0, '0', 15, 31)],
+    }),
+    true,
+  );
+  const { slots, people } = acc.snapshot();
+  assert.deepEqual(
+    slots.map(([key, row]) => [key, row.minutes]),
+    [
+      ['сб:19', 15],
+      ['сб:20', 45],
+    ],
+  );
+  assert.deepEqual(
+    people.map((p) => [p.id, Object.keys(p.slots)]),
+    [
+      ['under', []],
+      ['threshold', ['сб:20']],
+      ['above', ['сб:20']],
+    ],
+  );
+});
+
+test('after-midnight donations only qualify as recurrent on three actual local calendar dates', () => {
+  const acc = engine(),
+    people = [person('a', 0, '100', 0, 20), person('b', 0, '100', 0, 20)];
+  const add = (i: number, start: number) =>
+    acc.add(
+      report(i, { start, duration: 30, people }),
+      true,
+      people.map((p) => ({ personId: p.id, at: start + 16 * minute })),
+    );
+  add(0, Date.UTC(2026, 7, 7, 20, 50)); // starts on Friday, donation on Saturday
+  add(1, Date.UTC(2026, 7, 7, 21, 30)); // Saturday, again
+  add(2, Date.UTC(2026, 7, 8, 21)); // Sunday
+  assert.deepEqual(new Map(acc.snapshot().slots).get('сб:0')?.dates, ['2026-08-08']);
+  assert.ok(!kinds(acc).has('daily_support_window'));
+  add(3, Date.UTC(2026, 7, 9, 21)); // Monday: third distinct date
+  assert.ok(kinds(acc).has('daily_support_window'));
+});
+
+test('a DST transition inside the local hour neither drops nor invents time for insight slots', () => {
+  // Chatham advances at local 02:45 and returns at 03:45, not at a whole local hour.
+  for (const [start, expected] of [
+    [
+      '2026-09-26T13:00Z',
+      [
+        [1, 15],
+        [2, 45],
+        [3, 15],
+        [4, 60],
+        [5, 45],
+      ],
+    ],
+    [
+      '2026-04-04T13:00Z',
+      [
+        [2, 30],
+        [3, 105],
+        [4, 45],
+      ],
+    ],
+  ] as const) {
+    const acc = new InsightAccumulator(new Map(), 'Pacific/Chatham');
+    acc.add(report(0, { duration: 180, start: Date.parse(start), people: [] }), true);
+    assert.deepEqual(
+      acc.snapshot().slots.map(([k, s]) => [Number(k.split(':')[1]), s.minutes]),
+      expected,
+    );
+  }
+});

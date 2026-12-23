@@ -27,6 +27,7 @@ type Store = StorePort<
   | 'followingAnalytics'
   | 'grid'
   | 'sessions'
+  | 'sessionHistoryPage'
   | 'compareSessions'
   | 'sessionCalendar'
   | 'streamMetadata'
@@ -241,7 +242,9 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
     const id = string(q.session) || undefined;
     const range = q.day === undefined ? undefined : calendarRange(string(q.day), 'day');
     if (q.day !== undefined && (!range || id)) throw new Error('INVALID_CALENDAR_DAY');
-    const args = [id, Number(q.offset ?? 0), Number(q.limit ?? 100), botsFor(q)] as const;
+    const page = [Number(q.offset ?? 0), Number(q.limit ?? 100), botsFor(q)] as const;
+    if (q.pageInfo === '1' && !id) return db.call('sessionHistoryPage', ...page, range ?? undefined);
+    const args = [id, ...page] as const;
     return range ? db.call('sessions', ...args, range) : db.call('sessions', ...args);
   });
   app.get('/api/v1/sessions/:id/current-chat', async (request, reply) => {

@@ -10,29 +10,43 @@
     core = $state('auto'),
     busy = $state(false),
     error = $state('');
+  const conflictText =
+    'Карточка изменилась в другом окне. Ваши настройки сохранены в форме. Загрузите актуальные перед повторным сохранением.';
+  const mode = (value: Metadata) => (value.manualCore === null ? 'auto' : value.manualCore ? 'include' : 'exclude');
+  function show(value: Metadata) {
+    metadata = value;
+    tags = value.tags;
+    core = mode(value);
+  }
   $effect(() => {
     const id = personId;
-    let cancelled = false;
-    void readWithPreview<Metadata>(`persons/${id}/metadata`, (value) => {
-      if (!cancelled) {
-        metadata = value;
-        tags = value.tags;
-        core = value.manualCore === null ? 'auto' : value.manualCore ? 'include' : 'exclude';
+    const request = new AbortController();
+    metadata = null;
+    tags = [];
+    core = 'auto';
+    tag = '';
+    error = '';
+    const receive = (value: Metadata) => {
+      if (request.signal.aborted || busy || (metadata && value.revision < metadata.revision)) return;
+      if (
+        metadata &&
+        (tag.trim() ||
+          core !== mode(metadata) ||
+          tags.length !== metadata.tags.length ||
+          tags.some((t, i) => t !== metadata!.tags[i]))
+      ) {
+        // A dirty form must keep both its contents and the original optimistic revision.
+        if (value.revision !== metadata.revision) error = conflictText;
+        return;
       }
-    })
-      .then((value) => {
-        if (!cancelled) {
-          metadata = value;
-          tags = value.tags;
-          core = value.manualCore === null ? 'auto' : value.manualCore ? 'include' : 'exclude';
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) error = e.message;
-      });
-    return () => {
-      cancelled = true;
+      show(value);
     };
+    void readWithPreview<Metadata>(`persons/${id}/metadata`, receive, request.signal)
+      .then(receive)
+      .catch((e) => {
+        if (!request.signal.aborted) error = e.message;
+      });
+    return () => request.abort();
   });
   function addTag() {
     const value = tag.trim();
@@ -53,9 +67,7 @@
       tags = metadata!.tags;
       await onChange();
     } catch (e) {
-      error = (e as Error).message.includes('REVISION_CONFLICT')
-        ? 'Карточка изменилась в другом окне. Ваши настройки сохранены в форме. Загрузите актуальные перед повторным сохранением.'
-        : (e as Error).message;
+      error = (e as Error).message.includes('REVISION_CONFLICT') ? conflictText : (e as Error).message;
     } finally {
       busy = false;
     }
@@ -64,9 +76,7 @@
     busy = true;
     error = '';
     try {
-      metadata = await api(`persons/${personId}/metadata`);
-      tags = metadata!.tags;
-      core = metadata!.manualCore === null ? 'auto' : metadata!.manualCore ? 'include' : 'exclude';
+      show(await api<Metadata>(`persons/${personId}/metadata`));
       tag = '';
     } catch (e) {
       error = (e as Error).message;

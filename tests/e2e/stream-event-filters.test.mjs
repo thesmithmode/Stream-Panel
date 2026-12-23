@@ -71,6 +71,11 @@ test(
         .first()
         .click();
       await page.getByRole('region', { name: 'Детали выбранного столбца' }).waitFor();
+      await page.getByRole('button', { name: 'О детализации минуты', exact: true }).click();
+      const help = page.getByRole('dialog', { name: 'О детализации минуты', exact: true });
+      assert.match(await help.textContent(), /сумму сообщений за интервал/);
+      assert.match(await help.textContent(), /Тексты сообщений здесь не отображаются/);
+      await page.keyboard.press('Escape');
       assert.equal(new URL(page.url()).searchParams.get('stream'), id);
       await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
       assert.equal(await feed.count(), 0);

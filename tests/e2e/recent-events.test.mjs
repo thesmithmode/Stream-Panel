@@ -67,6 +67,15 @@ test(
       await archive.getByText('Страница 2', { exact: true }).waitFor();
       await page.waitForFunction(() => document.querySelectorAll('.recent-events article').length === 7);
       await archive.getByText('Message 0', { exact: true }).waitFor();
+      await archive.getByRole('link', { name: 'Archive viewer · Twitch', exact: true }).last().click();
+      await page.getByRole('heading', { name: 'Archive viewer', exact: true }).waitFor();
+      await page.goBack();
+      await archive.locator('article').first().waitFor();
+      assert.equal(
+        await archive.getByText('Страница 2', { exact: true }).count(),
+        1,
+        'Back from a viewer profile restores the exact archive page',
+      );
       await archive.getByRole('button', { name: 'Предыдущие', exact: true }).click();
       await archive.getByText('Support', { exact: true }).waitFor();
       await archive.getByText('100,00 RUB', { exact: true }).waitFor();
@@ -177,8 +186,20 @@ test(
       const personArchive = page.locator('.recent-events');
       await personArchive.getByRole('button', { name: 'Следующие', exact: true }).click();
       await personArchive.getByText('Message 0', { exact: true }).waitFor();
-      await personArchive.getByRole('button', { name: 'Предыдущие', exact: true }).click();
+      const archiveUrl = '**/api/v1/events/recent?*';
+      await page.route(archiveUrl, (route) =>
+        new URL(route.request().url()).searchParams.get('offset') === '50'
+          ? route.fulfill({ json: [] })
+          : route.continue(),
+      );
+      await personArchive.getByRole('button', { name: 'Обновить', exact: true }).click();
       await personArchive.getByText('<script>window.archiveXss=true</script>', { exact: true }).waitFor();
+      assert.equal(
+        await personArchive.getByText('Страница 1', { exact: true }).count(),
+        1,
+        'expired tail returns to available messages',
+      );
+      await page.unroute(archiveUrl);
       await page.setViewportSize({ width: 360, height: 844 });
       await assertUiLayout(page);
       assert.equal(await page.title(), 'Stream Panel');

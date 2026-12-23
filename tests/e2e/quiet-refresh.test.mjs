@@ -29,6 +29,11 @@ test(
           await new Promise((resolve) => setTimeout(resolve, 300));
           await route.fulfill({ response });
         });
+        const emptyMessage =
+          tab === 'Люди'
+            ? page.getByText('Пока никого нет', { exact: true })
+            : page.getByText('Сохранённых донатов пока нет.', { exact: true });
+        await emptyMessage.waitFor();
         const before = await page.locator('main').boundingBox(),
           request = page.waitForRequest((r) => new URL(r.url()).pathname === `/api/v1/${endpoint}`),
           response = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/v1/${endpoint}`);
@@ -36,6 +41,7 @@ test(
         await page.evaluate(() => window.dispatchEvent(new Event('sp:data-refresh')));
         await request;
         assert.equal(await page.getByText(loadingText, { exact: true }).count(), 0, `${tab} refresh stays quiet`);
+        assert.ok(await emptyMessage.isVisible(), `${tab} keeps its confirmed empty message during refresh`);
         const during = await page.locator('main').boundingBox();
         assert.equal(during.height, before.height, `${tab} content keeps its height`);
         await response;

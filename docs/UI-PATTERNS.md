@@ -43,9 +43,34 @@ Ownership after maintenance:
 - All people is an explicit directory action, not a second Back. Directory search,
   sorting and page are kept per profile in the browser entry. Stream history page
   is part of the route so reload and Back restore the same page.
+- Back and Forward restore the visits page in a viewer's history entry. Opening
+  the viewer again from the directory starts on the first page of visits.
+- If a background refresh confirms that a note being edited from cache was
+  deleted elsewhere, keep the draft and offer to save it as a new note.
 - Analytics section tabs sit inside the page on phones; the primary navigation
   stays available. No report, filter, setting, account action or metric is removed.
 - List paging uses Previous/Next wording to distinguish it from screen Back.
+
+### Calendar and graph navigation contracts
+
+- In stream history, a month arrow or month-only link opens the latest day
+  with an actual session. Opening the calendar from the stream directory or
+  without a month also finds the latest active day in the current month.
+  An explicit day link or Back keeps that day, even
+  if empty. The day picker lists only active dates. An empty month offers
+  the latest known session on demand, not a guess.
+- Calendar recording links open confirmed VODs, not channel homepages.
+  Dates use Moscow time; a session crossing midnight belongs to its start day.
+- When a requested archive page is empty after deletion, return to the first
+  page. If the second page was empty, keep Next hidden on the cached preview
+  until the refreshed first page confirms that another page exists.
+- In daily dynamics, switching Twitch/YouTube or the metric preserves a
+  manually selected date. An empty profile does not request an all-time
+  history window. In a long stream, changing pages clears the old bar's
+  detail; an aggregation interval always stays on one page.
+
+Regression examples: `stream-calendar-discovery.test.mjs`,
+`audience-growth.test.mjs`, and `chart-selection.test.mjs` in `tests/e2e/`.
 
 Visual review used the accepted November 13 reference and Chromium screenshots at
 320, 390, 677 and 1280 CSS pixels (Playwright fallback: no browser connector was

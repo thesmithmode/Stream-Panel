@@ -62,6 +62,18 @@ test(
       await donations.getByText('228,00 RUB', { exact: true }).waitFor();
       await donations.getByRole('button', { name: 'Привязать к человеку' }).click();
       await donations.getByRole('button', { name: /Viewer.*1 сообщ/ }).click();
+      // An edit in another window wins; the draft and conflict must survive the post-failure list refresh.
+      const original = (await app.db.call('donations')).items[0];
+      const later = (await app.db.call('ingest', chat('far', at + 450000, 'Later'))).personId;
+      await app.db.call('reassignDonation', original.id, later, original.revision, at + 460000);
+      await donations.getByRole('button', { name: 'Сохранить привязку', exact: true }).click();
+      await donations.getByRole('button', { name: 'Связан: Later', exact: true }).waitFor();
+      await donations.getByRole('alert').filter({ hasText: 'Привязка уже изменилась' }).waitFor();
+      assert.equal((await app.db.call('donation', original.id)).personId, later);
+      assert.equal(await donations.getByRole('button', { name: 'Сохранить привязку', exact: true }).isDisabled(), true);
+      await donations.getByRole('button', { name: 'Отмена', exact: true }).click();
+      await donations.getByRole('button', { name: 'Привязать к человеку' }).click();
+      await donations.getByRole('button', { name: /Viewer.*1 сообщ/ }).click();
       await donations.getByRole('button', { name: 'Сохранить привязку', exact: true }).click();
       await donations.getByRole('button', { name: 'Связан: Viewer', exact: true }).waitFor();
       assert.equal((await app.db.call('donations', viewer)).total, 1);

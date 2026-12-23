@@ -61,11 +61,55 @@ test(
       });
       await setFilter(page, 'Категория Twitch', '509658');
       await waiting;
+      const previousReport = page.getByRole('status').filter({ hasText: 'Показан предыдущий отчёт:' });
+      assert.match(
+        await previousReport.allTextContents().then((rows) => rows.join(' ')),
+        /Все категории/,
+        'the last good aggregate must not be presented as the selected IRL category',
+      );
       assert.equal(await page.locator('.activity-clock .clock-plot').isVisible(), true);
       assert.equal(await page.locator('.time-patterns .pattern-bars').isVisible(), true);
       assert.equal(await page.locator('.donation-patterns .bars').isVisible(), true);
+      // Interacting with the previous chart during a pending switch must persist its real scope,
+      // not write the response into the still-unconfirmed category's offline slot.
+      await clockSettings(page);
+      const breakdown = page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === '/api/v1/analytics/clock-summary' &&
+          new URL(r.url()).searchParams.get('clockDay') === 'weekends' &&
+          r.ok(),
+      );
+      await page.locator('.activity-clock').getByLabel('Дни недели').selectOption('weekends');
+      assert.equal(new URL((await breakdown).url()).searchParams.get('category'), '');
+      const storedCategory = await page.waitForFunction(async () => {
+        const keys = await new Promise((resolve, reject) => {
+          const db = indexedDB.open('stream-panel-viewed-data');
+          db.onerror = () => reject(db.error);
+          db.onsuccess = () => {
+            const tx = db.result.transaction('responses');
+            const read = tx.objectStore('responses').getAllKeys();
+            tx.oncomplete = () => {
+              db.result.close();
+              resolve(read.result);
+            };
+            tx.onerror = () => {
+              db.result.close();
+              reject(tx.error);
+            };
+          };
+        });
+        for (const [, , key] of keys) {
+          if (!key.startsWith('report-page:')) continue;
+          const [scope, endpoint, params] = JSON.parse(key.slice('report-page:'.length));
+          if (endpoint === 'analytics/clock-summary' && params.clockDay === 'weekends')
+            return { category: JSON.parse(scope)[6] };
+        }
+      });
+      assert.deepEqual(await storedCategory.jsonValue(), { category: '' });
+      await page.locator('.activity-clock').getByLabel('Дни недели').selectOption('all');
       release();
       await page.locator('.donation-patterns header').getByText('0 донатов', { exact: true }).waitFor();
+      assert.equal(await previousReport.count(), 0);
       await page.unroute('**/api/v1/analytics?*');
       let unfiltered;
       do {
@@ -187,8 +231,23 @@ test(
       );
       await setFilter(page, 'Категория Twitch', '509658');
       await page.getByRole('alert').filter({ hasText: 'Сервер вернул данные для других фильтров' }).waitFor();
-      assert.equal(await page.locator('.activity-clock .clock-plot').isVisible(), true);
+      // IRL already had a valid snapshot; it is still IRL after a malformed refresh.
+      await page.locator('.donation-patterns header').getByText('0 донатов', { exact: true }).waitFor();
+      assert.equal(await previousReport.count(), 0);
+      await setFilter(page, 'Площадка', 'twitch');
+      await page.getByRole('alert').filter({ hasText: 'Сервер вернул данные для других фильтров' }).waitFor();
+      assert.match(
+        await previousReport.innerText(),
+        /IRL · Все площадки/,
+        'a failed cold scope identifies the previous figures',
+      );
       await page.unroute('**/api/v1/analytics?*');
+      await page.getByRole('button', { name: 'Повторить загрузку отчёта', exact: true }).click();
+      await page.waitForFunction(
+        () => !document.querySelector('.notice.error') && !document.querySelector('.notice[role="status"]'),
+      );
+      await setFilter(page, 'Площадка', 'all');
+      assert.equal(await page.locator('.activity-clock .clock-plot').isVisible(), true);
       await setFilter(page, 'Категория Twitch', 'talk');
       await page.locator('.donation-patterns header').getByText('2 донатов', { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Категория Twitch').inputValue(), 'talk');

@@ -39,6 +39,7 @@ export const storeOperations = {
   removePendingDonation: 'maintenance',
   ingestLiveDonation: 'write',
   sessions: 'cached',
+  sessionHistoryPage: 'cached',
   compareSessions: 'cached',
   sessionCalendar: 'cached',
   matchingStream: 'read',

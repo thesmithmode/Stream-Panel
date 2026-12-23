@@ -33,10 +33,24 @@ test(
       await page.getByRole('button', { name: 'Объединить выбранные', exact: true }).click();
       await page.getByRole('dialog').getByRole('button', { name: 'Отмена', exact: true }).click();
       assert.equal((await app.db.call('sessions')).length, 2);
+      // Closing the confirmation is not acknowledgement of the write or the following list refresh.
+      const { promise: mergeMayFinish, resolve: releaseMerge } = Promise.withResolvers();
+      await page.route('**/sessions/merge', async (route) => {
+        await mergeMayFinish;
+        await route.continue();
+      });
       await page.getByRole('button', { name: 'Объединить выбранные', exact: true }).click();
+      const mergeStarted = page.waitForRequest((request) => request.url().endsWith('/sessions/merge'));
       await acceptConfirmation(page, 'Объединить');
-      await page.locator('.stream-actions summary').first().click();
-      await page.getByRole('button', { name: 'Разъединить', exact: true }).waitFor();
+      try {
+        await mergeStarted;
+        assert.equal(await page.locator('[data-session-id]').count(), 2);
+      } finally {
+        releaseMerge();
+      }
+      const merged = page.locator('[data-session-id]').filter({ has: page.getByText('· 2 части', { exact: true }) });
+      await merged.locator('.stream-actions summary').click();
+      await merged.getByRole('button', { name: 'Разъединить', exact: true }).waitFor();
       assert.equal((await app.db.call('sessions')).length, 1);
       for (const width of [390, 1280]) {
         await page.setViewportSize({ width, height: 844 });

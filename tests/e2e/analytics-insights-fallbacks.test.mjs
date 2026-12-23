@@ -88,3 +88,56 @@ test(
     }
   },
 );
+
+test(
+  'expanded analytics findings survive a real refresh of the same report, not a change of filters',
+  { timeout: 60000 },
+  async () => {
+    const a = await application();
+    let browser,
+      version = 1;
+    try {
+      await seed(a);
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      page.setDefaultTimeout(6000);
+      await page.route('**/api/v1/analytics?*', async (route) => {
+        const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+        const data = await response.json();
+        if (!data.preparing)
+          data.insights = Array.from({ length: version === 1 ? 5 : 6 }, (_, i) => ({
+            id: 'finding-' + i,
+            kind: 'returning_audience',
+            group: 'people',
+            title: 'Вывод ' + (i + 1),
+            detail: 'Версия ' + version,
+            action: '',
+            basis: '',
+            sampleSize: 2,
+            evidence: [],
+          }));
+        await route.fulfill({ response, headers: { ...response.headers(), etag: '' }, json: data });
+      });
+      await goto(page, a.bootstrap());
+      await navigate(page, 'Аналитика');
+      const findings = page.getByRole('region', { name: 'Инсайты' });
+      await findings.getByRole('button', { name: 'Показать все (5)' }).click();
+      await findings.getByRole('heading', { name: 'Вывод 5' }).waitFor();
+      version = 2;
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('sp:data-refresh', { detail: { force: true } })));
+      await findings.getByText('Версия 2', { exact: true }).first().waitFor();
+      assert.equal(
+        await findings.locator('article').count(),
+        6,
+        'refresh must not hide an expanded list or newest findings',
+      );
+      await page.getByRole('button', { name: '7 дней', exact: true }).click();
+      await findings.getByRole('button', { name: 'Показать все (6)' }).waitFor();
+      assert.equal(await findings.locator('article').count(), 3, 'a different reporting period starts collapsed');
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await a.close();
+    }
+  },
+);

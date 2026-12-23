@@ -70,6 +70,33 @@ test('failed start is reported and retried after backoff', async () => {
   controller.stop();
 });
 
+test('clock corrections neither postpone nor skip collector startup backoff', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 22, 12) });
+  let elapsed = 500,
+    calls = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const controller = createCollectorStartup({
+    isMaintenance: async () => false,
+    start: async () => {
+      if (++calls < 3) throw Error('temporary storage outage');
+      return [];
+    },
+  });
+  await controller.attempt();
+  t.mock.timers.setTime(Date.now() + 3_600_000);
+  elapsed += 1_999;
+  await controller.attempt();
+  assert.equal(calls, 1, 'forward correction does not prematurely hammer a failing store');
+  elapsed++;
+  await controller.attempt();
+  assert.equal(calls, 2);
+  t.mock.timers.setTime(Date.now() - 7_200_000);
+  elapsed += 4_000;
+  await controller.attempt();
+  assert.equal(controller.started, true, 'a corrected server clock does not leave all providers offline for hours');
+  await controller.stop();
+});
+
 test('shutdown during startup stops recovery handles and blocks future starts', async () => {
   let release!: (stops: Array<() => void>) => void;
   let starts = 0;

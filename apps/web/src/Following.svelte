@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { latestRequest } from './latest-request';
   import { api, date, readWithPreview } from './api';
   import { ConnectionError } from './request';
@@ -22,7 +23,9 @@
   } = $props();
   let loaded = $state<any>(null),
     error = $state(''),
+    loadFailed = $state(false),
     limit = $state(10);
+  let retry: () => void = () => {};
   const data = $derived(report ?? loaded);
   const changes = $derived(
     [
@@ -36,7 +39,12 @@
   const followingHelp =
     'Follow Twitch и публичные подписки YouTube. Отписка Twitch обнаруживается полным опросом: указано время обнаружения. YouTube скрывает частные подписки, поэтому отсутствие в ответе не считается отпиской. История хранится с подключения панели.';
   const platform = (source: string) => (source === 'twitch' ? 'Twitch' : 'YouTube');
+  let lookupGeneration = 0;
+  onDestroy(() => lookupGeneration++);
   async function openFollower(follower: any) {
+    const ticket = ++lookupGeneration,
+      origin = location.href;
+    const current = () => ticket === lookupGeneration && location.href === origin;
     try {
       const personId =
         follower.personId ??
@@ -47,9 +55,9 @@
             externalId: follower.externalId,
           })
         ).personId;
-      onPerson(personId);
+      if (current()) onPerson(personId);
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
+      if (current()) error = failure instanceof Error ? failure.message : String(failure);
     }
   }
   const eventDate = (at: number) =>
@@ -62,6 +70,7 @@
   const time = (at: number) =>
     new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' }).format(at);
   $effect(() => {
+    loadFailed = false;
     if (report !== undefined) {
       error = '';
       limit = 10;
@@ -79,6 +88,7 @@
     limit = 10;
     const apply = (result: unknown) => {
       loaded = result;
+      loadFailed = false;
       error = '';
     };
     const load = () => {
@@ -93,10 +103,14 @@
           ),
         apply,
         (failure) => {
-          if (!(failure instanceof ConnectionError)) error = failure.message;
+          if (loaded === null || !(failure instanceof ConnectionError)) {
+            loadFailed = true;
+            error = failure instanceof ConnectionError ? 'Не удалось загрузить историю подписок.' : failure.message;
+          }
         },
       );
     };
+    retry = load;
     load();
     window.addEventListener('sp:data-refresh', load);
     return () => {
@@ -119,7 +133,8 @@
         ></header
       >{/if}
     {#if error}<p class="muted" role="status">{error}</p>{/if}
-    {#if data === null}<p class="muted">Загружаем подписки…</p>{:else}<div class="follow-summary">
+    {#if loadFailed}<button class="outline small" onclick={() => retry()}>Повторить загрузку подписок</button>{/if}
+    {#if data === null}{#if !loadFailed}<p class="muted">Загружаем подписки…</p>{/if}{:else}<div class="follow-summary">
         <p class="small muted history-caption"
           >Сначала новые · время МСК · показано {Math.min(limit, changes.length)} из {changes.length}</p
         >

@@ -101,3 +101,153 @@ test('person notes support mobile CRUD and return 409 without losing a stale dra
     await app.close();
   }
 });
+
+test('an old initial read cannot erase a note just saved on a phone', { timeout: 45000 }, async () => {
+  const app = await application();
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let browser;
+  try {
+    await seed(app);
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(7000);
+    let first;
+    const finished = Promise.withResolvers();
+    for (const event of ['requestfinished', 'requestfailed'])
+      page.on(event, (r) => {
+        if (r === first) finished.resolve();
+      });
+    await page.route('**/api/v1/persons/*/notes', async (route) => {
+      if (first || route.request().method() !== 'GET') return route.continue();
+      first = route.request();
+      const snapshot = await route.fetch();
+      assert.deepEqual(await snapshot.json(), []);
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response: snapshot });
+    });
+    await goto(page, app.bootstrap());
+    await page.getByRole('button', { name: 'Люди', exact: true }).click();
+    await page.locator('.person-row').filter({ hasText: 'Тестовый зритель' }).click();
+    await page.getByRole('tab', { name: 'Заметки', exact: true }).click();
+    await captured.promise;
+    const notes = page.getByRole('region', { name: 'Заметки о человеке' });
+    await notes.getByLabel('Новая заметка').fill('Заметка из этой сессии');
+    await notes.getByRole('button', { name: 'Добавить заметку' }).click();
+    const saved = notes.getByText('Заметка из этой сессии', { exact: true });
+    await saved.waitFor();
+    release.resolve();
+    await finished.promise;
+    await page.waitForFunction(
+      () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(true)))),
+    );
+    assert.equal(await saved.count(), 1, 'older snapshot must not replace the saved list');
+    await saveCoverage(page);
+  } finally {
+    release.resolve();
+    await browser?.close();
+    await app.close();
+  }
+});
+
+test(
+  'conflicting edits show the current text and a deleted note can be recovered without losing another draft',
+  { timeout: 45000 },
+  async () => {
+    const app = await application();
+    let browser;
+    try {
+      await seed(app);
+      const person = (await app.db.call('persons')).find((p) => p.display_name === 'Тестовый зритель');
+      const original = await app.db.call('createPersonNote', person.id, 'Начальный текст');
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
+      page.setDefaultTimeout(4500);
+      await goto(page, app.bootstrap());
+      await page.getByRole('button', { name: 'Люди', exact: true }).click();
+      await page.locator('.person-row').filter({ hasText: 'Тестовый зритель' }).click();
+      await page.getByRole('tab', { name: 'Заметки', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Заметки о человеке' });
+      await panel.getByLabel('Новая заметка').fill('Отдельный черновик');
+      await panel.getByRole('button', { name: 'Редактировать заметку' }).click();
+      await panel.getByLabel('Текст заметки').fill('Мои правки');
+      await app.db.call('updatePersonNote', person.id, original.id, 'Свежий текст из другого окна', 0);
+      await panel.getByRole('button', { name: 'Сохранить заметку', exact: true }).click();
+      await panel.getByRole('alert').filter({ hasText: 'другом окне' }).waitFor();
+      await panel.getByText('Свежий текст из другого окна', { exact: true }).waitFor();
+      assert.equal(await panel.getByLabel('Текст заметки').inputValue(), 'Мои правки');
+      assert.equal((await app.db.call('personNotes', person.id))[0].body, 'Свежий текст из другого окна');
+      await panel.getByRole('button', { name: 'Заменить актуальную моим текстом' }).click();
+      await panel.locator('.note-body').filter({ hasText: 'Мои правки' }).waitFor();
+      await panel.getByRole('button', { name: 'Редактировать заметку' }).click();
+      await panel.getByLabel('Текст заметки').fill('Восстановленный текст');
+      await app.db.call('deletePersonNote', person.id, original.id, 2);
+      await panel.getByRole('button', { name: 'Сохранить заметку', exact: true }).click();
+      await panel.getByRole('alert').filter({ hasText: 'удалена' }).waitFor();
+      assert.equal(await panel.getByLabel('Текст удалённой заметки').inputValue(), 'Восстановленный текст');
+      assert.deepEqual(await app.db.call('personNotes', person.id), []);
+      await assertUiLayout(page);
+      await panel.getByRole('button', { name: 'Сохранить как новую заметку' }).click();
+      await panel.locator('.note-body').filter({ hasText: 'Восстановленный текст' }).waitFor();
+      assert.equal(await panel.getByLabel('Новая заметка').inputValue(), 'Отдельный черновик');
+      const rows = await app.db.call('personNotes', person.id);
+      assert.equal(rows.length, 1);
+      assert.notEqual(rows[0].id, original.id);
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await app.close();
+    }
+  },
+);
+
+test('a deleted cached note keeps its draft when the first response arrives', { timeout: 45000 }, async () => {
+  const app = await application();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let browser;
+  try {
+    await seed(app);
+    const person = (await app.db.call('persons')).find((p) => p.display_name === 'Тестовый зритель');
+    const original = await app.db.call('createPersonNote', person.id, 'Исходная заметка');
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(7000);
+    await goto(page, app.bootstrap());
+    await page.getByRole('button', { name: 'Люди', exact: true }).click();
+    await page.locator('.person-row').filter({ hasText: person.display_name }).click();
+    const notes = () => page.getByRole('tab', { name: 'Заметки', exact: true }).click();
+    await notes();
+    await page.getByText('Исходная заметка', { exact: true }).waitFor();
+    await page.getByRole('tab', { name: 'Активность', exact: true }).click();
+    await app.db.call('deletePersonNote', person.id, original.id, 0);
+    await page.route('**/api/v1/persons/*/notes', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      held.resolve();
+      await release.promise;
+      await route.continue();
+    });
+    await notes();
+    await held.promise;
+    const panel = page.getByRole('region', { name: 'Заметки о человеке' });
+    await panel.getByRole('button', { name: 'Редактировать заметку' }).click();
+    await panel.getByLabel('Текст заметки').fill('Черновик из кеша');
+    const response = page.waitForResponse((r) => r.url().endsWith('/notes') && r.request().method() === 'GET');
+    release.resolve();
+    assert.deepEqual(await (await response).json(), []);
+    await panel.getByRole('button', { name: 'Сохранить как новую заметку' }).waitFor();
+    assert.equal(await panel.getByLabel('Текст удалённой заметки').inputValue(), 'Черновик из кеша');
+    await panel.getByRole('button', { name: 'Сохранить как новую заметку' }).click();
+    await panel.getByText('Черновик из кеша', { exact: true }).waitFor();
+    const rows = await app.db.call('personNotes', person.id);
+    assert.equal(rows.length, 1);
+    assert.notEqual(rows[0].id, original.id);
+    assert.equal(rows[0].body, 'Черновик из кеша');
+    await saveCoverage(page);
+  } finally {
+    release.resolve();
+    await browser?.close();
+    await app.close();
+  }
+});

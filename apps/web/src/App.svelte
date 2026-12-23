@@ -91,12 +91,22 @@
   });
   let changes = $state<Changes | null>(null);
   const accessibleProfile = (next: Profile): Profile => (allowedProfiles.includes(next) ? next : allowedProfiles[0]!);
-  let sessionPage = $state(0);
+  let sessionPage = $state(0),
+    historyHasMore = $state(false);
+  type HistoryResult = { items: Session[]; hasMore: boolean } | Session[];
+  function applySessions(value: HistoryResult) {
+    // Older daemons can ignore pageInfo; continue to accept their plain array.
+    sessions = Array.isArray(value) ? value : value.items;
+    historyHasMore = Array.isArray(value) ? value.length >= 100 : value.hasMore;
+  }
   let historyMode = $state<HistoryMode>('tiles');
   let calendarDay = $state(moscowDay(Date.now()));
   let calendarDays = $state<CalendarDay[] | null>(null);
   let historyPending = $state(false);
   let historyError = $state(false);
+  let secondPageMissing = $state(false);
+  let preferActiveMonthEpoch = -1;
+  let calendarDayChosen = false;
   const calendarMonth = $derived(calendarDay.slice(0, 7));
   const inCalendar = () => tab === 'sessions' && historyMode === 'calendar';
   let selectedSessions = $state<Pick<Session, 'id' | 'ended_at_ms' | 'kind'>[]>([]);
@@ -148,6 +158,7 @@
     const retainedHistory = keepHistoryMounted && scopeReady;
     if (!keepHistoryMounted) scopeMount++;
     historyError = false;
+    secondPageMissing = false;
     historyPending = tab === 'sessions';
     if (!keepHistoryMounted) calendarDays = null;
     changes = null;
@@ -158,6 +169,7 @@
     }
     if (resetPage) sessionPage = 0;
     sessions = [];
+    historyHasMore = false;
     refreshTask?.controller.abort();
     busy = false;
     scopeReady = false;
@@ -166,7 +178,7 @@
     const cachedStatus = cache.status(profile);
     status = cachedStatus?.value ?? null;
     if (saved) {
-      ({ changes, sessions, summary, calendarDays } = saved);
+      ({ changes, sessions, summary, calendarDays, historyHasMore } = saved);
       historyPending = false;
       scopeReady = true;
     } else if (tab === 'sessions') {
@@ -183,23 +195,40 @@
     const account = user ? JSON.stringify([user.accountProfile, user.username]) : 'standalone';
     authorizeViewedData(account, user?.allowedProfiles ?? [profile]);
   }
+  function historyQuery() {
+    const q = new URLSearchParams();
+    if (sessionPage) q.set('offset', String(sessionPage * 100));
+    if (inCalendar()) q.set('day', calendarDay);
+    q.set('pageInfo', '1');
+    return q;
+  }
   async function restoreViewedScreen(stillPending: () => boolean) {
-    const current = epoch;
+    const current = epoch,
+      requestedProfile = profile;
     if ((tab === 'sessions' && !comparison.length) || tab === 'stream') {
-      const session = new URLSearchParams();
+      const session = tab === 'sessions' ? historyQuery() : new URLSearchParams();
       if (tab === 'stream' && sessionFilter) session.set('session', sessionFilter);
-      if (tab === 'sessions' && sessionPage) session.set('offset', String(sessionPage * 100));
-      if (inCalendar()) session.set('day', calendarDay);
+      const legacy = new URLSearchParams(session);
+      legacy.delete('pageInfo');
+      const readSessions = async () => {
+        const entry = await readViewed<HistoryResult>(
+          requestedProfile,
+          session.size ? 'sessions?' + session : 'sessions',
+        );
+        // An upgrade should not discard the last verified list while offline.
+        if (entry || !session.has('pageInfo') || current !== epoch || !stillPending()) return entry;
+        return readViewed<Session[]>(requestedProfile, legacy.size ? 'sessions?' + legacy : 'sessions');
+      };
       const summaryQuery = new URLSearchParams(session);
       summaryQuery.set('compact', '1');
       const [savedSessions, savedSummary, savedCalendar] = await Promise.all([
-        readViewed<Session[]>(profile, session.size ? 'sessions?' + session : 'sessions'),
+        readSessions(),
         tab === 'stream' ? readViewed<Summary>(profile, 'summary?' + summaryQuery) : undefined,
         inCalendar() ? readViewed<CalendarDay[]>(profile, 'sessions/calendar?month=' + calendarMonth) : undefined,
       ]);
       if (current !== epoch || !stillPending()) return;
       if (savedSessions && (tab !== 'stream' || savedSummary) && (!inCalendar() || savedCalendar)) {
-        sessions = savedSessions.value;
+        applySessions(savedSessions.value);
         if (savedSummary) summary = savedSummary.value;
         if (savedCalendar) calendarDays = savedCalendar.value;
         // A persisted preview has no validated server revision.
@@ -227,6 +256,9 @@
     const today = moscowDay(Date.now());
     calendarDay =
       !denied && route.month ? (route.day ?? (route.month === today.slice(0, 7) ? today : route.month + '-01')) : today;
+    calendarDayChosen = !denied && !!route.day;
+    preferActiveMonthEpoch =
+      !denied && historyMode === 'calendar' && !calendarDayChosen && !route.compare?.length ? epoch : -1;
     setProfile(selected);
     profile = selected;
     clearScope(false);
@@ -356,7 +388,8 @@
           screenVersion(tab as View, sessionFilter, previous, peoplePeriod) !==
             screenVersion(tab as View, sessionFilter, next, peoplePeriod);
       const connectionsChanged =
-        cache.needsStatus(profile, next, Date.now()) || (!previous && (tab === 'settings' || tab === 'connections'));
+        cache.needsStatus(profile, next, performance.now()) ||
+        (!previous && (tab === 'settings' || tab === 'connections'));
       const subscribersChanged =
         !previous ||
         previous.versions.subscribers !== next.versions.subscribers ||
@@ -374,15 +407,16 @@
             .filter(([key]) =>
               key === 'status'
                 ? connectionsChanged || fresh || !!initialStatus
-                : changed || fresh || !scopeReady || (history && (historyPending || historyError)),
+                : changed ||
+                  fresh ||
+                  !scopeReady ||
+                  (history &&
+                    (historyPending || historyError || secondPageMissing || preferActiveMonthEpoch === current)),
             )
             .map(async ([key, path]) => {
               if (history && (key === 'sessions' || key === 'calendar')) {
-                const q = new URLSearchParams();
-                if (sessionPage) q.set('offset', String(sessionPage * 100));
-                if (calendar) q.set('day', calendarDay);
-                const target = key === 'sessions' && q.size ? `sessions?${q}` : path;
-                const result = await screenData<Session[] | CalendarDay[]>(
+                const target = key === 'sessions' ? `sessions?${historyQuery()}` : path;
+                const result = await screenData<HistoryResult | CalendarDay[]>(
                   target,
                   historyDomain,
                   controller.signal,
@@ -391,7 +425,7 @@
                     if (current !== epoch) return;
                     if (key === 'calendar') calendarDays = cached as CalendarDay[];
                     else {
-                      sessions = cached as Session[];
+                      applySessions(cached as HistoryResult);
                       historyPending = false;
                     }
                   },
@@ -414,14 +448,36 @@
         authorizeCache();
       }
       if (status) status = { ...status, sync: next.sync, twitchIntervalTime: next.twitchIntervalTime };
-      cache.updateStatus(profile, next, status, values.status ? Date.now() : undefined);
+      cache.updateStatus(profile, next, status, values.status ? performance.now() : undefined);
       changes = next;
       outdated = isOutdatedRelease(next.release);
-      sessions = values.sessions ?? sessions;
+      if (values.sessions) applySessions(values.sessions);
       if (calendar && values.calendar) calendarDays = values.calendar;
       if (history && values.sessions !== undefined) {
         historyPending = false;
+        if (values.sessions) secondPageMissing = false;
         historyError = values.sessions === null || (calendar && values.calendar === null);
+      }
+      // An unscoped calendar entry or a newly chosen month asks for actual sessions. Explicit
+      // day links, clicks and Back must retain the selected day even if it is empty.
+      if (preferActiveMonthEpoch === current && calendar && Array.isArray(values.calendar)) {
+        preferActiveMonthEpoch = -1;
+        const latest = (values.calendar as CalendarDay[]).at(-1)?.day;
+        if (latest && latest !== calendarDay) {
+          calendarDay = latest;
+          sessionPage = 0;
+          loadHistoryScope(true, true);
+          return;
+        }
+      }
+      if (history && sessionPage > 0 && values.sessions && !sessions.length && !historyError) {
+        // A deletion or old deep link can put the selection past the end. Jump once, not page by page.
+        const emptyPage = sessionPage;
+        sessionPage = 0;
+        loadHistoryScope(true, true);
+        // Keep the first-page preview, but never offer a page we just confirmed is empty.
+        secondPageMissing = emptyPage === 1;
+        return;
       }
       if (history && selectedSessions.length && values.sessions) {
         selectedSessions = selectedSessions.map((item) => {
@@ -437,7 +493,13 @@
       if (!historyError) {
         lastSuccessfulRefresh = Date.now();
         if (!comparison.length)
-          cache.save(screenScope(), getDataRevision(profile), { changes: next, sessions, summary, calendarDays });
+          cache.save(screenScope(), getDataRevision(profile), {
+            changes: next,
+            sessions,
+            summary,
+            calendarDays,
+            historyHasMore,
+          });
       }
       if (changed || fresh)
         window.dispatchEvent(
@@ -488,6 +550,7 @@
     if (next === 'sessions') {
       historyMode = 'tiles';
       calendarDay = moscowDay(Date.now());
+      calendarDayChosen = false;
     }
     tab = next;
     personId = person;
@@ -510,14 +573,25 @@
     if (calendarChanged) {
       sessionPage = 0;
       loadHistoryScope();
+      if (mode === 'calendar' && !calendarDayChosen) preferActiveMonthEpoch = epoch;
     } else saveRoute();
   }
+  function setCalendarMonth(month: string) {
+    setCalendarDay(month + '-01');
+    preferActiveMonthEpoch = epoch;
+  }
   function setCalendarDay(day: string) {
+    calendarDayChosen = true;
+    preferActiveMonthEpoch = -1;
     if (day === calendarDay) return;
     const keepMonth = day.startsWith(calendarMonth + '-');
     calendarDay = day;
     sessionPage = 0;
     loadHistoryScope(keepMonth);
+  }
+  function openStream(id: string) {
+    sessionFilter = id;
+    navigate('stream');
   }
   function openPerson(id: string) {
     const origin =
@@ -652,7 +726,7 @@
     let alive = true,
       initializing = false,
       pendingInitialization = false,
-      lastRefresh = Date.now();
+      lastRefresh = performance.now();
     const update = () => {
       if (!alive || !autoRefresh || busy || initializing || document.hidden || !navigator.onLine) return;
       if (!authorized) {
@@ -666,8 +740,11 @@
       });
     };
     const timer = setInterval(() => {
-      if (Date.now() - lastRefresh >= refreshInterval(refreshSeconds, tab as View, sessionFilter, changes) * 1000) {
-        lastRefresh = Date.now();
+      // Scheduling uses elapsed time. Human-facing timestamps still use the wall
+      // clock, but resetting it must not silence collection/backup health updates.
+      const now = performance.now();
+      if (now - lastRefresh >= refreshInterval(refreshSeconds, tab as View, sessionFilter, changes) * 1000) {
+        lastRefresh = now;
         update();
       }
     }, 1000);
@@ -1040,10 +1117,7 @@
               donationConnection={status.donationalerts?.state}
               section={routeSection}
               onSection={sectionChanged}
-              onStream={(id) => {
-                sessionFilter = id;
-                navigate('stream');
-              }}
+              onStream={openStream}
               session={sessions.find((s) => s.id === sessionFilter)}
               {summary}
               {sessionFilter}
@@ -1063,12 +1137,10 @@
               {profile}
               defaultTimezone={status.config.analyticsSettings?.timezone ?? 'Europe/Moscow'}
               onPerson={openPerson}
-              onStream={(id) => {
-                sessionFilter = id;
-                navigate('stream');
-              }}
+              onStream={openStream}
             />
           {:else if tab === 'donations'}<StreamDonations
+              onStream={openStream}
               connection={status.donationalerts?.state}
               onPerson={openPerson}
               changed={() => refresh(true)}
@@ -1090,6 +1162,7 @@
             />
           {:else if tab === 'connections'}<Connections {status} onChange={() => refresh(true)} />
           {:else if tab === 'people'}<People
+              onStream={openStream}
               includeBots={status?.config?.analyticsSettings?.includeBots ?? false}
               period={peoplePeriod}
               initialId={personId}
@@ -1122,6 +1195,7 @@
               bind:selected={selectedSessions}
               {busy}
               page={sessionPage}
+              hasMore={historyHasMore && !secondPageMissing}
               mode={historyMode}
               {calendarDay}
               {calendarDays}
@@ -1129,6 +1203,7 @@
               failed={historyError}
               onmode={setHistoryMode}
               onday={setCalendarDay}
+              onmonth={setCalendarMonth}
               onretry={() => void action(async () => {})}
               onpage={(page) => {
                 sessionPage = page;

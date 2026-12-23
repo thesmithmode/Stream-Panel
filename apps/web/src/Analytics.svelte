@@ -38,7 +38,7 @@
     onStream: (id: string) => void;
   } = $props();
   let filtersOpen = $state(false),
-    comparisonsOpen = $state(false);
+    comparisonsOpen = $state(history.state?.retentionOrigin?.profile === getProfile());
   let view = $state(analyticsView(null));
   const localInput = (at: number) => {
     const d = new Date(at);
@@ -53,6 +53,7 @@
     liveEnd = $state(true),
     data = $state.raw<any>(null),
     error = $state(''),
+    reportFailed = $state(false),
     busy = $state(false);
   let heatCurrency = $state('RUB');
   let heatCalculation = $state('average'),
@@ -71,7 +72,10 @@
     ]),
   );
   let loadedScope = $state(''),
-    loadedPanel = $state('');
+    loadedPanel = $state(''),
+    loadedRolling = $state(false);
+  const displayedTimezone = $derived(data?.filters?.timezone ?? timezone);
+  const previousSelection = $derived(!!data && loadedPanel === section && loadedScope !== reportScope);
   let refreshController: AbortController | undefined;
   let requestId = 0,
     mounted = $state(false);
@@ -80,6 +84,7 @@
     void filters;
     if (!mounted) return;
     busy = true;
+    reportFailed = false;
     error = '';
     const controller = new AbortController();
     let cancelled = false;
@@ -128,7 +133,7 @@
     endpoint = 'analytics',
     filters = data?.filters,
     preview?: (value: any) => void,
-    scope = reportScope,
+    scope = loadedScope,
     requestedProfile = profile,
   ) {
     if (!filters) throw new Error('Отчёт ещё не загружен');
@@ -175,21 +180,21 @@
   }
   const streamsLoader = $derived.by(() => {
     const filters = data?.filters,
-      scope = reportScope,
+      scope = loadedScope,
       requestedProfile = profile;
     return (params: Record<string, string | number>, signal: AbortSignal, preview?: (value: any) => void) =>
       reportPage({ panel: 'dynamics', ...params }, signal, 'analytics', filters, preview, scope, requestedProfile);
   });
   const visitorLoader = $derived.by(() => {
     const filters = data?.filters,
-      scope = reportScope,
+      scope = loadedScope,
       requestedProfile = profile;
     return (params: Record<string, string | number>, signal: AbortSignal, preview?: (value: any) => void) =>
       reportPage(params, signal, 'analytics/clock', filters, preview, scope, requestedProfile);
   });
   const clockLoader = $derived.by(() => {
     const filters = data?.filters,
-      scope = reportScope,
+      scope = loadedScope,
       requestedProfile = profile;
     return (params: Record<string, string | number>, signal: AbortSignal, preview?: (value: any) => void) =>
       reportPage(params, signal, 'analytics/clock-summary', filters, preview, scope, requestedProfile);
@@ -302,6 +307,24 @@
       .filter((c: any) => c.id)
       .sort((a: any, b: any) => a.name.localeCompare(b.name, 'ru')),
   );
+  function describeReport() {
+    const filters = data?.filters;
+    if (!filters) return 'ранее загруженные данные';
+    const range =
+      loadedRolling && !filters.fromMs
+        ? 'Всё время'
+        : new Intl.DateTimeFormat('ru-RU', {
+            timeZone: displayedTimezone,
+            dateStyle: 'short',
+            timeStyle: 'short',
+          }).formatRange(filters.fromMs, filters.toMs);
+    const category = filters.category
+      ? (categoryOptions.find((entry: any) => entry.id === filters.category)?.name ?? filters.category)
+      : 'Все категории';
+    const source =
+      filters.source === 'twitch' ? 'Twitch / DA' : filters.source === 'youtube' ? 'YouTube' : 'Все площадки';
+    return [category, source, range, displayedTimezone === 'Europe/Moscow' ? 'МСК' : displayedTimezone].join(' · ');
+  }
   function preset(days: number | 'all') {
     period = days;
     liveEnd = true;
@@ -316,6 +339,7 @@
     const scope = reportScope,
       id = ++requestId;
     busy = true;
+    reportFailed = false;
     error = '';
 
     const fromMs = new Date(from).getTime(),
@@ -338,18 +362,23 @@
         sort = view.sort,
         core = false;
       const audienceQuery = JSON.stringify([scope, offset, term, sort, core]);
-      const panel = section;
+      const panel = section,
+        rolling = liveEnd && period !== 'custom';
+      const applyScope = () => {
+        loadedPanel = panel;
+        loadedScope = scope;
+        loadedRolling = rolling;
+        loadedAudienceQuery = audienceQuery;
+      };
       const q = summaryQuery(fromMs, toMs, source, category, timezone, view.resolution, sort);
       q.set('panel', panel);
       q.set('attendanceOnly', '1');
-      if (liveEnd && period !== 'custom') q.set('_period', String(period));
+      if (rolling) q.set('_period', String(period));
       const cached = cachedAnalytics(profile, q);
       const showCached = (value: typeof data) => {
         if (!value || id !== requestId || signal?.aborted) return;
         data = value;
-        loadedPanel = panel;
-        loadedScope = scope;
-        loadedAudienceQuery = audienceQuery;
+        applyScope();
       };
       if (cached) showCached(cached);
       else
@@ -365,15 +394,14 @@
             result.filters.timezone !== timezone)
         )
           throw new Error('Сервер вернул данные для других фильтров. Повторите обновление.');
-        loadedPanel = panel;
-        loadedScope = scope;
-        loadedAudienceQuery = audienceQuery;
+        applyScope();
         if (JSON.stringify([scope, audienceOffset, search, view.sort, view.coreOnly]) === audienceQuery)
           pagedAudience = null;
         if (!sameResponse(data, result)) data = mergeResponseBlocks(data, result);
       }
     } catch (e) {
       if (id === requestId && !signal?.aborted) {
+        reportFailed = true;
         error = (e as Error).message;
       }
     } finally {
@@ -469,7 +497,8 @@
         : 'YouTube'}{#if period === 'custom'}
       · Свой период{/if}</p
   >{/if}
-{#if data}
+{#if previousSelection}<p class="notice" role="status">Показан предыдущий отчёт: {describeReport()}.</p>{/if}
+{#if data && loadedPanel === section}
   <div class="analytics-kpis"
     ><div><strong>{data.summary?.streams ?? 0}</strong><span>Эфиров</span></div>{#if data.donationTiming}<div
         ><strong
@@ -566,7 +595,10 @@
   </div></Sheet
 >
 {#if busy && (!data || loadedPanel !== section)}<p class="small muted" role="status">Обновляем аналитику…</p>{/if}
-{#if error}<p class="notice error" role="alert">{error}</p>{/if}
+{#if error}<div class="notice error" role="alert"
+    >{error}{#if reportFailed}
+      <button class="outline" onclick={() => void refresh(true)}>Повторить загрузку отчёта</button>{/if}</div
+  >{/if}
 <div
   id="analytics-tabpanel"
   role="tabpanel"
@@ -584,23 +616,23 @@
             streams={data.streamComparison ?? []}
             range={data.streamRange}
             loadStreams={streamsLoader}
-            {timezone}
+            timezone={displayedTimezone}
             {onStream}
           />
           <SubscriberGrowth
             {profile}
-            {timezone}
-            liveEnd={liveEnd && period !== 'custom'}
+            timezone={displayedTimezone}
+            liveEnd={loadedRolling}
             from={data.filters?.fromMs ?? 0}
             to={data.filters?.toMs ?? Date.now()}
             {onStream}
           />
         </div>
-        <Insights report={data} loading={busy && !data} {onPerson} {onStream} />
+        <Insights reportScope={loadedScope} report={data} loading={busy && !data} {onPerson} {onStream} />
         <details class="section-disclosure retention-disclosure" bind:open={comparisonsOpen}
           ><summary>Возвращаемость по эфирам</summary>{#if comparisonsOpen}<ComparisonCharts
-              scope={reportScope}
-              {timezone}
+              scope={loadedScope}
+              timezone={displayedTimezone}
               {onStream}
               showGrowth={false}
               streams={data.streamComparison ?? []}
@@ -663,7 +695,7 @@
           >{/if}
 
         {#if view.trend}<ActivityClock
-            scope={reportScope}
+            scope={loadedScope}
             visitorRevision={data.clockRevision}
             rows={data.activityClock ?? []}
             windows={data.activityWindows ?? []}
@@ -675,7 +707,7 @@
             {onPerson}
             bind:metric={view.metric}
             bind:resolution={view.resolution}
-            {timezone}
+            timezone={displayedTimezone}
           />{/if}
 
         <div class="timing-grid">
@@ -781,7 +813,7 @@
               categories={data.categories ?? []}
               from={data.filters?.fromMs ?? 0}
               to={data.filters?.toMs ?? Date.now()}
-              {timezone}
+              timezone={displayedTimezone}
             />{/if}
         </div>{/if}
     </div>

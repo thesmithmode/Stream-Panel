@@ -209,3 +209,85 @@ test('a manual refresh while totals are loading reads the new revision once', { 
     await app.close();
   }
 });
+
+test(
+  'a donation opens its archived stream and Back restores the ledger page; a removed last page recovers',
+  { timeout: 60000 },
+  async () => {
+    const app = await application();
+    let browser;
+    try {
+      const start = Date.now() - 2 * 86400000;
+      const session = await app.db.call(
+        'observePlatformStream',
+        'twitch',
+        'owner',
+        'donation-link',
+        start,
+        start,
+        null,
+        'Архив доната',
+      );
+      await app.db.call('endSession', session, start + 600000);
+      const second = await app.db.call(
+        'observePlatformStream',
+        'twitch',
+        'owner',
+        'second',
+        start + 86400000,
+        start + 86400000,
+        null,
+        'Вторая часть',
+      );
+      await app.db.call('endSession', second, start + 86400000 + 600000);
+      for (let n = 0; n < 11; n++) {
+        const at = start + (n === 10 ? 86400000 : 0) + 1000 + n * 1000;
+        await app.db.call('ingest', {
+          source: 'donationalerts',
+          accountId: 'recipient',
+          externalId: 'archive-tip-' + n,
+          actor: null,
+          type: 'donation',
+          occurredAtMs: at,
+          receivedAtMs: at,
+          sourceTime: null,
+          timeQuality: 'provider',
+          transport: 'rest',
+          payload: { amountMinor: '100', currency: 'RUB', text: 'Донат архива ' + n },
+        });
+      }
+      await app.db.call('mergeSessions', [session, second]);
+      browser = await launchBrowser();
+      const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
+      page.setDefaultTimeout(6000);
+      await goto(page, app.bootstrap());
+      await navigate(page, 'Донаты');
+      const ledger = page.getByRole('region', { name: 'Все донаты' });
+      await ledger.getByRole('button', { name: 'Следующие', exact: true }).click();
+      await ledger.getByText('11–11 из 11', { exact: true }).waitFor();
+      const row = ledger.locator('article').filter({ hasText: 'Донат архива 0' }),
+        link = row.getByRole('link', { name: 'Открыть эфир доната' });
+      assert.deepEqual((await app.db.call('donations', undefined, 10, 10)).items[0].sessionIds, [session]);
+      await link.waitFor({ timeout: 2500 });
+      assert.equal(new URL(await link.getAttribute('href'), app.origin).searchParams.get('stream'), session);
+      assert.ok((await link.boundingBox()).height >= 44);
+      await link.click();
+      await page.waitForURL((u) => u.searchParams.get('view') === 'stream' && u.searchParams.get('stream') === session);
+      const scoped = page.getByRole('region', { name: 'Донаты стрима' });
+      await scoped.getByRole('button', { name: 'Следующие', exact: true }).click();
+      await scoped.getByText('11–11 из 11', { exact: true }).waitFor();
+      await app.db.call('unmergeSessions', session);
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('sp:data-refresh')));
+      await scoped.getByText('Донат архива 9', { exact: true }).waitFor();
+      assert.equal(await scoped.locator('article').count(), 10);
+      assert.equal(await scoped.getByText('Донатов в этом стриме пока нет.', { exact: true }).count(), 0);
+      await page.goBack();
+      await ledger.getByText('11–11 из 11', { exact: true }).waitFor();
+      await row.waitFor();
+      await saveCoverage(page);
+    } finally {
+      await browser?.close();
+      await app.close();
+    }
+  },
+);

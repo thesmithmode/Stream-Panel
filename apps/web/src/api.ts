@@ -53,6 +53,8 @@ export function setProfile(value: Parameters<typeof selection.set>[0]) {
   selection.set(value);
 }
 export const setCsrf = (value: string) => (csrf = value);
+// Both directions may copy and verify a large SQLite database before acknowledging.
+const backupDeadlineMs = 30 * 60_000;
 export async function importBackup(file: File, key: string) {
   if (file.size > 64 * 1024 * 1024 * 1024) throw new Error('BACKUP_SIZE_LIMIT');
   return requestJson('/api/v1/backups/restore', {
@@ -65,7 +67,7 @@ export async function importBackup(file: File, key: string) {
     },
     body: file,
     signal: new AbortController().signal,
-    timeoutMs: 30 * 60 * 1000,
+    timeoutMs: backupDeadlineMs,
   }).then((result) => {
     clearViewedData();
     return result;
@@ -150,6 +152,7 @@ export async function api<T = unknown>(
   const result = await requestJson<T>(`/api/v1/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     ...(path === 'donationalerts/rescan' ? { timeoutMs: 60000 } : {}),
+    ...(path === 'backup' && body !== undefined ? { timeoutMs: backupDeadlineMs } : {}),
     headers:
       body === undefined
         ? { 'X-Stream-Panel-Profile': profile, ...(retained ? { 'If-None-Match': retained.etag } : {}) }

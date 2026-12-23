@@ -23,8 +23,13 @@ export function saveNavigation(url: string, replace = false) {
     ...history.state,
     spNavigation: { depth: current.depth + (replace ? 0 : 1), scroll: window.scrollY },
   };
-  // The checked streams belong only to the history entry that opened a comparison.
+  // These values belong to the current history entry only.
   delete state.streamSelection;
+  delete state.retentionOrigin;
+  delete state.donationsOrigin;
+  delete state.archiveCursor;
+  delete state.comparisonCandidate;
+  delete state.viewerVisit;
   if (replace) history.replaceState(state, '', url);
   else history.pushState(state, '', url);
 }

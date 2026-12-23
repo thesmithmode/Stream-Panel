@@ -433,3 +433,138 @@ test('cloud budget preflight reclaims only already superseded points and preserv
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('cloud allocation validates usage and reserves only missing immutable objects', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-cloud-allocation-')),
+    service = join(dir, 'key'),
+    small = join(dir, 'small'),
+    large = join(dir, 'large'),
+    size = 3 * CLOUD_PART_SIZE + 1,
+    manifest = filename + '.manifest.json',
+    folder = filename + '.parts';
+  await writeFile(service, 'fixture');
+  await writeFile(small, 'small backup');
+  const sparse = await open(large, 'w');
+  await sparse.truncate(size);
+  await sparse.close();
+  const part = (index: number) => ({
+    name: String(index).padStart(4, '0') + '.part',
+    metadata: { size: index === 3 ? 1 : CLOUD_PART_SIZE },
+  });
+  const cases = [
+    ...[null, '', '  ', undefined, '12x', -1, 1.5].map((value) => ({
+      rows: [{ name: filename, metadata: { size: value } }],
+      parts: [],
+      source: small,
+      budget: 100,
+      error: /BACKUP_STORAGE_USAGE_UNAVAILABLE/,
+      posts: 0,
+    })),
+    {
+      rows: [{ name: filename, metadata: { size: 12 } }],
+      parts: [],
+      source: large,
+      budget: size * 2,
+      error: /BACKUP_UPLOAD_VERIFY_FAILED/,
+      posts: 0,
+    },
+    {
+      rows: [{ name: manifest, metadata: { size: 100 } }],
+      parts: [],
+      source: small,
+      budget: 1000,
+      error: /BACKUP_UPLOAD_VERIFY_FAILED/,
+      posts: 0,
+    },
+    {
+      rows: [{ name: filename, metadata: { size: 3 } }],
+      parts: [],
+      source: small,
+      budget: 1000,
+      error: /BACKUP_UPLOAD_VERIFY_FAILED/,
+      posts: 0,
+    },
+    {
+      rows: [{ name: folder }, { name: manifest, metadata: { size: 100 } }],
+      parts: [part(0), part(1), part(2)],
+      source: large,
+      budget: 3 * CLOUD_PART_SIZE + 100,
+      error: /BACKUP_CLOUD_BUDGET_EXCEEDED/,
+      posts: 0,
+    },
+    {
+      rows: [{ name: folder }],
+      parts: [part(0), part(1)],
+      source: large,
+      budget: size + 1024 * 1024,
+      error: /BACKUP_UPLOAD_FAILED/,
+      posts: 1,
+    },
+    {
+      rows: [{ name: folder }, { name: manifest, metadata: { size: 100 } }],
+      parts: [part(0), part(1), part(2), part(3)],
+      source: large,
+      budget: size + 100,
+      error: /BACKUP_UPLOAD_FAILED/,
+      posts: 1,
+    },
+  ];
+  try {
+    for (const scenario of cases) {
+      let posts = 0;
+      const request: typeof fetch = async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path.includes('/bucket/')) return Response.json({ public: false });
+        if (path.includes('/object/list/')) {
+          const prefix = JSON.parse(String(init?.body)).prefix;
+          return Response.json(prefix.endsWith('.parts') ? scenario.parts : scenario.rows);
+        }
+        if (init?.method === 'POST') posts++;
+        return Response.json({}, { status: 503 });
+      };
+      const cloud = new CloudBackup(
+        { url: 'https://fixture.supabase.co', serviceKeyFile: service, budgetBytes: scenario.budget },
+        request,
+      );
+      await assert.rejects(cloud.uploadFile(filename, scenario.source), scenario.error);
+      assert.equal(posts, scenario.posts);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('cloud allocation permits an exact immutable retry at the budget limit', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-cloud-exact-')),
+    service = join(dir, 'key'),
+    source = join(dir, 'source'),
+    data = 'small backup';
+  await writeFile(service, 'fixture');
+  await writeFile(source, data);
+  let posts = 0,
+    reads = 0;
+  const request: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.includes('/bucket/')) return Response.json({ public: false });
+    if (path.includes('/object/list/'))
+      return Response.json([{ name: filename, metadata: { size: String(data.length) } }]);
+    if (path.includes('/object/authenticated/')) {
+      reads++;
+      return new Response(data);
+    }
+    assert.equal(init?.method, 'POST');
+    posts++;
+    return Response.json({}, { status: 409 });
+  };
+  try {
+    const cloud = new CloudBackup(
+      { url: 'https://fixture.supabase.co', serviceKeyFile: service, budgetBytes: data.length },
+      request,
+    );
+    await cloud.uploadFile(filename, source);
+    assert.equal(posts, 1);
+    assert.equal(reads, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

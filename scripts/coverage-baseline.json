@@ -4296,6 +4296,48 @@
         "skipped": 0,
         "pct": 100
       }
+    },
+    "apps/web/src/EmptyCalendarMonth.svelte": {
+      "sourceSha": "86ad5638f9234ebb46c547f60997c7990f0d2a21",
+      "lines": {
+        "total": 40,
+        "covered": 40,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 17,
+        "covered": 17,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/web/src/person-option-labels.ts": {
+      "sourceSha": "97e68000dec2723413d5e8242a1fef8ef858cb26",
+      "lines": {
+        "total": 49,
+        "covered": 49,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 40,
+        "covered": 39,
+        "skipped": 0,
+        "pct": 97.5
+      },
+      "functions": {
+        "total": 2,
+        "covered": 2,
+        "skipped": 0,
+        "pct": 100
+      }
     }
   }
 }

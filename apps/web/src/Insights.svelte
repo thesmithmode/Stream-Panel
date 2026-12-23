@@ -9,6 +9,7 @@
   let {
     report,
     sessionId = '',
+    reportScope = '',
     refreshToken,
     loading = false,
     onPerson,
@@ -16,6 +17,7 @@
   }: {
     report?: any;
     sessionId?: string;
+    reportScope?: string;
     refreshToken?: unknown;
     loading?: boolean;
     onPerson: (id: string) => void;
@@ -35,7 +37,7 @@
     busy = $state(false),
     error = $state(''),
     group = $state('all'),
-    limit = $state(3),
+    allShown = $state(false),
     retry = $state(0);
   const data = $derived(report ?? local),
     cards = $derived(
@@ -48,8 +50,8 @@
   $effect(() => {
     void group;
     void sessionId;
-    void report;
-    limit = 3;
+    void reportScope;
+    allShown = false;
   });
   $effect(() => {
     if (group !== 'all' && cards.length && !cards.some((c) => c.group === group)) group = 'all';
@@ -169,11 +171,11 @@
                 >{/each}</div
             >{/if}
           <div class="insight-grid"
-            >{#each filtered.slice(0, limit) as card (card.id)}<article class="insight-card"
+            >{#each allShown ? filtered : filtered.slice(0, 3) as card (card.id)}<article class="insight-card"
                 ><h3>{card.title}</h3>{@render finding(card)}</article
               >{/each}</div
           >
-          {#if filtered.length > limit}<button class="outline more" onclick={() => (limit = filtered.length)}
+          {#if !allShown && filtered.length > 3}<button class="outline more" onclick={() => (allShown = true)}
               >Показать все ({filtered.length})</button
             >{/if}
         {/if}

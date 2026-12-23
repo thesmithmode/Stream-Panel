@@ -63,26 +63,31 @@ test('URL variants of one YouTube recording collapse while distinct recordings a
   const s = new StreamStore(':memory:');
   try {
     const id = s.observePlatformStream('twitch', 'owner', 'stream', 1000, 1000, null, 'Stream')!;
-    s.observePlatformStream('youtube', 'channel', 'one', 1000, 1100, 'https://youtube.com/watch?v=one', 'One');
+    s.observePlatformStream('youtube', 'channel', 'one', 1000, 1100, 'https://youtube.com/watch?v=z-first', 'One');
     s.observePlatformStream(
       'youtube',
       'channel',
       'two',
       1000,
       1200,
-      'https://www.youtube.com/watch?v=one&feature=share',
+      'https://www.youtube.com/watch?v=z-first&feature=share',
       'Same recording',
     );
     s.observePlatformStream(
       'youtube',
       'channel',
       'three',
-      1000,
+      1200,
       1300,
-      'https://www.youtube.com/watch?v=three',
+      'https://www.youtube.com/watch?v=a-second',
       'Another recording',
     );
-    assert.equal((s.sessions(id)[0]!.confirmedUrls as unknown[]).length, 2);
+    const links = s.sessions(id)[0]!.confirmedUrls as { platform: string; url: string }[];
+    assert.deepEqual(
+      links.map((link) => new URL(link.url).searchParams.get('v')),
+      ['z-first', 'a-second'],
+      'numbered recording parts follow the original broadcast starts, not URL order',
+    );
   } finally {
     s.close();
   }

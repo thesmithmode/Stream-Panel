@@ -81,10 +81,16 @@ test(
       assert.match(await chart.locator('.growth-selection').textContent(), /Средний онлайн: 0/);
       await chart.getByLabel('Источник динамики').selectOption('youtube');
       assert.equal(await chart.locator('.daily-bar').count(), 0);
+      assert.match(
+        await chart.locator('.growth-selection').textContent(),
+        /14\.09\.2026/,
+        'comparing platforms must keep the chosen day',
+      );
       assert.match(await chart.locator('svg g').first().getAttribute('aria-label'), /нет данных/);
       await chart.getByLabel('Показатель динамики').selectOption('active');
       assert.equal(await chart.locator('.daily-bar').count(), 55);
       assert.match(await chart.locator('.growth-selection').textContent(), /Сообщения в час: 60/);
+      assert.match(await chart.locator('.growth-selection').textContent(), /14\.09\.2026/);
       assert.equal(await chart.getByLabel('Источник динамики').count(), 0);
       await chart.getByLabel('Показатель динамики').selectOption('online');
       await chart.getByLabel('Источник динамики').selectOption('all');

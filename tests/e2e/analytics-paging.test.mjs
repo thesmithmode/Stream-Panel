@@ -133,16 +133,33 @@ test(
       assert.equal(clockRequests, 0, 'prepared column switches make no requests');
       page.off('request', countRequests);
       const fullReports = reportRequests.length;
-      let summaryFault = true;
-      await page.route('**/api/v1/analytics/clock-summary?*', (route) => {
+      let summaryFault = true,
+        failSummary;
+      const holdSummary = new Promise((resolve) => (failSummary = resolve));
+      await page.route('**/api/v1/analytics/clock-summary?*', async (route) => {
         if (summaryFault) {
           summaryFault = false;
+          await holdSummary;
           return route.fulfill({ status: 400, json: { error: 'SUMMARY_UNAVAILABLE' } });
         }
         return route.continue();
       });
       await clock.getByLabel('Шаг графика').selectOption('5');
+      await bars.first().click();
+      const interval = clock.getByRole('region', { name: 'Участники выбранного интервала' });
+      try {
+        assert.equal(
+          await interval.getByText('В этом интервале нет записанных эфиров.').count(),
+          0,
+          'unknown is not empty',
+        );
+        assert.match(await interval.innerText(), /Загружаем/);
+      } finally {
+        failSummary();
+      }
       await clock.getByRole('alert').filter({ hasText: 'SUMMARY_UNAVAILABLE' }).waitFor();
+      assert.equal(await interval.getByText('В этом интервале нет записанных эфиров.').count(), 0);
+      assert.match(await interval.innerText(), /нет подтверждённых данных/i);
       await clock.getByRole('button', { name: 'Повторить', exact: true }).click();
       await clock.getByRole('status').filter({ hasText: 'Загружаем детализацию' }).waitFor({ state: 'hidden' });
       await page.unroute('**/api/v1/analytics/clock-summary?*');
@@ -174,7 +191,11 @@ test(
       await clock.getByRole('button', { name: 'Следующие в интервале', exact: true }).click();
       await clock.getByRole('alert').filter({ hasText: 'CLOCK_UNAVAILABLE' }).waitFor();
       assert.equal(await clock.locator('.clock-plot').isVisible(), true);
+      assert.match(await clock.getByRole('alert').innerText(), /Показана страница 1/);
       await page.unroute('**/api/v1/analytics/clock?*');
+      await clock.getByRole('button', { name: 'Повторить загрузку участников', exact: true }).click();
+      await page.waitForFunction(() => document.querySelectorAll('.time-audience tbody tr').length === 25);
+      assert.equal(await clock.getByRole('alert').count(), 0);
       await clock.getByRole('button', { name: 'Предыдущие в интервале', exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll('.time-audience tbody tr').length === 100);
       let preparing = true;
@@ -235,6 +256,32 @@ test(
         await clock.scrollIntoViewIfNeeded();
         await page.screenshot({ path: join(process.env.STREAM_PANEL_QA_DIR, 'analytics-paging-320.png') });
       }
+      // The page read is authoritative even if the bin's older first page is still cached.
+      await clock.getByRole('button', { name: 'Предыдущие в интервале', exact: true }).click();
+      await page.waitForFunction(() => document.querySelectorAll('.time-audience tbody tr').length === 100);
+      let freshBatches = 0;
+      await page.route('**/api/v1/analytics/clock?*', async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.get('clockOffset') === '100')
+          return route.fulfill({ json: { clockVisitors: { offset: 100, limit: 100, total: 70, items: [] } } });
+        if (params.get('clockBatch') === '1') {
+          const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+          const result = await response.json();
+          for (const bin of result.clockPages ?? [])
+            if (bin.page.total > 70) {
+              bin.page.total = 70;
+              bin.page.items = bin.page.items.slice(0, 70);
+            }
+          freshBatches++;
+          return route.fulfill({ response, headers: { ...response.headers(), etag: '' }, json: result });
+        }
+        return route.continue();
+      });
+      await clock.getByRole('button', { name: 'Следующие в интервале', exact: true }).click();
+      await clock.getByText('Участников: 70', { exact: true }).waitFor();
+      assert.equal(await clock.locator('tbody tr').count(), 70);
+      assert.ok(freshBatches > 0, 'retired cached first page must not bring back people who are no longer counted');
+      assert.equal(await clock.getByRole('button', { name: 'Следующие в интервале', exact: true }).count(), 0);
       assert.deepEqual(errors, []);
       assert.ok(page.url().startsWith(origin));
     } finally {

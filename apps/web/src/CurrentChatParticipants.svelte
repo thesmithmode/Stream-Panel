@@ -41,7 +41,9 @@
       }
     } catch (e) {
       if (id === generation && !controller.signal.aborted)
-        error = 'Не удалось обновить список. Показаны последние полученные данные.';
+        error = data
+          ? 'Не удалось обновить список. Показаны последние полученные данные.'
+          : 'Не удалось загрузить список зрителей.';
     }
   }
   $effect(() => {
@@ -60,6 +62,12 @@
     limit = 50;
   });
   onMount(() => {
+    // Relative labels describe the original observation even when network refresh is paused.
+    const advanceClock = () => {
+      if (!document.hidden) now = Date.now();
+    };
+    const timer = window.setInterval(advanceClock, 60000);
+    document.addEventListener('visibilitychange', advanceClock);
     const refresh = (event: Event) => {
       if (document.hidden || !navigator.onLine) return;
       const force = (event as CustomEvent).detail?.force;
@@ -70,6 +78,8 @@
     return () => {
       generation++;
       controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', advanceClock);
       window.removeEventListener('sp:data-refresh', refresh);
       window.removeEventListener('sp:clock-refresh', refresh);
     };
@@ -93,7 +103,7 @@
             'Только что',
             'только что',
           )}{:else if data?.twitchState === 'waiting'}Twitch · ожидаем первый замер{:else if data?.twitchState === 'inactive'}Twitch-эфир
-          не идёт{:else if !data}Загружаем список…{/if}</p
+          не идёт{:else if !data && !error}Загружаем список…{/if}</p
       ></div
     >
   </header>

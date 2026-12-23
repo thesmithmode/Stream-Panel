@@ -6,6 +6,13 @@ Cloud rotation preserves the latest recovery point and the archive being uploade
 even if a delayed retry places both outside the 30-day window. The verified archive
 remains downloadable after rotation. Later uploads can prune it under the usual rules.
 
+The allocation check accepts nonnegative safe integer byte counts as numbers or
+decimal digit strings. Missing, null, blank or malformed sizes stop the upload.
+Each stored part counts toward usage, including parts left by an interrupted
+upload. A retry reserves only missing parts and up to 1 MiB for a missing
+manifest. The same archive name cannot switch between direct and multipart
+storage. Existing objects still undergo byte verification on retry.
+
 Each installation has a persisted random identifier under `stream-panel/<installationId>` in the private Storage bucket. Restoring an archive to a new directory creates a new identifier; local machines cannot rotate server archives. Existing unscoped remote archives remain untouched.
 
 Pending uploads survive restart in atomic `backup-state.json`. Startup also recovers published archives whose queue registration was interrupted by a crash. Failed uploads retry after 1, 2, 4, 8, 16, 32, then 60 minutes, capped at one hour. Each scheduler tick uploads up to four oldest pending archives. Immutable duplicate uploads must pass a download/hash comparison. Superseded pending copies follow the same retention budget while seven latest recovery points are preserved. During a long outage, snapshot creation checks free space and fails visibly before exhausting the disk. Cloud errors and outstanding uploads are visible in the authenticated panel and Integrations.

@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { StreamComparisonItem, StreamComparisonResult } from '../../../packages/core/src/stream-comparison.js';
   import { money, num, pct } from './format';
+  import { getProfile } from './api';
+  import { routeUrl } from './route';
   import Icon from './Icon.svelte';
   import Help from './Help.svelte';
 
@@ -16,7 +18,7 @@
     onclose: () => void;
   } = $props();
 
-  let selectedId = $state('');
+  let selectedId = $state<string>(history.state?.comparisonCandidate ?? '');
   const items = $derived(data.items ?? []);
   const base = $derived(items[0]);
   const candidates = $derived(items.slice(1));
@@ -148,9 +150,19 @@
     !metric.noDelta &&
     !(metric.kind === 'money' && (base?.pendingDonations || 0) > 0) &&
     !(metric.kind === 'money' && item.pendingDonations > 0);
+  function selectCandidate(id: string) {
+    selectedId = id;
+    history.replaceState({ ...history.state, comparisonCandidate: id }, '');
+  }
   function setBase(item: StreamComparisonItem) {
-    selectedId = base!.id;
+    const previous = base!.id;
     onbase(item.id);
+    selectCandidate(previous);
+  }
+  function openStream(event: MouseEvent, id: string) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onopen(id);
   }
   let width = $state(0);
   const visible = $derived(width && width <= 740 ? [base!, selected!] : items);
@@ -193,7 +205,11 @@
   {#if items.length > 2}
     <label class="picker" for="comparison-stream"
       >Сравнить с
-      <select id="comparison-stream" bind:value={selectedId}>
+      <select
+        id="comparison-stream"
+        value={selectedId}
+        onchange={(event) => selectCandidate(event.currentTarget.value)}
+      >
         {#each candidates as item (item.id)}<option value={item.id}
             >{title(item)} · {date(item.startedAt)} · {clock.format(item.startedAt)}</option
           >{/each}
@@ -210,11 +226,13 @@
               <time datetime={new Date(item.startedAt).toISOString()}
                 >{date(item.startedAt)} <span>{clock.format(item.startedAt)}</span></time
               >
-              <button
+              <a
                 class="title"
+                href={routeUrl({ view: 'stream', session: item.id, person: '', profile: getProfile() })}
                 title={title(item)}
                 aria-label={`Открыть эфир «${title(item)}»`}
-                onclick={() => onopen(item.id)}><span>{title(item)}</span><Icon name="external" size={14} /></button
+                onclick={(event) => openStream(event, item.id)}
+                ><span>{title(item)}</span><Icon name="external" size={14} /></a
               >
               <small title={metadata(item)}>{metadata(item)}</small>
               {#if !i}<span class="base-label"><Icon name="check" size={14} />Базовый</span>
@@ -362,6 +380,8 @@
     text-overflow: ellipsis;
   }
   .title {
+    text-decoration: none;
+    border-radius: 6px;
     width: 100%;
     color: var(--text);
     justify-content: space-between;
@@ -369,7 +389,7 @@
     line-height: 1.3;
     text-align: left;
     font-weight: 650;
-    min-height: 42px;
+    min-height: 44px;
   }
   .title span {
     overflow: hidden;
@@ -516,7 +536,7 @@
     .title {
       font-size: 14px;
       gap: 3px;
-      min-height: 42px;
+      min-height: 44px;
     }
 
     .measure-row strong {
