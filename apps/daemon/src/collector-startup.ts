@@ -18,7 +18,8 @@ export async function runInitialCollectorAttempt(
 
 /** Serializes collector startup, retries failures, and owns recovery cleanup. */
 export function createCollectorStartup(options: CollectorStartupOptions) {
-  const now = options.now ?? Date.now;
+  // Retry delays measure elapsed time; platform event timestamps still use wall time.
+  const now = options.now ?? (() => performance.now());
   let starting: Promise<void> | undefined;
   let stopped = false;
   let started = false;

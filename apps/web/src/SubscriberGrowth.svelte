@@ -67,12 +67,15 @@
     const controller = (bandController = new AbortController()),
       requestScope = bandScope();
     const q = scope,
+      // Activity can advance even when neither channel gains subscribers. The
+      // live all-time window must not stop at the last subscriber read.
+      to = q.liveEnd && q.from === 0 ? Date.now() : Math.min(q.to, Date.now()),
       version = getServerRevision(profile, 'bands');
     try {
       const reports = await Promise.all(
         sources.map((source) =>
           api<View['twitch']>(
-            `analytics/subscriber-streams?${new URLSearchParams({ source, from: String(q.from), to: String(Math.min(q.to, Date.now())) })}`,
+            `analytics/subscriber-streams?${new URLSearchParams({ source, from: String(q.from), to: String(to) })}`,
             undefined,
             controller.signal,
             profile,
@@ -97,23 +100,28 @@
   }
 
   const view = $derived(data ?? { from, to, timezone });
+  const currentBands = $derived(bands?.scope === bandScope() ? bands : null);
+  const streamData = $derived({
+    twitch: currentBands?.twitch ?? data?.twitch.streams ?? [],
+    youtube: currentBands?.youtube ?? data?.youtube.streams ?? [],
+  });
+  const plotTo = $derived(currentBands?.to ?? data?.twitch.to ?? to);
   // The all-time window starts at the first known fact, rather than drawing decades of empty space.
   const plotFrom = $derived(
     view.from === 0
       ? sources.reduce(
           (first, source) =>
-            (data?.[source].streams ?? []).reduce(
+            streamData[source].reduce(
               (first, stream) => Math.min(first, stream.start),
-              Math.min(first, data?.[source].counts[0]?.at ?? view.to),
+              Math.min(first, data?.[source].counts[0]?.at ?? plotTo),
             ),
-          view.to,
+          plotTo,
         )
       : view.from,
   );
   const plotWidth = $derived(Math.max(280, width)),
     left = 38,
     right = 38;
-  const plotTo = $derived(bands?.scope === bandScope() ? bands.to : (data?.twitch.to ?? to));
   const x = (at: number) =>
     left +
     ((Math.max(plotFrom, Math.min(plotTo, at)) - plotFrom) / Math.max(1, plotTo - plotFrom)) *
@@ -154,14 +162,7 @@
   const publications = $derived(
     (data?.youtube.publications ?? []).filter((item) => subscriberValueAt(youtubePoints, item.publishedAt) !== null),
   );
-  const streams = $derived(
-    subscriberStreamBands(
-      bands?.scope === bandScope() ? bands.twitch : (data?.twitch.streams ?? []),
-      bands?.scope === bandScope() ? bands.youtube : (data?.youtube.streams ?? []),
-      plotFrom,
-      plotTo,
-    ),
-  );
+  const streams = $derived(subscriberStreamBands(streamData.twitch, streamData.youtube, plotFrom, plotTo));
   const dayFormat = $derived(dateTimeFormatter('ru-RU', { timeZone: view.timezone, day: '2-digit', month: '2-digit' })),
     hourFormat = $derived(dateTimeFormatter('ru-RU', { timeZone: view.timezone, hour: '2-digit', minute: '2-digit' }));
   const label = (at: number, date = false) => (date ? dayFormat : hourFormat).format(at);

@@ -29,6 +29,7 @@
     total = $state(0),
     offset = $state(0),
     busy = $state(false),
+    loadError = $state(''),
     error = $state(''),
     conflict = $state(false);
   let loaded = $state(false),
@@ -52,13 +53,14 @@
         }
       });
       if (ticket !== generation) return;
+      loadError = '';
       rows = result.items;
       total = result.total;
       loaded = true;
       loadedOffset = page;
       if (page >= total && page > 0) offset = Math.max(0, Math.floor(Math.max(0, total - 1) / 10) * 10);
     } catch (e) {
-      if (ticket === generation) error = (e as Error).message;
+      if (ticket === generation) loadError = (e as Error).message;
       throw e;
     } finally {
       if (ticket === generation) loading = false;
@@ -102,7 +104,13 @@
 </script>
 
 <section class="person-donations" aria-label="Донаты человека" aria-busy={loading}>
-  <h3>Донаты · {total}</h3>
+  <h3>Донаты{loaded ? ` · ${total}` : ''}</h3>
+  {#if loadError}
+    <p role="alert">{loadError}</p>
+    <button class="outline" disabled={loading || busy} onclick={() => void refresh().catch(() => {})}
+      >Повторить загрузку донатов</button
+    >
+  {/if}
   {#if error}<p role="alert">{error}</p>{/if}{#if conflict}<button
       class="outline"
       onclick={() => {
@@ -152,12 +160,12 @@
   {#if total > 10}<div class="pagination"
       ><button
         class="outline"
-        disabled={busy || loading || offset === 0}
-        onclick={() => (offset = Math.max(0, offset - 10))}>Предыдущие донаты</button
+        disabled={busy || loading || !!loadError || loadedOffset === 0}
+        onclick={() => (offset = Math.max(0, loadedOffset - 10))}>Предыдущие донаты</button
       ><span>{loadedOffset + 1}–{Math.min(loadedOffset + 10, total)} из {total}</span><button
         class="outline"
-        disabled={busy || loading || offset + 10 >= total}
-        onclick={() => (offset += 10)}>Следующие донаты</button
+        disabled={busy || loading || !!loadError || loadedOffset + 10 >= total}
+        onclick={() => (offset = loadedOffset + 10)}>Следующие донаты</button
       ></div
     >{/if}
 </section>

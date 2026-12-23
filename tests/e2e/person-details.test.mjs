@@ -126,12 +126,23 @@ test(
       );
       await tabs.getByRole('tab', { name: 'Донаты', exact: true }).click();
       await page.getByRole('alert').filter({ hasText: 'DONATIONS_UNAVAILABLE' }).waitFor();
-      await page.unroute('**/api/v1/donations?*');
-      await tabs.getByRole('tab', { name: 'Активность' }).click();
-      await tabs.getByRole('tab', { name: 'Донаты', exact: true }).click();
       const section = page.getByRole('region', { name: 'Донаты человека' });
+      assert.equal(await section.locator('h3').textContent(), 'Донаты', 'a failed first request is not zero donations');
+      await page.unroute('**/api/v1/donations?*');
+      await section.getByRole('button', { name: 'Повторить загрузку донатов' }).click();
       await section.getByText('1–10 из 12', { exact: true }).waitFor();
+      await section.getByRole('alert').waitFor({ state: 'detached' });
+      await page.route('**/api/v1/donations?*', (route) =>
+        new URL(route.request().url()).searchParams.get('offset') === '10'
+          ? route.fulfill({ status: 400, json: { error: 'DONATION_PAGE_UNAVAILABLE' } })
+          : route.continue(),
+      );
       await section.getByRole('button', { name: 'Следующие донаты' }).click();
+      await section.getByRole('alert').filter({ hasText: 'DONATION_PAGE_UNAVAILABLE' }).waitFor();
+      assert.equal(await section.locator('article').count(), 10, 'page failure keeps the displayed donations');
+      assert.equal(await section.getByText('1–10 из 12', { exact: true }).count(), 1);
+      await page.unroute('**/api/v1/donations?*');
+      await section.getByRole('button', { name: 'Повторить загрузку донатов' }).click();
       await section.getByText('11–12 из 12', { exact: true }).waitFor();
       assert.equal(await section.locator('article').count(), 2);
       await section.getByRole('button', { name: 'Предыдущие донаты' }).click();
@@ -193,8 +204,7 @@ test(
       await tabs.getByRole('tab', { name: 'Активность' }).click();
       await page.getByRole('alert').filter({ hasText: 'ACTIVITY_UNAVAILABLE' }).waitFor();
       await page.unroute('**/api/v1/persons/*/activity');
-      await tabs.getByRole('tab', { name: 'Донаты', exact: true }).click();
-      await tabs.getByRole('tab', { name: 'Активность' }).click();
+      await page.getByRole('button', { name: 'Повторить загрузку активности' }).click();
       await page.getByRole('heading', { name: 'Обычно в чате · МСК', exact: true }).waitFor();
       await app.db.call('ingest', {
         ...event,

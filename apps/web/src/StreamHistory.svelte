@@ -15,6 +15,7 @@
     selected = $bindable([]),
     busy = false,
     page,
+    hasMore,
     mode,
     calendarDay,
     calendarDays,
@@ -22,6 +23,7 @@
     failed,
     onmode,
     onday,
+    onmonth,
     onretry,
     onpage,
     onopen,
@@ -35,6 +37,7 @@
     selected?: Pick<Session, 'id' | 'kind' | 'ended_at_ms'>[];
     busy?: boolean;
     page: number;
+    hasMore: boolean;
     mode: HistoryMode;
     calendarDay: string;
     calendarDays: CalendarDay[] | null;
@@ -42,6 +45,7 @@
     failed: boolean;
     onmode: (mode: HistoryMode) => void;
     onday: (day: string) => void;
+    onmonth: (month: string) => void;
     onretry: () => void;
     onpage: (page: number) => void;
     onopen: (id: string) => void;
@@ -59,6 +63,13 @@
   const date = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit' });
   const clock = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
   const fullDate = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'long' });
+  type StreamLink = NonNullable<Session['confirmedUrls']>[number];
+  function linkLabel(links: StreamLink[], index: number) {
+    const platform = links[index]!.platform;
+    const name = platform === 'twitch' ? 'Twitch' : 'YouTube';
+    if (links.filter((link) => link.platform === platform).length < 2) return name;
+    return name + ' · часть ' + links.slice(0, index + 1).filter((link) => link.platform === platform).length;
+  }
   const metrics = ['Длительность', 'Средние зрители', 'Пик зрителей', 'Донаты', 'Сообщения'];
   let selecting = $state(false);
   const active = $derived(selected.some((s) => s.ended_at_ms === null));
@@ -100,8 +111,10 @@
     {/each}
   </div>
   {#if mode === 'calendar'}
-    <StreamCalendar day={calendarDay} counts={calendarDays} {onday} />
-    <h2 class="history-date">Эфиры за {fullDate.format(Date.parse(calendarDay + 'T00:00:00Z'))}</h2>
+    <StreamCalendar day={calendarDay} counts={calendarDays} {failed} {onday} {onmonth} {onopen} />
+    {#if calendarDays?.length || sessions.length}<h2 class="history-date"
+        >Эфиры за {fullDate.format(Date.parse(calendarDay + 'T00:00:00Z'))}</h2
+      >{/if}
   {/if}
   {#if choosing}<div class="selection-toolbar">
       <div class="picked">
@@ -145,7 +158,7 @@
       <button class="text-button" onclick={onretry} disabled={busy}>Повторить</button>
     </div>
   {/if}
-  {#if pending}<p class="empty-small" role="status">Загружаем эфиры…</p>{/if}
+  {#if pending && (mode !== 'calendar' || calendarDays)}<p class="empty-small" role="status">Загружаем эфиры…</p>{/if}
   {#if mode === 'list' && sessions.length}
     <div class="history-columns stream-line" aria-hidden="true">
       <span>Начало · МСК</span><span>Стрим</span><span class="wide">Площадки</span>
@@ -153,6 +166,13 @@
     </div>
   {/if}
   {#each sessions as session, index (session.id)}
+    {@const confirmed = (session.confirmedUrls ?? []).filter(validUrl)}
+    {@const recordings =
+      mode === 'calendar' && session.ended_at_ms !== null
+        ? confirmed.filter(
+            (entry) => entry.platform === 'youtube' || /^\/videos\/\d+\/?$/.test(new URL(entry.url).pathname),
+          )
+        : []}
     {@const durationMs = session.durationMs ?? (session.ended_at_ms ?? Date.now()) - session.started_at_ms}
     {@const platforms =
       session.platforms?.map((p) => (p === 'twitch' ? 'Twitch' : 'YouTube')).join(' · ') || 'Источник неизвестен'}
@@ -224,6 +244,13 @@
           {/if}
         {/if}</a
       >
+      {#if recordings.length}
+        <div class="calendar-recordings">
+          {#each recordings as entry, i}
+            <a href={entry.url} target="_blank" rel="noopener noreferrer">Запись · {linkLabel(recordings, i)}</a>
+          {/each}
+        </div>
+      {/if}
       {#if choosing && (session.kind === 'platform' || session.ended_at_ms !== null)}<label class="stream-selection"
           ><input
             type="checkbox"
@@ -237,21 +264,9 @@
         >{#snippet children(close)}
           {#if session.viewerPartial}<span class="small muted">Неполные данные площадок: сумма известных зрителей.</span
             >{/if}<span class="small muted">Донатов: {session.donationCount ?? 0}</span>
-          {#each (session.confirmedUrls ?? []).filter(validUrl) as entry, index}<a
-              href={entry.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              >{entry.platform === 'twitch' ? 'Twitch' : 'YouTube'}{(session.confirmedUrls ?? []).filter(
-                (e) => e.platform === entry.platform,
-              ).length > 1
-                ? ` · часть ${
-                    (session.confirmedUrls ?? [])
-                      .filter(validUrl)
-                      .slice(0, index + 1)
-                      .filter((e) => e.platform === entry.platform).length
-                  }`
-                : ''}</a
-            >{/each}
+          {#each confirmed as entry, index}
+            <a href={entry.url} target="_blank" rel="noopener noreferrer">{linkLabel(confirmed, index)}</a>
+          {/each}
           {#each session.breaks ?? [] as pause}<span class="small">Перерыв: {streamRange(pause.from, pause.to)}</span
             >{/each}
           {#if (session.memberIds?.length ?? 0) > 1}<button
@@ -273,20 +288,29 @@
       >
     </article>
   {:else}
-    {#if !pending && !failed}<div class="empty-small"
+    {#if !pending && !failed && (mode !== 'calendar' || calendarDays?.length)}<div class="empty-small"
         >{mode === 'calendar' ? 'В этот день стримов не было' : 'Стримов пока нет'}</div
       >{/if}
   {/each}
-  {#if !pending && !failed && (page > 0 || sessions.length >= 100)}<div class="history-pages"
+  {#if !pending && !failed && (page > 0 || hasMore)}<div class="history-pages"
       ><button class="outline" disabled={busy || page === 0} onclick={() => onpage(page - 1)}>Предыдущие</button><span
         >Страница {page + 1}</span
-      ><button class="outline" disabled={busy || sessions.length < 100} onclick={() => onpage(page + 1)}
-        >Следующие</button
-      ></div
+      ><button class="outline" disabled={busy || !hasMore} onclick={() => onpage(page + 1)}>Следующие</button></div
     >{/if}
 </section>
 
 <style>
+  .calendar-recordings {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+  .calendar-recordings a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    font-size: 14px;
+  }
   .stream-card:not(:has(details[open])) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 166px;

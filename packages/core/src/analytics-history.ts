@@ -262,7 +262,7 @@ export class AnalyticsHistory {
   private key(options: AnalyticsOptions, session: Session): string {
     const fields = {
       ...((options.regularThresholdPercent ?? 80) !== 80 ? { threshold: options.regularThresholdPercent } : {}),
-      format: 13,
+      format: 14, // Affected local-time buckets must not be served from old stream reports/folds.
       ...(options.membershipOnly ? { membershipOnly: true } : {}),
       members: session.members ?? null,
       from: Math.max(options.fromMs, session.started_at_ms),
@@ -912,7 +912,7 @@ export class AnalyticsHistory {
       createHash('sha256')
         .update(
           JSON.stringify([
-            9,
+            10, // Completed/historical replies include the clock and insight results.
             historical,
             Object.fromEntries(
               Object.entries({ ...canonical, toMs: live ? 'live' : canonical.toMs }).sort(([a], [b]) =>

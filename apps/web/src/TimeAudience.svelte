@@ -3,7 +3,7 @@
   import { timeAudience, clockLabel, type TimePerson, type Window, type TimeAudienceSummary } from './time-audience';
   import { platformClass } from './period';
   import Help from './Help.svelte';
-  import { ClockVisitors, type ClockVisitorLoader } from './clock-visitors';
+  import { ClockVisitors, type ClockVisitorLoader, type VisitorPage } from './clock-visitors';
   let {
     scope,
     revision,
@@ -13,6 +13,7 @@
     onPerson,
     summary = [],
     deferredSummary = false,
+    summaryState = 'ready',
     loadVisitors,
     day = 'all',
     resolution = 60,
@@ -25,6 +26,7 @@
     timezone?: string;
     summary?: TimeAudienceSummary[];
     deferredSummary?: boolean;
+    summaryState?: 'loading' | 'error' | 'ready';
     loadVisitors?: ClockVisitorLoader | undefined;
     onPerson: (id: string) => void;
     day?: string;
@@ -47,8 +49,10 @@
         }
       : undefined;
   });
-  let cache = $state<ClockVisitors | null>(null);
+  let cache = $state<ClockVisitors | null>(null),
+    cacheEpoch = $state(0);
   $effect(() => {
+    void cacheEpoch;
     void summary;
     void people;
     void scope;
@@ -66,7 +70,8 @@
     visitorPage = null;
   });
   let visitorOffset = $state(0),
-    visitorPage = $state<any>(null),
+    visitorPage = $state<VisitorPage | null>(null),
+    retry = $state(0),
     visitorBusy = $state(false),
     visitorError = $state('');
   $effect(() => {
@@ -77,6 +82,7 @@
     visitorOffset = 0;
   });
   $effect(() => {
+    void retry;
     const bucket = chosen,
       offset = visitorOffset,
       loader = cache;
@@ -90,7 +96,13 @@
         if (!controller.signal.aborted) visitorPage = page;
       })
       .then((page) => {
-        if (!controller.signal.aborted) visitorPage = page;
+        if (controller.signal.aborted) return;
+        if (offset > 0 && !page.items.length && page.total <= offset) {
+          // A fresh count overtook our loaded window. Historical first-page chunks are no longer valid.
+          visitorPage = null;
+          cacheEpoch++;
+          visitorOffset = Math.floor(Math.max(0, page.total - 1) / 100) * 100;
+        } else visitorPage = page;
       })
       .catch((e) => {
         if (!controller.signal.aborted) visitorError = e.message;
@@ -100,6 +112,7 @@
       });
     return () => controller.abort();
   });
+  const differentPage = $derived(visitorPage && visitorPage.offset !== visitorOffset);
   const averageLabel = (value: number | null) =>
     value === null ? 'нет данных' : value.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
   const byId = $derived(new Map(people.map((p) => [p.id, p])));
@@ -130,13 +143,21 @@
     >
     {#if chosen}<p class="slot-caption"
         ><strong
-          >{clockLabel(chosen.minute)}–{clockLabel(chosen.minute + resolution)} · {chosen.streams} стримов · активных участников
-          в среднем {averageLabel(chosen.averageAudience)}</strong
+          >{clockLabel(chosen.minute)}–{clockLabel(chosen.minute + resolution)} · Эфиров: {chosen.streams} · Активных участников
+          в среднем: {averageLabel(chosen.averageAudience)}</strong
         ></p
       >
-      <div class="table-wrap compact-data"
+      <div class="table-wrap compact-data" aria-busy={visitorBusy}
         ><table
-          ><thead><tr><th>Человек</th><th>Явка в это время</th><th>Посещено / шло эфиров</th></tr></thead><tbody
+          ><thead
+            ><tr
+              ><th scope="col">Человек</th><th scope="col">Явка</th><th
+                scope="col"
+                aria-label="Посещено эфиров / всего"
+                title="Посещено эфиров / всего">Эфиры</th
+              ></tr
+            ></thead
+          ><tbody
             >{#each visitors as v (v.person!.id)}<tr
                 ><td
                   ><button
@@ -148,21 +169,32 @@
           ></table
         ></div
       >
-      {#if visitorBusy && !visitors.length}<p class="empty-small" role="status">Загрузка участников…</p
-        >{:else if visitorError}<p class="empty-small" role="alert">{visitorError}</p>{:else if !visitors.length}<p
-          class="empty-small">Персональных сигналов в этом интервале нет.</p
-        >{/if}
-      {#if chosen.peopleDeferred && visitorPage}<div class="controls"
+      {#if visitorBusy && (!visitors.length || differentPage)}<p class="empty-small" role="status"
+          >Загрузка участников…</p
+        >{:else if visitorError}<div class="empty-small" role="alert"
+          >{visitorError}{#if differentPage && visitorPage}
+            Показана страница {Math.floor(visitorPage.offset / 100) + 1}.{/if}
+          <button class="outline" onclick={() => retry++}>Повторить загрузку участников</button></div
+        >{:else if !visitors.length}<p class="empty-small">Персональных сигналов в этом интервале нет.</p>{/if}
+      {#if chosen.peopleDeferred && visitorPage && visitorPage.total > visitorPage.limit}<div class="controls"
           ><button
             class="outline"
+            aria-label="Предыдущие в интервале"
             disabled={visitorBusy || visitorOffset === 0}
-            onclick={() => (visitorOffset = Math.max(0, visitorOffset - 100))}>Предыдущие в интервале</button
-          ><span>Страница {Math.floor(visitorPage.offset / 100) + 1} · {visitorPage.total} участников</span><button
+            onclick={() => (visitorOffset = Math.max(0, visitorOffset - 100))}>Назад</button
+          ><span>Страница {Math.floor(visitorPage.offset / 100) + 1} · Участников: {visitorPage.total}</span><button
             class="outline"
-            disabled={visitorBusy || visitorOffset + 100 >= visitorPage.total}
-            onclick={() => (visitorOffset += 100)}>Следующие в интервале</button
+            aria-label="Следующие в интервале"
+            disabled={visitorBusy || !!visitorError || visitorOffset + 100 >= visitorPage.total}
+            onclick={() => (visitorOffset += 100)}>Дальше</button
           ></div
+        >{:else if chosen.peopleDeferred && visitorPage && visitorPage.total > 0}<p class="visitor-count"
+          >Участников: {visitorPage.total}</p
         >{/if}
+    {:else if summaryState === 'loading'}<p class="empty-small" role="status"
+        >Загружаем данные об эфирах в этом интервале…</p
+      >
+    {:else if summaryState === 'error'}<p class="empty-small">Нет подтверждённых данных об эфирах в этом интервале.</p>
     {:else}<p class="empty-small">В этом интервале нет записанных эфиров.</p>{/if}
   </section>
 {/if}
@@ -190,6 +222,52 @@
     flex-wrap: wrap;
     gap: 12px;
     padding: 16px 20px;
+  }
+  .visitor-count {
+    margin: 0;
+    padding: 8px 16px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .controls span {
+    font-size: 12px;
+    text-align: center;
+  }
+  @media (max-width: 480px) {
+    .controls {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 4px;
+      align-items: center;
+      padding: 8px;
+    }
+    .controls button {
+      min-height: 44px;
+      padding: 5px 9px;
+    }
+    .compact-data table {
+      table-layout: fixed;
+    }
+    .compact-data th,
+    .compact-data td {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      padding: 2px 8px;
+    }
+    .compact-data th {
+      padding-block: 7px;
+    }
+    .compact-data th:first-child {
+      width: 50%;
+    }
+    .compact-data th:not(:first-child),
+    .compact-data td:not(:first-child) {
+      text-align: right;
+    }
+    .compact-data td button {
+      min-height: 44px;
+      max-width: 100%;
+    }
   }
   .compact-data {
     max-height: 420px;

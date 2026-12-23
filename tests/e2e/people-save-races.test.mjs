@@ -24,7 +24,7 @@ test('rename completion preserves a tab the user selected while saving', { timeo
     });
     page.setDefaultTimeout(15000);
     await page.route(`**/api/v1/persons/${person.id}/rename`, async (route) => {
-      intercept();
+      intercept(route.request().postDataJSON());
       await waiting;
       await route.continue();
     });
@@ -34,7 +34,10 @@ test('rename completion preserves a tab the user selected while saving', { timeo
     await page.locator('.person-tab-wrap').getByRole('tab', { name: 'Аккаунты', exact: true }).click();
     await page.locator('.person-detail input').first().fill('Новое имя');
     await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
-    await blocked;
+    assert.deepEqual(await blocked, {
+      name: 'Новое имя',
+      revision: (await app.db.call('person', person.id, false)).revision,
+    });
     await page.locator('.person-tab-wrap').getByRole('tab', { name: 'Активность', exact: true }).click();
     const saved = page.waitForResponse((response) => response.url().includes(`/api/v1/persons/${person.id}/rename`));
     release();
@@ -49,6 +52,36 @@ test('rename completion preserves a tab the user selected while saving', { timeo
     await saveCoverage(page);
   } finally {
     release?.();
+    await browser?.close();
+    await app.close();
+  }
+});
+
+test('a concurrent rename keeps the mobile draft and the other window’s saved name', { timeout: 60000 }, async () => {
+  const app = await application();
+  let browser;
+  try {
+    await seed(app);
+    const [person] = await app.db.call('persons', '', false, 0);
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 414, height: 896 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(10000);
+    await goto(page, app.bootstrap());
+    await navigate(page, 'Люди');
+    await page.locator(`.person-row[data-person-id="${person.id}"]`).click();
+    await page.getByRole('tab', { name: 'Аккаунты', exact: true }).click();
+    const input = page.locator('.person-detail input').first();
+    await input.fill('Черновик');
+    await page.route(`**/api/v1/persons/${person.id}/rename`, async (route) => {
+      await app.db.call('renamePerson', person.id, 'Другое окно');
+      await route.continue();
+    });
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'Карточка изменилась' }).waitFor();
+    assert.equal(await input.inputValue(), 'Черновик');
+    assert.equal((await app.db.call('person', person.id, false)).display_name, 'Другое окно');
+    await saveCoverage(page);
+  } finally {
     await browser?.close();
     await app.close();
   }

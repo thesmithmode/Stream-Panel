@@ -130,7 +130,8 @@ test('large count labels fit beside the stream plot on a narrow phone', { timeou
     await page.route('**/api/v1/analytics**', async (route) => {
       const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } }),
         data = await response.json();
-      for (const point of data.timeline ?? []) {
+      for (const [i, point] of (data.timeline ?? []).entries()) {
+        point.at = Date.UTC(2026, 11, 20, 12, 14) + i * 60_000;
         point.viewers = 1000000;
         point.twitchViewers = 1000000;
       }
@@ -139,6 +140,17 @@ test('large count labels fit beside the stream plot on a narrow phone', { timeou
     await goto(page, app.bootstrap());
     await page.getByRole('button', { name: 'Стримы', exact: true }).click();
     await page.locator(`[data-session-id="${id}"] .stream-open`).click();
+    await page.getByRole('button', { name: '15 мин', exact: true }).click();
+    const first = page.locator('.series-panel .chart-bar .total-segment').first();
+    await first.waitFor();
+    assert.ok(
+      await first.evaluate((bar) => {
+        const value = bar.getBBox(),
+          clip = bar.ownerSVGElement.querySelector('clipPath rect').getBBox();
+        return value.height > 0 && Math.min(value.x + value.width, clip.x + clip.width) > Math.max(value.x, clip.x);
+      }),
+      'a measured first minute at :14 must remain visible even with a 15-minute bar',
+    );
     const labels = page.locator('.series-panel .count-axis-tick');
     await labels.last().waitFor();
     assert.match(await labels.last().textContent(), /1\s000\s000/);
@@ -192,8 +204,16 @@ test('long stream chart pages round-trip and expose minute help and keyboard det
     assert.match(await help.textContent(), /Столбец: 1 мин/);
     await page.keyboard.press('Escape');
     await help.waitFor({ state: 'hidden' });
+    const detail = page.getByRole('region', { name: 'Детали выбранного столбца' });
     await chart.locator('.chart-bar').first().press('Enter');
-    await page.getByRole('region', { name: 'Детали выбранного столбца' }).waitFor();
+    await detail.waitFor();
+    await earlier.click();
+    assert.equal(await detail.count(), 0, 'another page must not keep figures for a bar no longer visible');
+    await chart.locator('.chart-bar').last().press('Enter');
+    await detail.waitFor();
+    await later.click();
+    assert.equal(await detail.count(), 0);
+    assert.equal(await chart.locator('[aria-pressed="true"]').count(), 0);
     await saveCoverage(page);
   } finally {
     await browser?.close();

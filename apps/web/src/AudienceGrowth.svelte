@@ -29,7 +29,7 @@
   } = $props();
   let viewportWidth = $state(0);
   let availableWidth = $state(800),
-    selected = $state(-1),
+    selectedDate = $state<string | null>(null),
     page = $state(0),
     mode = $state<'all' | 'month' | 'week'>('all');
   let remote = $state.raw<StreamMetric[] | null>(null),
@@ -39,8 +39,13 @@
     new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format,
   );
   const lastDay = $derived(dateKey(end - 1));
+  const hasStreams = $derived((range?.total ?? streams.length) > 0);
+  // An all-time report with zero streams has first=from=0. That means
+  // no measured history, not a calendar window beginning in January 1970.
   const firstDay = $derived(
-    dateKey(Math.max(from, range?.first ?? streams.reduce((first, s) => Math.min(first, s.startedAt), end - 1))),
+    hasStreams
+      ? dateKey(Math.max(from, range?.first ?? streams.reduce((first, s) => Math.min(first, s.startedAt), end - 1)))
+      : lastDay,
   );
   const utcDay = (date: string) => Date.parse(`${date}T00:00:00Z`);
   const wholePeriod = $derived(mode === 'all');
@@ -113,8 +118,17 @@
   });
   $effect(() => {
     void keys;
-    selected = displayed.findLastIndex((row) => !!row.point);
+    selectedDate = null;
   });
+  // Substituting the platform or refreshing the measurements must not silently
+  // change which day's stream the viewer is comparing or about to open.
+  const selected = $derived.by(() => {
+    const explicit = selectedDate === null ? -1 : displayed.findIndex((row) => row.date === selectedDate);
+    return explicit >= 0 ? explicit : displayed.findLastIndex((row) => !!row.point);
+  });
+  function selectDay(index: number) {
+    selectedDate = displayed[index]!.date;
+  }
   // Keep the continuous calendar scale, but skip thousands of empty SVG
   // groups in sparse multi-year histories. Retain the original day indices.
   const marks = $derived(
@@ -178,7 +192,7 @@
         ></select
       >{/if}
   </div>
-  {#if !(range?.total ?? streams.length)}<p class="growth-caption muted">Нужны собранные эфиры.</p>{:else}
+  {#if !hasStreams}<p class="growth-caption muted">Нужны собранные эфиры.</p>{:else}
     <div class="growth-navigation"
       ><div class="growth-view" role="group" aria-label="Период графика"
         ><button
@@ -242,11 +256,11 @@
             data-missing={value(row) === null}
             aria-label={title(row)}
             aria-pressed={selected === i}
-            onclick={() => (selected = i)}
+            onclick={() => selectDay(i)}
             onkeydown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                selected = i;
+                selectDay(i);
               }
             }}
           >
@@ -293,7 +307,7 @@
               class="text-button"
               aria-label="Предыдущий день с эфиром"
               disabled={previous < 0}
-              onclick={() => (selected = previous)}><Icon name="back" size={18} /></button
+              onclick={() => selectDay(previous)}><Icon name="back" size={18} /></button
             >
           {/if}
           <strong>{fullDate(current.date)}</strong><span style:color>{label}: <b>{format(value(current))}</b></span>
@@ -302,7 +316,7 @@
               class="text-button"
               aria-label="Следующий день с эфиром"
               disabled={next < 0}
-              onclick={() => (selected = next)}><Icon name="arrow" size={18} /></button
+              onclick={() => selectDay(next)}><Icon name="arrow" size={18} /></button
             >
           {/if}
         </div>

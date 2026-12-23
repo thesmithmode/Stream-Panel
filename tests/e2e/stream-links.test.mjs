@@ -156,9 +156,9 @@ test(
         (await a.db.call('sessions')).some((s) => s.id === bothId),
         true,
       );
-      await page.route('**/api/v1/sessions', async (route) => {
+      await page.route('**/api/v1/sessions?pageInfo=1', async (route) => {
         const response = await route.fetch();
-        const rows = await response.json();
+        const { items: rows } = await response.json();
         await route.fulfill({
           response,
           json: rows.map(
@@ -204,14 +204,14 @@ test(
         null,
         'Очень длинное название стрима '.repeat(15),
       );
-      for (const video of ['one', 'two'])
+      for (const [index, video] of ['z-first', 'a-second'].entries())
         await app.db.call(
           'observePlatformStream',
           'youtube',
           'yt-owner',
           video,
-          at,
-          at,
+          at + index * 1000,
+          at + index * 1000,
           `https://youtube.com/watch?v=${video}`,
           'YouTube title',
         );
@@ -226,7 +226,14 @@ test(
         open = row.locator('.stream-open');
       await row.locator('.stream-actions summary').click();
       await row.getByRole('link', { name: 'YouTube · часть 1', exact: true }).waitFor();
-      await row.getByRole('link', { name: 'YouTube · часть 2', exact: true }).waitFor();
+      assert.equal(
+        await row.getByRole('link', { name: 'YouTube · часть 1', exact: true }).getAttribute('href'),
+        'https://youtube.com/watch?v=z-first',
+      );
+      assert.equal(
+        await row.getByRole('link', { name: 'YouTube · часть 2', exact: true }).getAttribute('href'),
+        'https://youtube.com/watch?v=a-second',
+      );
       for (const width of [1440, 1024, 820, 390]) {
         await page.setViewportSize({ width, height: 900 });
         await open.scrollIntoViewIfNeeded();

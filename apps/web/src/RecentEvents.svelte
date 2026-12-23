@@ -76,16 +76,22 @@
     'chat.clear': 'Очистка чата',
     'chat.clear_user_messages': 'Очистка сообщений пользователя',
   };
+  const archiveKey = $derived(JSON.stringify([getProfile(), sessionId, personId, messagesOnly]));
   $effect(() => {
-    void sessionId;
-    void personId;
-    void messagesOnly;
-    offset = 0;
+    const saved = history.state?.archiveCursor;
+    offset =
+      saved?.key === archiveKey && Number.isSafeInteger(saved.offset) && saved.offset >= 0 && saved.offset % limit === 0
+        ? saved.offset
+        : 0;
   });
+  function changePage(next: number) {
+    history.replaceState({ ...history.state, archiveCursor: { key: archiveKey, offset: next } }, '');
+    offset = next;
+  }
   $effect(() => {
     const q = new URLSearchParams({
       offset: String(offset),
-      limit: String(limit),
+      limit: String(limit + 1),
       ...(sessionId ? { session: sessionId } : {}),
       ...(personId ? { person: personId } : {}),
       ...(messagesOnly ? { messages: '1' } : {}),
@@ -112,7 +118,15 @@
     )
       .then((result) => {
         if (!controller.signal.aborted) {
-          if (!sameResponse(rows, result)) rows = result.filter((row) => isRecentEvent(row));
+          const recent = result.every((row) => isRecentEvent(row))
+            ? result
+            : result.filter((row) => isRecentEvent(row));
+          // Older rows may expire between visits. A missing tail page isn't an empty archive.
+          if (offset > 0 && recent.length === 0) {
+            changePage(0);
+            return;
+          }
+          if (!sameResponse(rows, recent)) rows = recent;
           loaded = true;
         }
       })
@@ -130,7 +144,7 @@
   <p class="small muted">7 дней · МСК · новые сверху</p>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if busy && !loaded}<p role="status">Загружаем…</p>{:else}
-    {#each rows as row, index (row.id)}
+    {#each rows.slice(0, limit) as row, index (row.id)}
       {#if index === 0 || calendar.format(row.at_ms) !== calendar.format(rows[index - 1]!.at_ms)}<h3 class="event-day"
           >{calendar.format(row.at_ms)}</h3
         >{/if}
@@ -186,11 +200,11 @@
     ><button
       class="outline small"
       disabled={busy || offset === 0}
-      onclick={() => (offset = Math.max(0, offset - limit))}>Предыдущие</button
+      onclick={() => changePage(Math.max(0, offset - limit))}>Предыдущие</button
     ><span class="small">Страница {offset / limit + 1}</span><button
       class="outline small"
-      disabled={busy || rows.length < limit}
-      onclick={() => (offset += limit)}>Следующие</button
+      disabled={busy || rows.length <= limit}
+      onclick={() => changePage(offset + limit)}>Следующие</button
     ><button class="outline small" disabled={busy} onclick={() => refresh++}>Обновить</button></div
   >
 </div>

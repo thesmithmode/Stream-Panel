@@ -217,6 +217,12 @@ test('hosted logins isolate two profiles and simultaneous writes; login, CSRF, o
       ).statusCode,
       403,
     );
+    const personUrl = `/api/v1/persons/${ea.personId}`;
+    const { revision } = (await h.app.inject({ url: personUrl, headers: a })).json();
+    const rename = () =>
+      h.app.inject({ method: 'POST', url: personUrl + '/rename', headers: a, payload: { name: 'Updated', revision } });
+    assert.equal((await rename()).statusCode, 200);
+    assert.equal((await rename()).statusCode, 409);
     const writes = await Promise.all(
       Array.from({ length: 10 }, (_, i) =>
         h.app.inject({

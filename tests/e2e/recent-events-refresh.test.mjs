@@ -55,6 +55,11 @@ for (const view of ['events', 'messages'])
         }
         const list = page.locator('.recent-events');
         await page.waitForFunction(() => document.querySelectorAll('.recent-events article').length === 50);
+        assert.equal(
+          await list.getByRole('button', { name: 'Следующие', exact: true }).isDisabled(),
+          true,
+          'exactly 50 events have no empty next page',
+        );
         const anchor = list.locator('article').nth(20);
         await anchor.scrollIntoViewIfNeeded();
         await anchor.evaluate((el) => {

@@ -325,6 +325,30 @@ test(
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
+      // A slow lookup must not yank the operator away after they deliberately switch tabs.
+      await goto(page, app.bootstrap());
+      await navigate(page, 'Стримы');
+      await page.locator(`[data-session-id="${id}"] .stream-open`).click();
+      const resolvePath = '**/followers/person';
+      const { promise: lookupStarted, resolve: started } = Promise.withResolvers();
+      const { promise: returnLookup, resolve: release } = Promise.withResolvers();
+      await page.route(resolvePath, async (route) => {
+        const response = await route.fetch();
+        started();
+        await returnLookup;
+        await route.fulfill({ response });
+      });
+      await page.getByRole('button', { name: 'youtube subscriber', exact: true }).click();
+      await lookupStarted;
+      try {
+        await navigate(page, 'Настройки');
+      } finally {
+        release();
+      }
+      // The route waiter alone fires before the app consumes JSON and applies navigation.
+      await page.waitForLoadState('networkidle');
+      assert.equal(new URL(page.url()).searchParams.get('view'), 'settings');
+      await page.unroute(resolvePath);
       for (const source of ['twitch', 'youtube']) {
         await goto(page, app.bootstrap());
         await page.getByRole('button', { name: 'Стримы', exact: true }).click();
@@ -344,3 +368,53 @@ test(
     }
   },
 );
+
+test('unavailable first subscriber read is not an empty stream and can be retried in place on mobile', async () => {
+  const app = await application();
+  let browser;
+  try {
+    const at = Date.now() - 600_000;
+    const id = await app.db.call(
+      'observePlatformStream',
+      'twitch',
+      'owner',
+      'follow-retry',
+      at,
+      at,
+      null,
+      'Test stream',
+    );
+    await app.db.call('followingSnapshot', 'twitch', 'owner', [], true, at, 0);
+    await app.db.call(
+      'followingSnapshot',
+      'twitch',
+      'owner',
+      [{ id: 'v', name: 'Настоящий подписчик', followedAtMs: at + 60_000 }],
+      false,
+      at + 120_000,
+      1,
+    );
+    await app.db.call('endSession', id, at + 180_000);
+    browser = await launchBrowser();
+    const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
+    const endpoint = '**/sessions/*/followers';
+    await page.route(endpoint, (route) => route.abort('failed'));
+    await goto(page, app.bootstrap());
+    await navigate(page, 'Стримы');
+    await page.locator(`[data-session-id="${id}"] .stream-open`).click();
+    const panel = page.getByRole('region', { name: 'Подписчики за стрим' });
+    const retry = panel.getByRole('button', { name: 'Повторить загрузку подписок' });
+    await retry.waitFor({ timeout: 7_000 });
+    assert.equal(await panel.getByText('Изменений подписок не зафиксировано.').count(), 0);
+    assert.equal(await panel.getByText('Загружаем подписки…').count(), 0);
+    await page.unroute(endpoint);
+    await retry.click();
+    await panel.getByRole('button', { name: 'Настоящий подписчик', exact: true }).waitFor();
+    assert.equal(await retry.count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get('stream'), id);
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});

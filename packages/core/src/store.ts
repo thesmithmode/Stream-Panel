@@ -126,6 +126,14 @@ export class StreamStore {
       range,
     );
   }
+  sessionHistoryPage(
+    offset: number,
+    limit: number,
+    excludedBotLogins: readonly string[] | false,
+    range?: { from: number; to: number },
+  ) {
+    return this.streams.historyPage(offset, limit, this.queries.botJson(excludedBotLogins), range);
+  }
   compareSessions(ids: string[], settings: ComparisonSettings = {}) {
     if (
       !Array.isArray(ids) ||
@@ -1417,10 +1425,11 @@ export class StreamStore {
       .immediate();
   }
 
-  renamePerson(id: string, name: string): void {
+  renamePerson(id: string, name: string, revision?: number): void {
     if (!name.trim() || name.length > 200) throw new Error('INVALID_NAME');
     this.db
       .transaction(() => {
+        if (revision !== undefined && this.personRevision(id) !== revision) throw new Error('REVISION_CONFLICT');
         if (
           !this.db.prepare('UPDATE persons SET display_name=?,revision=revision+1 WHERE id=?').run(name.trim(), id)
             .changes

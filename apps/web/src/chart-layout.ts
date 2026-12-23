@@ -5,6 +5,15 @@ export function chartPages<T extends { at: number }>(points: T[], resolutionMinu
     let start = end - 1;
     const earliest = points[start]!.at - 359 * 60000 * resolutionMinutes;
     while (start > 0 && end - start < 360 && points[start - 1]!.at >= earliest) start--;
+    // A page boundary inside a 5/15-minute bar would split its count while drill-down
+    // (correctly) includes all minutes from that same interval.
+    if (start > 0 && (resolutionMinutes === 5 || resolutionMinutes === 15)) {
+      const width = resolutionMinutes * 60_000;
+      const previous = Math.floor(points[start - 1]!.at / width);
+      let first = start;
+      while (first < end && Math.floor(points[first]!.at / width) === previous) first++;
+      if (first < end) start = first;
+    }
     pages.push(points.slice(start, end));
     end = start;
   }

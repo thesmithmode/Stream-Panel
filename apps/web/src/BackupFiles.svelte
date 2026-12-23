@@ -1,7 +1,8 @@
 <script lang="ts">
   import { api, date } from './api';
+  import { latestRequest } from './latest-request';
   import BackupRestore from './BackupRestore.svelte';
-  let { status }: { status: any } = $props();
+  let { status, revision }: { status: any; revision: number } = $props();
   type File = { filename: string; size: number; createdAt: number };
   let directory = $state(''),
     files = $state<File[]>([]),
@@ -16,29 +17,32 @@
         : value?.state === 'disabled'
           ? 'Не настроено'
           : 'Пока нет подтверждённой копии';
+  const listing = latestRequest();
+  const channelVersion = $derived(JSON.stringify([status.local?.lastSuccessAt, status.cloud?.state, revision]));
   $effect(() => {
-    const local = status.local?.lastSuccessAt,
-      cloud = status.cloud?.state;
-    void local;
-    void cloud;
+    channelVersion;
     void refresh();
+    return listing.cancel;
   });
   async function refresh() {
     busy = true;
     error = '';
-    try {
-      const data = await api<{ directory: string; files: File[]; configured?: boolean }>('backups');
-      configured = data.configured !== false;
-      directory = data.directory;
-      files = data.files;
-    } catch (e) {
-      error =
-        (e as Error).message === 'BACKUP_NOT_CONFIGURED'
-          ? 'Резервное копирование на сервере не настроено'
-          : (e as Error).message;
-    } finally {
-      busy = false;
-    }
+    await listing.run(
+      (signal) => api<{ directory: string; files: File[]; configured?: boolean }>('backups', undefined, signal),
+      (data) => {
+        configured = data.configured !== false;
+        directory = data.directory;
+        files = data.files;
+        busy = false;
+      },
+      (failure) => {
+        error =
+          failure.message === 'BACKUP_NOT_CONFIGURED'
+            ? 'Резервное копирование на сервере не настроено'
+            : failure.message;
+        busy = false;
+      },
+    );
   }
 </script>
 

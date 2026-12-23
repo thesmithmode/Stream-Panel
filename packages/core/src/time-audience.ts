@@ -1,4 +1,4 @@
-import { dateTimeFormatter } from './date-time-formatter.ts';
+import { dateTimeFormatter, localBucketEnd } from './date-time-formatter.ts';
 export interface Window {
   from: number;
   to: number;
@@ -86,16 +86,14 @@ export function timeAudience(
     }
     return value;
   }
+  const minuteAt = (at: number) => clock(at).minute;
   function visit(span: Window, fn: (bucket: TimeBucket, durationMs: number) => void) {
     for (let at = span.from; at < span.to;) {
       const local = clock(at),
         bucket = buckets.get(Math.floor(local.minute / step) * step);
       // Skip unselected hours without expanding the whole history minute by minute.
-      const jump =
-        hour !== null && Math.floor(local.minute / 60) !== hour
-          ? 60 - (local.minute % 60)
-          : step - (local.minute % step);
-      const end = Math.min(span.to, (Math.floor(at / 60000) + jump) * 60000);
+      const width = hour !== null && Math.floor(local.minute / 60) !== hour ? 60 : step;
+      const end = localBucketEnd(at, span.to, local.minute, width, minuteAt);
       if (bucket && matchesActivityDay(day, local.day)) fn(bucket, end - at);
       at = end;
     }

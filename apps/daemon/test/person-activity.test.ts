@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 test('person activity stays isolated, deduplicates overlapping observations and discards redundant reward events without computing unavailable balances', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-person-activity-'));
   const db = new StoreClient(join(dir, 'db.sqlite'));
-  const at = Date.UTC(2026, 9, 11, 12);
+  const at = Date.UTC(2026, 9, 11, 12, 14);
   try {
     const sid = await (db.call(
       'observePlatformStream',
@@ -64,6 +64,20 @@ test('person activity stays isolated, deduplicates overlapping observations and 
     assert.equal(result.visits.length, 1);
     assert.equal(result.visits[0].minutes, 2);
     assert.equal(result.hours[15].minutes, 2);
+    assert.equal(result.timezone, 'Europe/Moscow');
+    const local = await (db.call('personActivity', person.personId, 5, 'Asia/Yekaterinburg') as Promise<any>);
+    assert.equal(local.timezone, 'Asia/Yekaterinburg');
+    assert.equal(local.hours[17].minutes, 2);
+    assert.equal(local.hours[15].minutes, 0);
+    // UTC 12:14–12:16 crosses 18:00 in Kathmandu, not the next UTC hour.
+    const kathmandu = await (db.call('personActivity', person.personId, 5, 'Asia/Kathmandu') as Promise<any>);
+    assert.deepEqual(
+      kathmandu.hours.filter((h: { minutes: number }) => h.minutes),
+      [
+        { hour: 17, minutes: 1 },
+        { hour: 18, minutes: 1 },
+      ],
+    );
     assert.equal('rewards' in result, false);
     assert.equal('balance' in result, false);
     const yt = await (db.call(

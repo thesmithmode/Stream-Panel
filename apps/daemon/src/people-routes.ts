@@ -207,7 +207,13 @@ export function registerPeopleRoutes(
     return db.call('candidatePersons', String(person.display_name));
   });
   app.post('/api/v1/persons/:id/rename', async (request) => {
-    await db.call('renamePerson', string(object(request.params).id), string(object(request.body).name));
+    const b = object(request.body);
+    await db.call(
+      'renamePerson',
+      string(object(request.params).id),
+      string(b.name),
+      b.revision === undefined ? undefined : Number(b.revision),
+    );
     return { ok: true };
   });
   app.post('/api/v1/persons/merge', async (request) => {

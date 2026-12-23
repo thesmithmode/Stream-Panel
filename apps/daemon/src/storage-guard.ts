@@ -6,6 +6,7 @@ export const STORAGE_MIN_FREE_BYTES = 16 * 1024 * 1024;
 export class StorageGuard {
   private cleanupFailed = false;
   private checkedAt = 0;
+  private sampledAt = -Infinity;
   private freeBytes: number | null = null;
   private pending: Promise<void> | null = null;
   constructor(
@@ -14,7 +15,7 @@ export class StorageGuard {
       const info = await statfs(dirname(path));
       return info.bavail * info.bsize;
     },
-    private now: () => number = Date.now,
+    private elapsed: () => number = () => performance.now(),
     private cleanup: () => Promise<void> = async () => {},
   ) {}
   setCleanup(cleanup: () => Promise<void>) {
@@ -31,7 +32,8 @@ export class StorageGuard {
   }
   async check() {
     if (this.path === ':memory:') return;
-    if (this.freeBytes === null || this.now() - this.checkedAt >= 5000) {
+    // Expiry depends on elapsed time, not on corrections to the server wall clock.
+    if (this.freeBytes === null || this.elapsed() - this.sampledAt >= 5000) {
       if (!this.pending)
         this.pending = (async () => {
           let bytes = await this.free();
@@ -45,7 +47,8 @@ export class StorageGuard {
             bytes = await this.free();
           }
           this.freeBytes = bytes;
-          this.checkedAt = this.now();
+          this.sampledAt = this.elapsed();
+          this.checkedAt = Date.now();
         })().finally(() => (this.pending = null));
       await this.pending;
     }

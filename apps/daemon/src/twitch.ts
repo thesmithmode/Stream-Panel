@@ -19,6 +19,8 @@ import { collectChatters, type ChattersPage } from '../../../packages/core/src/c
 import { collectTwitchFollowers } from './twitch-followers.js';
 
 import {
+  discardResponse,
+  oauthObject,
   object,
   string,
   type ConnectionStatus,
@@ -100,7 +102,7 @@ export class TwitchConnection implements ProviderConnection {
       }),
       signal: AbortSignal.timeout(15000),
     });
-    const body = object(await response.json());
+    const body = await oauthObject(response);
     if (generation !== this.authGeneration) throw new Error('TWITCH_AUTH_CANCELLED');
     if (!response.ok) throw new Error(`TWITCH_DEVICE_HTTP_${response.status}`);
     const deviceCode = string(body.device_code);
@@ -141,7 +143,7 @@ export class TwitchConnection implements ProviderConnection {
           }),
           signal: AbortSignal.timeout(15000),
         });
-        const body = object(await response.json());
+        const body = await oauthObject(response);
         if (!response.ok) {
           if (body.message === 'authorization_pending') continue;
           if (body.message === 'slow_down') {
@@ -192,14 +194,7 @@ export class TwitchConnection implements ProviderConnection {
         // Network/timeout: keep tokens so reconnect/backoff can retry.
         throw error instanceof Error ? error : new Error('TWITCH_REFRESH_TRANSIENT');
       }
-      let body: Record<string, unknown>;
-      try {
-        body = object(await response.json());
-      } catch (parseError) {
-        // Non-JSON error bodies (e.g. HTML 5xx) still classify by status.
-        if (response.ok) throw parseError;
-        body = {};
-      }
+      const body = await oauthObject(response);
       if (generation !== this.authGeneration) throw new Error('TWITCH_AUTH_CANCELLED');
       if (!response.ok) {
         if (isDefinitiveTwitchAuthFailure(response.status, body)) {
@@ -246,6 +241,7 @@ export class TwitchConnection implements ProviderConnection {
       headers,
       signal: init.signal ?? AbortSignal.timeout(15000),
     });
+    if (!response.ok || generation !== this.authGeneration) discardResponse(response);
     if (generation !== this.authGeneration) throw new Error('TWITCH_AUTH_CANCELLED');
     if (response.status === 401 && !retried) {
       await this.refresh();
@@ -271,8 +267,12 @@ export class TwitchConnection implements ProviderConnection {
       headers: { Authorization: `OAuth ${this.token.access}` },
       signal: AbortSignal.timeout(15000),
     });
-    if (generation !== this.authGeneration) throw new Error('TWITCH_AUTH_CANCELLED');
+    if (generation !== this.authGeneration) {
+      discardResponse(response);
+      throw new Error('TWITCH_AUTH_CANCELLED');
+    }
     if (response.status === 401) {
+      discardResponse(response);
       await this.refresh();
       if (generation !== this.authGeneration) throw new Error('TWITCH_AUTH_CANCELLED');
       response = await this.request('https://id.twitch.tv/oauth2/validate', {
@@ -280,8 +280,9 @@ export class TwitchConnection implements ProviderConnection {
         signal: AbortSignal.timeout(15000),
       });
     }
-    const body = object(await response.json());
+    const body = await oauthObject(response);
     if (generation !== this.authGeneration) throw new Error('TWITCH_AUTH_CANCELLED');
+    if (!response.ok && response.status !== 401) throw new Error(`TWITCH_HTTP_${response.status}`);
     if (!response.ok || body.client_id !== this.config.value.twitchClientId || !string(body.user_id))
       throw new Error('TWITCH_TOKEN_MISMATCH');
     this.token.userId = string(body.user_id);

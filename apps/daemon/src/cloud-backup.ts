@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readFile, rm } from 'node:fs/promises';
-import { retainedBackups } from './backup-policy.js';
+import { backupTimestamp, retainedBackups } from './backup-policy.js';
 import { BACKUP_STREAM_MAX_SIZE } from './backup-stream.js';
 export const CLOUD_PART_SIZE = 16 * 1024 * 1024;
 const singleLimit = 48 * 1024 * 1024;
+const manifestLimit = 1024 * 1024;
+const partName = (filename: string, index: number) => `${filename}.parts/${String(index).padStart(4, '0')}.part`;
 const validName = /^stream-panel-[\dTZ-]+-[a-f0-9]{8}\.spbk$/;
 const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
 type Part = { name: string; size: number; sha256: string };
@@ -22,6 +24,7 @@ export class CloudBackup {
       bucket?: string | undefined;
       prefix?: string | undefined;
       budgetBytes?: number | undefined;
+      pending?: () => readonly string[];
     },
     private request: typeof fetch = fetch,
   ) {
@@ -56,20 +59,44 @@ export class CloudBackup {
       ...(body === undefined ? {} : { body }),
       signal: AbortSignal.timeout(60000),
     });
-    if (missing && response.status === 404) return null;
+    if ((missing && response.status === 404) || (conflict && response.status === 409)) {
+      await this.discard(response);
+      return null;
+    }
     // Legacy Storage endpoints can report a missing object with HTTP 400.
     // Only an explicit missing-object code permits trying the chunk manifest.
-    if (missing && response.status === 400) {
-      const problem = JSON.parse((await this.bytes(response, 16 * 1024)).toString());
-      if (problem?.code === 'NoSuchKey' || problem?.code === 'not_found' || problem?.error === 'not_found') return null;
+    if ((missing || conflict) && response.status === 400) {
+      const body = await this.bytes(response, 16 * 1024);
+      let problem;
+      try {
+        problem = JSON.parse(body.toString());
+      } catch {
+        throw new Error('BACKUP_UPLOAD_FAILED');
+      }
+      if (missing && (problem?.code === 'NoSuchKey' || problem?.code === 'not_found' || problem?.error === 'not_found'))
+        return null;
+      // Standard uploads can wrap a 409 duplicate in HTTP 400. The caller still
+      // verifies the immutable object's exact bytes and must not own its cleanup.
+      if (conflict && String(problem?.statusCode) === '409' && problem.message === 'The resource already exists')
+        return null;
     }
-    if (conflict && response.status === 409) return response;
-    if (!response.ok) throw new Error('BACKUP_UPLOAD_FAILED');
+    if (!response.ok) {
+      await this.discard(response);
+      throw new Error('BACKUP_UPLOAD_FAILED');
+    }
     return response;
+  }
+  // Node's fetch does not release unused response streams on a predictable schedule.
+  // Cleanup must not alter a completed operation or hide its original error.
+  private async discard(response: Response | null) {
+    await response?.body?.cancel().catch(() => {});
   }
   private async bytes(response: Response, limit: number) {
     const size = Number(response.headers.get('content-length'));
-    if (Number.isFinite(size) && size > limit) throw new Error('BACKUP_SIZE_LIMIT');
+    if (Number.isFinite(size) && size > limit) {
+      await this.discard(response);
+      throw new Error('BACKUP_SIZE_LIMIT');
+    }
     const reader = response.body?.getReader();
     if (!reader) return Buffer.alloc(0);
     const chunks: Uint8Array[] = [];
@@ -84,7 +111,11 @@ export class CloudBackup {
       }
       return Buffer.concat(chunks, n);
     } finally {
-      await reader.cancel();
+      try {
+        await reader.cancel();
+      } finally {
+        reader.releaseLock();
+      }
     }
   }
   private async ready() {
@@ -102,7 +133,10 @@ export class CloudBackup {
       false,
       true,
     );
-    if (response!.status !== 409) stored?.push(`${this.prefix}/${name}`);
+    if (response) {
+      stored?.push(`${this.prefix}/${name}`);
+      await this.discard(response);
+    }
     const remote = await this.bytes(
       (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${name}`))!,
       bytes.length,
@@ -131,23 +165,33 @@ export class CloudBackup {
             read += result.bytesRead;
           }
           digest.update(bytes);
-          const name = `${filename}.parts/${String(manifest.parts.length).padStart(4, '0')}.part`;
+          const name = partName(filename, manifest.parts.length);
           await this.put(name, bytes, stored);
           manifest.parts.push({ name, size: bytes.length, sha256: hash(bytes) });
           offset += bytes.length;
         }
         manifest.sha256 = digest.digest('hex');
-        await this.put(`${filename}.manifest.json`, Buffer.from(JSON.stringify(manifest)), stored);
+        // Once publication starts a lost response may hide a committed manifest.
+        // Leave its verified parts available for both recovery and immutable retry.
+        stored.length = 0;
+        await this.put(`${filename}.manifest.json`, Buffer.from(JSON.stringify(manifest)));
       }
     } catch (error) {
       // Only objects whose immutable POST succeeded belong to this attempt.
-      if (stored.length)
-        await this.call(`object/${this.bucket}`, 'DELETE', JSON.stringify({ prefixes: stored })).catch(() => {});
+      await this.removeObjects(stored).catch(() => {});
       throw error;
     } finally {
       await file.close();
     }
     await this.rotate(filename);
+  }
+  private async removeObjects(keys: string[]) {
+    // Storage accepts at most 1000 keys per call. Keep upload/manifest order
+    // so interrupted retention retries can still discover the remaining parts.
+    for (let i = 0; i < keys.length; i += 1000)
+      await this.discard(
+        await this.call(`object/${this.bucket}`, 'DELETE', JSON.stringify({ prefixes: keys.slice(i, i + 1000) })),
+      );
   }
   private async list(prefix: string) {
     const all: { name: string; metadata?: { size?: number | string } | null }[] = [];
@@ -178,26 +222,40 @@ export class CloudBackup {
     // upload must never cause a recovery point to disappear before it verifies.
     await this.rotate(filename, true);
     const listed = await this.list(this.prefix);
-    let used = 0,
-      alreadyPublished = false;
-    const bytes = (row: { metadata?: { size?: number | string } | null }) => {
-      const n = Number(row.metadata?.size);
-      if (row.metadata?.size === undefined || !Number.isSafeInteger(n) || n < 0)
+    // Reserve each immutable key once, including when a previous attempt left only some parts.
+    const pending = new Map<string, number>();
+    const manifest = filename + '.manifest.json';
+    if (size <= singleLimit) pending.set(filename, size);
+    else {
+      pending.set(manifest, manifestLimit);
+      for (let offset = 0; offset < size; offset += CLOUD_PART_SIZE)
+        pending.set(partName(filename, offset / CLOUD_PART_SIZE), Math.min(CLOUD_PART_SIZE, size - offset));
+    }
+    let used = 0;
+    const count = (name: string, raw: unknown) => {
+      const bytes = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+      if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0)
         throw new Error('BACKUP_STORAGE_USAGE_UNAVAILABLE');
-      return n;
+      used += bytes;
+      const expected = pending.get(name);
+      if (expected !== undefined) {
+        if (name === manifest ? bytes > manifestLimit : bytes !== expected)
+          throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+        pending.delete(name);
+      }
     };
     for (const row of listed) {
       if (typeof row.name !== 'string') continue;
       if (validName.test(row.name) || (row.name.endsWith('.manifest.json') && validName.test(row.name.slice(0, -14)))) {
-        used += bytes(row);
-        if (row.name === filename || row.name === filename + '.manifest.json') alreadyPublished = true;
+        // A direct object would shadow the chunked archive on restore.
+        if (row.name === (size <= singleLimit ? manifest : filename)) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+        count(row.name, row.metadata?.size);
       } else if (row.name.endsWith('.parts') && validName.test(row.name.slice(0, -6)))
         for (const part of await this.list(this.prefix + '/' + row.name))
-          if (/^\d{4}\.part$/.test(part.name)) used += bytes(part);
+          if (/^\d{4}\.part$/.test(part.name)) count(row.name + '/' + part.name, part.metadata?.size);
     }
-    // Reserve the new immutable archive and manifest before the first POST.
-    if (used + (alreadyPublished ? 0 : size + (size > singleLimit ? 1024 * 1024 : 0)) > budget)
-      throw new Error('BACKUP_CLOUD_BUDGET_EXCEEDED');
+    for (const bytes of pending.values()) used += bytes;
+    if (used > budget) throw new Error('BACKUP_CLOUD_BUDGET_EXCEEDED');
   }
   private async rotate(filename: string, beforeUpload = false) {
     const listed = await this.list(this.prefix);
@@ -212,21 +270,100 @@ export class CloudBackup {
       .reverse() as string[];
     if (!beforeUpload && !owned.includes(filename)) throw new Error('BACKUP_UPLOAD_NOT_VERIFIED');
     const remove: string[] = [];
-    const keep = retainedBackups(owned, Date.now(), filename);
+    const pending = new Set(this.options.pending?.());
+    if (beforeUpload) pending.add(filename);
+    else pending.delete(filename);
+    // A previous attempt can leave a manifest without all its parts. Pending
+    // uploads cannot displace any recovery point until verification succeeds.
+    const published = owned.filter((name) => !pending.has(name));
+    const keep = retainedBackups(published, Date.now(), filename);
+    for (const name of pending) keep.add(name);
     // A delayed retry can run after every point has aged out. Always retain both
     // the latest recovery point and the archive whose verified upload we report.
-    if (owned[0]) keep.add(owned[0]);
+    if (published[0]) keep.add(published[0]);
     if (owned.includes(filename)) keep.add(filename);
-    for (const name of owned.filter((n) => !keep.has(n))) {
-      if (listed.some((x: { name: string }) => x.name === `${name}.manifest.json`)) {
-        const parts = await this.list(`${this.prefix}/${name}.parts`);
-        for (const part of parts)
-          if (typeof part.name === 'string' && /^\d{4}\.part$/.test(part.name))
-            remove.push(`${this.prefix}/${name}.parts/${part.name}`);
+    const obsolete = owned.filter((n) => !keep.has(n));
+    const entries = new Set(listed.map((row) => row.name));
+    // For older installations the queue can already have dropped a failed
+    // archive. Check the surviving manifests before pruning their fallbacks.
+    if (obsolete.length) {
+      for (const name of published) {
+        if (!keep.has(name) || name === filename || !entries.has(name + '.manifest.json')) continue;
+        try {
+          const manifest = await this.readManifest(name);
+          const sizes = new Map(
+            (await this.list(this.prefix + '/' + name + '.parts')).map((part) => [
+              name + '.parts/' + part.name,
+              Number(part.metadata?.size),
+            ]),
+          );
+          if (manifest.parts.every((part) => sizes.get(part.name) === part.size)) continue;
+        } catch {
+          // Unreadable recovery points cannot justify pruning a fallback.
+        }
+        obsolete.length = 0;
+        break;
+      }
+    }
+    const removeParts = async (folder: string) => {
+      const prefix = this.prefix + '/' + folder;
+      for (const part of await this.list(prefix))
+        if (typeof part.name === 'string' && /^\d{4}\.part$/.test(part.name)) remove.push(prefix + '/' + part.name);
+    };
+    for (const name of obsolete) {
+      if (entries.has(name + '.manifest.json')) {
+        await removeParts(name + '.parts');
         remove.push(`${this.prefix}/${name}.manifest.json`);
       } else remove.push(`${this.prefix}/${name}`);
     }
-    if (remove.length) await this.call(`object/${this.bucket}`, 'DELETE', JSON.stringify({ prefixes: remove }));
+    // Uploads are serialized per installation. Only collect abandoned parts
+    // outside the full retention window, never a queued or published archive.
+    for (const folder of entries) {
+      if (typeof folder !== 'string' || !folder.endsWith('.parts')) continue;
+      const name = folder.slice(0, -6);
+      const at = backupTimestamp(name);
+      if (
+        at === null ||
+        at > Date.now() - 30 * 86400000 ||
+        name === filename ||
+        pending.has(name) ||
+        entries.has(name) ||
+        entries.has(name + '.manifest.json')
+      )
+        continue;
+      await removeParts(folder);
+    }
+    await this.removeObjects(remove);
+  }
+  private async readManifest(filename: string) {
+    const manifest = JSON.parse(
+      (
+        await this.bytes(
+          (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${filename}.manifest.json`))!,
+          manifestLimit,
+        )
+      ).toString(),
+    ) as Manifest;
+    if (
+      manifest.format !== 'stream-panel-chunks-v1' ||
+      manifest.filename !== filename ||
+      !Number.isSafeInteger(manifest.size) ||
+      manifest.size <= singleLimit ||
+      manifest.size > BACKUP_STREAM_MAX_SIZE ||
+      !/^[a-f0-9]{64}$/.test(manifest.sha256) ||
+      !Array.isArray(manifest.parts) ||
+      manifest.parts.length !== Math.ceil(manifest.size / CLOUD_PART_SIZE)
+    )
+      throw new Error('BACKUP_INVALID');
+    for (const [index, part] of manifest.parts.entries()) {
+      if (
+        part.name !== partName(filename, index) ||
+        part.size !== Math.min(CLOUD_PART_SIZE, manifest.size - index * CLOUD_PART_SIZE) ||
+        !/^[a-f0-9]{64}$/.test(part.sha256)
+      )
+        throw new Error('BACKUP_INVALID');
+    }
+    return manifest;
   }
   async downloadFile(filename: string, destination: string) {
     if (!validName.test(filename)) throw new Error('BACKUP_NOT_FOUND');
@@ -242,34 +379,9 @@ export class CloudBackup {
     try {
       if (direct) await file.writeFile(await this.bytes(direct, singleLimit));
       else {
-        const manifest = JSON.parse(
-          (
-            await this.bytes(
-              (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${filename}.manifest.json`))!,
-              1024 * 1024,
-            )
-          ).toString(),
-        ) as Manifest;
-        if (
-          manifest.format !== 'stream-panel-chunks-v1' ||
-          manifest.filename !== filename ||
-          !Number.isSafeInteger(manifest.size) ||
-          manifest.size <= singleLimit ||
-          manifest.size > BACKUP_STREAM_MAX_SIZE ||
-          !/^[a-f0-9]{64}$/.test(manifest.sha256) ||
-          !Array.isArray(manifest.parts) ||
-          manifest.parts.length !== Math.ceil(manifest.size / CLOUD_PART_SIZE)
-        )
-          throw new Error('BACKUP_INVALID');
+        const manifest = await this.readManifest(filename);
         const digest = createHash('sha256');
-        let size = 0;
-        for (const [index, part] of manifest.parts.entries()) {
-          if (
-            part.name !== `${filename}.parts/${String(index).padStart(4, '0')}.part` ||
-            part.size !== Math.min(CLOUD_PART_SIZE, manifest.size - size) ||
-            !/^[a-f0-9]{64}$/.test(part.sha256)
-          )
-            throw new Error('BACKUP_INVALID');
+        for (const part of manifest.parts) {
           const bytes = await this.bytes(
             (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${part.name}`))!,
             part.size,
@@ -277,7 +389,6 @@ export class CloudBackup {
           if (bytes.length !== part.size || hash(bytes) !== part.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
           await file.writeFile(bytes);
           digest.update(bytes);
-          size += bytes.length;
         }
         if (digest.digest('hex') !== manifest.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
       }

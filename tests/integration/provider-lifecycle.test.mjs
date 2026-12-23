@@ -1308,3 +1308,64 @@ test('DA a finished page with a rejected row stays incomplete while its valid do
     await c.stop();
   }
 });
+
+test('provider errors preserve HTTP status and release unused responses', async (t) => {
+  const f = fixture(t);
+  let cancelled = 0;
+  const gateway = async () => new Response('<html>', { status: 503 });
+  const denied = async () =>
+    new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled++;
+        },
+      }),
+      { status: 403 },
+    );
+  const twitch = new TwitchConnection(f.config, f.db, gateway, f.socket);
+  const da = new DonationAlertsConnection(f.config, f.db, gateway, f.socket);
+  await assert.rejects(twitch.validate(), /TWITCH_HTTP_503/);
+  await assert.rejects(da.refresh(), /DA_OAUTH_HTTP_503/);
+  assert.equal(f.config.value.daRefreshToken, 'refresh');
+  await assert.rejects(new TwitchConnection(f.config, f.db, denied, f.socket).api('streams'), /TWITCH_HTTP_403/);
+  await assert.rejects(new DonationAlertsConnection(f.config, f.db, denied, f.socket).api('user'), /DA_HTTP_403/);
+  assert.equal(cancelled, 2);
+  const closed = async () =>
+    new Response(
+      new ReadableStream({
+        cancel() {
+          throw new Error('closed');
+        },
+      }),
+      { status: 503 },
+    );
+  await assert.rejects(new TwitchConnection(f.config, f.db, closed, f.socket).api('streams'), /TWITCH_HTTP_503/);
+  const invalid = async () => new Response('broken');
+  await assert.rejects(new DonationAlertsConnection(f.config, f.db, invalid, f.socket).refresh(), SyntaxError);
+  const empty = async () => new Response(null, { status: 403 });
+  await assert.rejects(new TwitchConnection(f.config, f.db, empty, f.socket).api('streams'), /TWITCH_HTTP_403/);
+});
+
+test('DA limits long retry delays and stop releases queued calls immediately', async (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  const da = new DonationAlertsConnection(
+    f.config,
+    f.db,
+    async () => {
+      calls++;
+      return response({}, 429, { 'retry-after': '9999999' });
+    },
+    f.socket,
+  );
+  await assert.rejects(da.api('user'), /DA_RATE_LIMIT/);
+  const retry = assert.rejects(da.api('user'), /DA_RATE_LIMIT/);
+  await flush();
+  await f.tick(301100);
+  await retry;
+  const queued = [da.api('user'), da.api('user')].map((call) => assert.rejects(call, /DA_AUTH_CANCELLED/));
+  await flush();
+  await da.stop();
+  await Promise.all(queued);
+  assert.equal(calls, 2);
+});

@@ -36,3 +36,26 @@ test('disk checks coalesce, preserve a reserve and recover without touching anot
   });
   await assert.rejects(failing.check(), /offline/);
 });
+
+test('a wall-clock rollback cannot extend an obsolete disk-space decision', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 20, 12) });
+  let elapsed = 0;
+  let free = STORAGE_RESERVE_BYTES;
+  const guard = new StorageGuard(
+    '/fixture/data.sqlite',
+    async () => free,
+    () => elapsed,
+  );
+  await guard.check();
+  t.mock.timers.setTime(Date.now() - 3600_000);
+  elapsed += 5000;
+  free = STORAGE_MIN_FREE_BYTES - 1;
+  await assert.rejects(guard.check(), /STORAGE_FULL/, 'do not keep writing based on a future-dated healthy reading');
+  assert.equal(guard.status().checkedAt, Date.now(), 'diagnostics still report wall time');
+  t.mock.timers.setTime(Date.now() - 3600_000);
+  elapsed += 5000;
+  free = STORAGE_RESERVE_BYTES;
+  await guard.check();
+  assert.equal(guard.status().freeBytes, free, 'do not suspend collection after the operator has freed space');
+  await new StorageGuard('/fixture/data.sqlite', async () => free).check();
+});

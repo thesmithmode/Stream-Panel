@@ -161,6 +161,29 @@ test('an occupied frontend port fails safely without leaving a retry process', {
   }
 });
 
+test(
+  'failure to spawn the frontend does not strand shutdown awaiting a nonexistent process',
+  { timeout: 3_000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sp-front-no-executable-'));
+    const front = new FrontendProcess(root, 12346, 12345, 'http://127.0.0.1:12345', {
+      bindHost: '127.0.0.1',
+      trustedProxies: [],
+    });
+    const executable = process.execPath;
+    try {
+      // fork emits error/close, but no exit when the OS cannot start an executable.
+      process.execPath = join(root, 'missing-node');
+      await assert.rejects(front.start(), /FRONTEND_START_FAILED/);
+    } finally {
+      process.execPath = executable;
+      await front.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+    assert.equal(front.pid, undefined);
+  },
+);
+
 test('delivery compresses JSON and immutable assets without caching private data or altering streams', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sp-delivery-')),
     body = JSON.stringify({ messages: Array(200).fill('Тестовое сообщение') }),

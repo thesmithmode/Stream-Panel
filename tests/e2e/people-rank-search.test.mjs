@@ -47,26 +47,40 @@ test(
         const query = new URL(response.url()).searchParams;
         return query.get('by') === 'messages' && query.get('search') === 'никого-нет';
       });
+      let failSearch = true;
+      await page.route('**/api/v1/persons/page?*', (route) => {
+        if (failSearch && new URL(route.request().url()).searchParams.get('search') === 'никого-нет')
+          return route.fulfill({ status: 503, json: { error: 'SEARCH_UNAVAILABLE' } });
+        return route.continue();
+      });
       await page.getByLabel('Поиск человека').fill('никого-нет');
       const rankedResponse = await ranked;
-      assert.equal(rankedResponse.status(), 200);
+      assert.equal(rankedResponse.status(), 503);
+      await page.getByRole('alert').filter({ hasText: 'SEARCH_UNAVAILABLE' }).waitFor();
+      assert.equal(
+        await page.getByText('Никого не найдено', { exact: true }).count(),
+        0,
+        'an unavailable search is not zero matches',
+      );
+      failSearch = false;
+      await page.getByRole('button', { name: 'Повторить загрузку списка' }).click();
       const rankQuery = new URL(rankedResponse.url()).searchParams;
       assert.equal(rankQuery.get('search'), 'никого-нет');
       assert.equal(rankQuery.get('offset'), '0');
       await page.getByText('Никого не найдено', { exact: true }).waitFor();
       assert.equal(await page.locator('.person-row').count(), 0);
+      await page.unroute('**/api/v1/persons/page?*');
 
       await page.getByLabel('Поиск человека').fill('');
       await page.locator(`.person-row[data-person-id="${selectedId}"]`).click();
-      const classificationTargets = await page
-        .getByRole('radiogroup', { name: 'Тип участника' })
-        .getByRole('radio')
-        .evaluateAll((buttons) =>
-          buttons.map((button) => {
-            const box = button.getBoundingClientRect();
-            return { width: box.width, height: box.height };
-          }),
-        );
+      const classification = page.getByRole('radiogroup', { name: 'Тип участника' });
+      await classification.waitFor();
+      const classificationTargets = await classification.getByRole('radio').evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const box = button.getBoundingClientRect();
+          return { width: box.width, height: box.height };
+        }),
+      );
       assert.equal(classificationTargets.length, 3);
       assert.ok(classificationTargets.every(({ width, height }) => width >= 44 && height >= 44));
       await page.getByRole('tab', { name: 'Аккаунты', exact: true }).click();

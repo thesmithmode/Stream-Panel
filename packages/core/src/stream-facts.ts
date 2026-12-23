@@ -185,7 +185,9 @@ export class StreamFacts {
     report?: Report,
   ): T {
     const captured = report ? this.snapshots.get(report) : undefined;
-    const { key, complete } = captured ?? this.scope(options, id, start, end),
+    const { key: sourceKey, complete } = captured ?? this.scope(options, id, start, end),
+      // Only the derived clock changes; keep raw activity, intervals and money facts reusable.
+      key = 'civil-clock-2:' + sourceKey,
       revision = captured?.activity ?? this.versions(id).activity;
     const row = this.db
       .prepare('SELECT payload FROM analytics_activity_details WHERE session_id=? AND settings_key=? AND revision=?')

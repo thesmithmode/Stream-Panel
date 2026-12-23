@@ -8,7 +8,7 @@ const live = { ...idle, activeStream: 'current' };
 const scope = { profile: 'ruslan', tab: 'overview', session: '', page: 0, day: null } as const;
 const overview = { ...scope };
 const summary = { messages: 1, donations: 0, totals: {}, chatters: 0, lastPollAtMs: null, events: 1 };
-const state = { changes: live, sessions: [], summary, calendarDays: null };
+const state = { changes: live, sessions: [], historyHasMore: false, summary, calendarDays: null };
 
 test('a newer profile check supersedes the live shortcut without certifying an old report as fresh', () => {
   const cache = new PanelCache<string>();

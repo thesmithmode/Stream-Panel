@@ -13,8 +13,12 @@
     timezone = 'Europe/Moscow',
   }: { connect: () => void; checkVersion: () => Promise<void>; profile: string; timezone?: string } = $props();
   let data = $state<OverviewTotals | null>(untrack(() => cachedOverview(profile) ?? null)),
-    error = $state(''),
+    error = $state<Error | null>(null),
     savedAt = $state<number | null>(null);
+  let retry: () => void;
+  // A stored preview can arrive after a failed network read. When it does,
+  // transient connectivity no longer blocks the viewer; real API errors remain visible.
+  const showError = $derived(error !== null && (!(error instanceof ConnectionError) || data === null));
   const recordDate = (at: number) => new Date(at).toLocaleDateString('ru-RU', { timeZone: timezone });
   onMount(() => {
     let alive = true,
@@ -26,13 +30,14 @@
         if (alive && current === sequence) {
           data = value;
           savedAt = null;
-          error = '';
+          error = null;
         }
       } catch (e) {
-        if (alive && current === sequence && !(e instanceof ConnectionError)) error = (e as Error).message;
+        if (alive && current === sequence && (data === null || !(e instanceof ConnectionError))) error = e as Error;
       }
     };
     const update = () => void refresh(true);
+    retry = update;
     void readViewed<OverviewTotals>(profile, 'overview').then((entry) => {
       if (alive && data === null && entry && typeof entry.value?.streams === 'number' && entry.value.totals) {
         data = entry.value;
@@ -56,7 +61,12 @@
   });
 </script>
 
-{#if error}<p class="notice error" role="alert">{error}</p>{/if}
+{#if showError}
+  <p class="notice error" role="alert"
+    >{error instanceof ConnectionError ? 'Не удалось загрузить итоги канала.' : error?.message}</p
+  >
+  <button class="outline small" onclick={() => retry()}>Повторить загрузку итогов</button>
+{/if}
 {#if savedAt !== null}
   <p class="small muted" role="status"
     >Сохранено в {new Date(savedAt).toLocaleString('ru-RU', { timeZone: timezone })}</p
@@ -124,7 +134,7 @@
         ></div
       ></section
     >{/if}
-{:else}<p class="muted" role="status">Загружаем итоги…</p>{/if}
+{:else if !showError}<p class="muted" role="status">Загружаем итоги…</p>{/if}
 
 <style>
   .duration-part {

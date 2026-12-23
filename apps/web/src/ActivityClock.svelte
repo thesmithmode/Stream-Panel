@@ -48,10 +48,11 @@
   let day = $state('all'),
     currency = $state('RUB'),
     selected = $state<number | null>(null),
+    focusedMinute = $state<number | null>(null),
     availableWidth = $state(800);
   const plotWidth = $derived(Math.max(300, availableWidth));
   const step = $derived([1, 5, 15, 30, 60].includes(resolution) ? resolution : 15);
-  let loadedSummaries = $state<Record<string, TimeAudienceSummary[]>>({}),
+  let loadedSummaries = $state<Record<string, { buckets: TimeAudienceSummary[]; confirmed: boolean }>>({}),
     summaryBusy = $state(false),
     summaryError = $state(''),
     summaryRetry = $state(0);
@@ -61,7 +62,7 @@
       (summarySelection.day === day && summarySelection.resolution === step) ||
       (step === 60 && ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].includes(day)),
   );
-  const displayedSummary = $derived(initialSummary ? summary : (loadedSummaries[summaryKey] ?? []));
+  const displayedSummary = $derived(initialSummary ? summary : (loadedSummaries[summaryKey]?.buckets ?? []));
   $effect(() => {
     const key = summaryKey,
       loader = loadSummary,
@@ -71,16 +72,18 @@
     void summaryRetry;
     summaryBusy = false;
     summaryError = '';
-    if (initial || !loader || untrack(() => loadedSummaries[key] !== undefined)) return;
+    if (initial || !loader || untrack(() => loadedSummaries[key]?.confirmed)) return;
     const controller = new AbortController();
     summaryBusy = true;
-    const apply = (result: any) => {
+    const apply = (result: any, confirmed: boolean) => {
       if (controller.signal.aborted || !Array.isArray(result?.clockBuckets)) return;
       const retained = Object.entries(untrack(() => loadedSummaries)).slice(-49);
-      loadedSummaries = { ...Object.fromEntries(retained), [key]: result.clockBuckets };
+      loadedSummaries = { ...Object.fromEntries(retained), [key]: { buckets: result.clockBuckets, confirmed } };
     };
-    void untrack(() => loader({ clockDay: currentDay, clockResolution: resolution }, controller.signal, apply))
-      .then(apply)
+    void untrack(() =>
+      loader({ clockDay: currentDay, clockResolution: resolution }, controller.signal, (value) => apply(value, false)),
+    )
+      .then((value) => apply(value, true))
       .catch((e) => {
         if (!controller.signal.aborted) summaryError = e.message;
       })
@@ -120,6 +123,27 @@
   const levels = $derived(clockAxis(Math.max(0, ...buckets.map((b) => b.value ?? 0))));
   const maximum = $derived(levels.at(-1)!);
   const chosen = $derived(buckets.find((b) => b.minute === selected));
+  const tabMinute = $derived(focusedMinute ?? selected ?? buckets.find((b) => b.value !== null)?.minute ?? 0);
+  function selectMinute(minute: number) {
+    focusedMinute = selected = minute;
+  }
+  function navigateBar(event: KeyboardEvent, minute: number) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      selectMinute(minute);
+      return;
+    }
+    let target: number;
+    if (event.key === 'ArrowLeft') target = minute - step;
+    else if (event.key === 'ArrowRight') target = minute + step;
+    else if (event.key === 'Home') target = 0;
+    else if (event.key === 'End') target = 1440 - step;
+    else return;
+    event.preventDefault();
+    target = Math.max(0, Math.min(1440 - step, target));
+    const group = event.currentTarget as SVGGElement;
+    group.ownerSVGElement?.querySelector<SVGGElement>(`[data-clock-minute="${target}"]`)?.focus();
+  }
   const choices = [
     ...chartMetrics,
     { value: 'activeAudience', label: 'Активные участники' },
@@ -152,6 +176,7 @@
     void scope;
     void activeCurrency;
     selected = null;
+    focusedMinute = null;
   });
 </script>
 
@@ -160,7 +185,7 @@
     ><h2>Активность по часам</h2><Help
       id="activity-clock-help"
       label="О суточном графике"
-      text="Все дни выбранного периода совмещены на шкале 00:00–24:00 в часовом поясе аналитики. Зрители — среднее по времени с известными замерами; сообщения — число на час эфира. Время без эфиров и пропущенные замеры не считаются нулями. При неполных данных площадок показана сумма известных зрителей с пометкой о неполных данных; неизвестные значения не считаются нулями. Сумма зрителей площадок не означает уникальных людей. Активные участники — известные люди по наблюдениям Twitch и сигналам чата; это отдельная метрика. Нажмите столбец, чтобы увидеть людей и их явку за тот же интервал. Часы просмотра — накопленная сумма: онлайн × фактическое время известных замеров; она зависит от количества эфиров. Донаты — сумма в выбранной валюте на час эфира, только во время записанных эфиров. Нажмите столбец для точного значения."
+      text="Все дни выбранного периода совмещены на шкале 00:00–24:00 в часовом поясе аналитики. Зрители — среднее по времени с известными замерами; сообщения — число на час эфира. Время без эфиров и пропущенные замеры не считаются нулями. При неполных данных площадок показана сумма известных зрителей с пометкой о неполных данных; неизвестные значения не считаются нулями. Сумма зрителей площадок не означает уникальных людей. Активные участники — известные люди по наблюдениям Twitch и сигналам чата; это отдельная метрика. Нажмите столбец, чтобы увидеть людей и их явку за тот же интервал. Часы просмотра — накопленная сумма: онлайн × фактическое время известных замеров; она зависит от количества эфиров. Донаты — сумма в выбранной валюте на час эфира, только во время записанных эфиров. Нажмите столбец для точного значения. Клавиатура: стрелки перемещают фокус, Enter открывает интервал. Для мелкого шага можно ввести время под графиком."
     /></header
   >
   <details class="clock-settings"
@@ -231,15 +256,13 @@
         <g
           class:chosen={selected === b.minute}
           role="button"
-          tabindex="0"
+          tabindex={tabMinute === b.minute ? 0 : -1}
+          data-clock-minute={b.minute}
+          aria-pressed={selected === b.minute}
           aria-label={description(b)}
-          onclick={() => (selected = b.minute)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              selected = b.minute;
-            }
-          }}
+          onfocus={() => (focusedMinute = b.minute)}
+          onclick={() => selectMinute(b.minute)}
+          onkeydown={(event) => navigateBar(event, b.minute)}
         >
           <rect
             x={45 + ((b.minute - start) / span) * (plotWidth - 70)}
@@ -275,13 +298,30 @@
         >{/each}
     </svg></div
   >
+  {#if step <= 5}<label class="clock-seek"
+      >Выбрать время на графике<input
+        type="time"
+        step="60"
+        value={selected === null ? '' : clockLabel(selected)}
+        onchange={(e) => {
+          const minute = e.currentTarget.valueAsNumber / 60000;
+          if (Number.isFinite(minute)) {
+            const slot = Math.floor(minute / step) * step;
+            e.currentTarget.value = clockLabel(slot);
+            selectMinute(slot);
+          } else focusedMinute = selected = null;
+        }}
+      /></label
+    >{/if}
   <p class="clock-caption small" role="status">{chosen ? description(chosen) : ''}</p>
   {#if summaryBusy}<p class="refresh-status" role="status">Загружаем детализацию графика…</p>{/if}
   {#if summaryError}<p class="clock-caption small" role="alert"
-      >{summaryError} <button onclick={() => summaryRetry++}>Повторить</button></p
+      >{summaryError}{#if !initialSummary && loadedSummaries[summaryKey]}
+        Показана сохранённая детализация.{/if} <button onclick={() => summaryRetry++}>Повторить</button></p
     >{/if}
   <TimeAudience
     deferredSummary={!!summarySelection}
+    summaryState={summaryBusy ? 'loading' : summaryError ? 'error' : 'ready'}
     {scope}
     revision={visitorRevision}
     {windows}
@@ -297,6 +337,18 @@
 </section>
 
 <style>
+  .clock-seek {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 0 16px 8px;
+    font-size: 12px;
+  }
+  .clock-seek input {
+    min-height: 44px;
+    max-width: 100%;
+  }
   .refresh-status {
     position: absolute;
     width: 1px;

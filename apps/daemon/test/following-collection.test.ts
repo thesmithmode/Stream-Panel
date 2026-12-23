@@ -43,6 +43,8 @@ test('stopped Twitch polling ignores late triggers and concurrent triggers coale
 test('Twitch followers paginate, preserve dates, throttle, distinguish truncated lists and survive cancellation or failure', async () => {
   for (const mode of [
     'ok',
+    'duplicate',
+    'short',
     'fallback',
     'missing-scope',
     'invalid',
@@ -92,12 +94,12 @@ test('Twitch followers paginate, preserve dates, throttle, distinguish truncated
         mode === 'invalid'
           ? {}
           : {
-              total: mode === 'fallback' ? 'bad' : 2,
+              total: mode === 'fallback' ? 'bad' : mode === 'short' ? 3 : 2,
               data: [
                 mode === 'missing-id'
                   ? {}
                   : {
-                      user_id: String(requests),
+                      user_id: mode === 'duplicate' ? '1' : String(requests),
                       ...(mode === 'fallback'
                         ? { user_login: requests === 1 ? 'login' : '' }
                         : { user_name: 'Viewer' }),
@@ -131,9 +133,9 @@ test('Twitch followers paginate, preserve dates, throttle, distinguish truncated
         },
         at,
       );
-      if (['ok', 'fallback', 'partial', 'cancel-store', 'negative-date'].includes(mode)) {
+      if (['ok', 'duplicate', 'short', 'fallback', 'partial', 'cancel-store', 'negative-date'].includes(mode)) {
         assert.equal(writes[0][0], 'followingSnapshot');
-        assert.equal(writes[0][4], mode !== 'partial');
+        assert.equal(writes[0][4], !['duplicate', 'short', 'partial'].includes(mode));
         assert.equal(writes[0][3][0].followedAtMs, ['fallback', 'negative-date'].includes(mode) ? null : at);
         if (mode === 'ok') {
           await runtime.collectFollowers('owner', () => valid, at + 60000);
