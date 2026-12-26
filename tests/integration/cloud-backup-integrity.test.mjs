@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { CloudBackup, CLOUD_PART_SIZE } from '../../dist/apps/daemon/src/cloud-backup.js';
+import { BackupService } from '../../dist/apps/daemon/src/backup.js';
 import { sealBackup } from '../../dist/apps/daemon/src/backup-format.js';
 import { sealBackupFile } from '../../dist/apps/daemon/src/backup-stream.js';
 import { restoreBackupFile } from '../../dist/apps/daemon/src/backup-restore.js';
@@ -14,7 +15,9 @@ test('cloud retention requires a recoverable replacement', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-integrity-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const key = randomBytes(32);
+  const installationId = 'a'.repeat(32);
   const options = {
+    prefix: 'stream-panel/' + installationId,
     url: 'https://fixture.supabase.co',
     serviceKeyFile: join(dir, 'service'),
     keyFile: join(dir, 'key'),
@@ -45,11 +48,12 @@ test('cloud retention requires a recoverable replacement', async (t) => {
     next = old.replace('2000', '2002');
   let objects = new Map(),
     fault = '';
+  const posts = [];
   const request = async (input, init) => {
     const path = new URL(input).pathname;
     if (path.includes('/bucket/')) return Response.json({ public: false });
     if (path.includes('/object/list/')) {
-      const prefix = JSON.parse(init.body).prefix.slice('stream-panel/'.length);
+      const prefix = JSON.parse(init.body).prefix.slice(options.prefix.length + 1);
       const folder = prefix ? prefix + '/' : '';
       const names = new Set(
         [...objects.keys()].filter((k) => k.startsWith(folder)).map((k) => k.slice(folder.length).split('/')[0]),
@@ -59,17 +63,22 @@ test('cloud retention requires a recoverable replacement', async (t) => {
       );
     }
     if (init.method === 'DELETE') {
-      for (const k of JSON.parse(init.body).prefixes) objects.delete(k.slice('stream-panel/'.length));
+      for (const k of JSON.parse(init.body).prefixes) objects.delete(k.slice(options.prefix.length + 1));
       return Response.json({});
     }
-    const name = path.split('/stream-panel/')[1];
+    const name = path.split('/' + options.prefix + '/')[1];
     if (init.method === 'POST') {
+      posts.push(name);
+      if (fault === 'manifest-full' && name.endsWith('.json') && objects.has(old))
+        return new Response(null, { status: 507 });
+      if (fault === 'capacity' && objects.size >= 2) return new Response(null, { status: 507 });
+      if (fault === 'busy') return new Response(null, { status: 503 });
       if (fault === 'server') return new Response(null, { status: 507 });
       if ((fault === 'part' && name.endsWith('0001.part')) || (fault === 'manifest' && name.endsWith('.json')))
         throw Error('interrupted');
       if (objects.has(name)) return new Response(null, { status: 409 });
       objects.set(name, Buffer.from(init.body));
-      if (fault === 'lost' && name.endsWith('.json')) throw Error('lost');
+      if ((fault === 'lost' || fault === 'manifest-full') && name.endsWith('.json')) throw Error('lost');
       return Response.json({});
     }
     if (fault === 'offline' && name.startsWith(candidate)) return new Response(null, { status: 503 });
@@ -93,6 +102,76 @@ test('cloud retention requires a recoverable replacement', async (t) => {
       restored.close();
     }
   };
+  await t.test('a damaged pending file does not block a restorable upload or get forgotten', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2000-01-02T05:00:00Z') });
+    objects = new Map([[old, good]]);
+    const damaged = Buffer.from(good);
+    damaged[22] ^= 1;
+    await mkdir(join(dir, 'backups'));
+    const path = join(dir, 'backups', candidate);
+    await writeFile(path, damaged);
+    await writeFile(join(dir, 'backups', next), good);
+    const ledger = join(dir, 'backup-state.json');
+    await writeFile(
+      ledger,
+      JSON.stringify({ version: 1, installationId, uploaded: [], pending: [candidate, next], attempts: 0, retryAt: 0 }),
+    );
+    const service = new BackupService(dir, options, request);
+    await service.retryPending();
+    await service.stop();
+    const state = JSON.parse(await readFile(ledger, 'utf8'));
+    assert.deepEqual(state.pending, [candidate]);
+    assert.deepEqual(state.uploaded, [next]);
+    assert.equal(state.cloud.error, 'BACKUP_UPLOAD_VERIFY_FAILED');
+    assert.equal(state.cloud.filename, candidate);
+    assert.ok(state.retryAt > 0 && state.cloud.lastSuccessAt > 0);
+    assert.ok(!objects.has(candidate));
+    await restore(old, 'queue-fallback');
+    await restore(next, 'queue-good');
+    await writeFile(path, good);
+    const restarted = new BackupService(dir, options, request);
+    await restarted.retryPending(state.retryAt);
+    await restarted.stop();
+    assert.deepEqual(JSON.parse(await readFile(ledger, 'utf8')).pending, []);
+    await restore(candidate, 'queue-repaired');
+  });
+  for (const mode of ['capacity', 'server', 'busy', 'damaged']) {
+    await t.test('server quota with spare local budget: ' + mode, async () => {
+      const replacement = Buffer.from(good);
+      if (mode === 'damaged') replacement[22] ^= 1;
+      objects = new Map([
+        [old, good],
+        [candidate, replacement],
+      ]);
+      options.budgetBytes = good.length * 10;
+      fault = mode === 'damaged' ? 'capacity' : mode;
+      posts.length = 0;
+      if (mode === 'capacity') {
+        await cloud.uploadFile(next, small);
+        await restore(next, 'server-retry');
+      } else {
+        await assert.rejects(cloud.uploadFile(next, small), /BACKUP_UPLOAD_FAILED/);
+        await restore(mode === 'server' ? candidate : old, 'fallback-' + mode);
+      }
+      assert.equal(posts.length, mode === 'capacity' || mode === 'server' ? 2 : 1);
+      fault = '';
+    });
+  }
+  await t.test('quota retry publishes only the manifest and survives a lost response', async () => {
+    objects = new Map([
+      [old, good],
+      [candidate, good],
+    ]);
+    options.budgetBytes = 5 * CLOUD_PART_SIZE;
+    posts.length = 0;
+    fault = 'manifest-full';
+    await assert.rejects(cloud.uploadFile(next, large), /lost/);
+    fault = '';
+    assert.equal(posts.filter((name) => name.endsWith('.json')).length, 2);
+    assert.equal(posts.filter((name) => name.endsWith('.part')).length, chunks.size - 1);
+    await restore(candidate, 'manifest-fallback');
+    await restore(next, 'manifest-committed');
+  });
   await t.test('a compressed SPBK2 mistaken for an oversized SPBK1 cannot displace a fallback', async () => {
     const source = new Database(':memory:');
     source.exec(
