@@ -1,6 +1,6 @@
 import { STORAGE_MIN_FREE_BYTES } from './storage-guard.js';
 import Database from 'better-sqlite3';
-import { CloudBackup } from './cloud-backup.js';
+import { CloudBackup, InvalidLocalArchive } from './cloud-backup.js';
 import { retainedBackups, backupDue } from './backup-policy.js';
 import { randomBytes, createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, stat, statfs, lstat, rename, open } from 'node:fs/promises';
@@ -258,6 +258,7 @@ export class BackupService {
           this.request,
         );
         let uploaded = 0;
+        let damaged: { filename: string; error: InvalidLocalArchive } | undefined;
         for (const filename of [...this.ledger!.pending].sort()) {
           if (uploaded === 4) break;
           const path = join(this.dir, 'backups', filename);
@@ -272,6 +273,10 @@ export class BackupService {
           try {
             await cloud.uploadFile(filename, path);
           } catch (error) {
+            if (error instanceof InvalidLocalArchive) {
+              damaged ??= { filename, error };
+              continue;
+            }
             // A file can disappear after the preflight check. Keep cloud/network
             // errors on the ordinary backoff path unless the archive is now absent.
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -297,6 +302,12 @@ export class BackupService {
           // A later upload updates lastSuccessAt but cannot resolve an earlier missing archive.
           this.reportMissingArchive();
           await this.save();
+        }
+        // Keep the failed item pending and apply normal backoff even if a
+        // later upload succeeded. Preserve that upload's lastSuccessAt.
+        if (damaged) {
+          this.status.cloud.filename = damaged.filename;
+          throw damaged.error;
         }
         if (!this.reportMissingArchive()) {
           this.status.state = this.ledger!.pending.length ? 'pending' : 'uploaded';

@@ -6,6 +6,9 @@ import { backupTimestamp, backupRetention } from './backup-policy.js';
 import { backupAuthenticator, BACKUP_STREAM_MAX_SIZE } from './backup-stream.js';
 export const CLOUD_PART_SIZE = 16 * 1024 * 1024;
 
+export class InvalidLocalArchive extends Error {}
+class StorageFull extends Error {}
+
 const manifestLimit = 1024 * 1024;
 const partName = (filename: string, index: number) => `${filename}.parts/${String(index).padStart(4, '0')}.part`;
 const validName = /^stream-panel-[\dTZ-]+-[a-f0-9]{8}\.spbk$/;
@@ -84,6 +87,7 @@ export class CloudBackup {
     }
     if (!response.ok) {
       await this.discard(response);
+      if (conflict && response.status === 507) throw new StorageFull('BACKUP_UPLOAD_FAILED');
       throw new Error('BACKUP_UPLOAD_FAILED');
     }
     return response;
@@ -138,7 +142,7 @@ export class CloudBackup {
     if (!/^[a-fA-F0-9]{64}$/.test(key)) throw new Error('INVALID_BACKUP_KEY');
     return backupAuthenticator(Buffer.from(key, 'hex'));
   }
-  private async put(name: string, bytes: Buffer, stored?: string[], auth?: ReturnType<typeof backupAuthenticator>) {
+  private async put(name: string, bytes: Buffer, stored?: string[]) {
     const response = await this.call(
       `object/${this.bucket}/${this.prefix}/${name}`,
       'POST',
@@ -156,7 +160,6 @@ export class CloudBackup {
       (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${name}`))!,
       bytes.length,
       expected,
-      (chunk) => auth?.update(chunk),
     );
     return expected;
   }
@@ -164,12 +167,12 @@ export class CloudBackup {
     response: Response,
     size: number,
     expected: string,
-    accept: (chunk: Uint8Array) => void | Promise<void>,
+    accept?: (chunk: Uint8Array) => void | Promise<void>,
   ) {
     const digest = createHash('sha256');
     const length = await this.consume(response, size, (chunk) => {
       digest.update(chunk);
-      return accept(chunk);
+      return accept?.(chunk);
     });
     if (length !== size || digest.digest('hex') !== expected) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
   }
@@ -182,15 +185,38 @@ export class CloudBackup {
     try {
       const size = (await file.stat()).size;
       published = size <= singleLimit ? filename : filename + '.manifest.json';
-      if (size > BACKUP_STREAM_MAX_SIZE) throw new Error('BACKUP_SIZE_LIMIT');
+      if (size > BACKUP_STREAM_MAX_SIZE) throw new InvalidLocalArchive('BACKUP_SIZE_LIMIT');
       const auth = await this.authenticator();
-      await this.checkBudget(filename, size);
+      // Authenticate the local bytes. Each immutable read-back must match
+      // their SHA-256, so a remote conflict cannot masquerade as local damage.
+      const authenticate = async (bytes: Buffer, last: boolean) => {
+        try {
+          auth?.update(bytes);
+          if (last) await auth?.finish();
+        } catch (error) {
+          throw new InvalidLocalArchive(error instanceof Error ? error.message : 'BACKUP_INVALID');
+        }
+      };
+      let reclaimed = false;
+      const publish = async (name: string, bytes: Buffer, cleanup?: string[]) => {
+        try {
+          return await this.put(name, bytes, cleanup);
+        } catch (error) {
+          // Shared server space may run out below our configured budget.
+          // Retry only the refused object, once per archive, after safe pruning.
+          if (!(error instanceof StorageFull) || reclaimed || !(await this.rotate(filename, undefined))) throw error;
+          reclaimed = true;
+          return await this.put(name, bytes, cleanup);
+        }
+      };
       if (size <= singleLimit) {
-        const bytes = blob ?? (await file.readFile());
-        if (bytes.length !== size) throw new Error('BACKUP_INVALID');
-        await this.put(filename, bytes, stored, auth);
-        await auth?.finish();
+        const bytes = blob ? Buffer.from(blob) : await file.readFile();
+        if (bytes.length !== size) throw new InvalidLocalArchive('BACKUP_INVALID');
+        await authenticate(bytes, true);
+        await this.checkBudget(filename, size);
+        await publish(filename, bytes, stored);
       } else {
+        await this.checkBudget(filename, size);
         const manifest: Manifest = { format: 'stream-panel-chunks-v1', filename, size, sha256: '', parts: [] },
           digest = createHash('sha256');
         for (let offset = 0; offset < size;) {
@@ -198,21 +224,21 @@ export class CloudBackup {
           let read = 0;
           while (read < bytes.length) {
             const result = await file.read(bytes, read, bytes.length - read, offset + read);
-            if (!result.bytesRead) throw new Error('BACKUP_INVALID');
+            if (!result.bytesRead) throw new InvalidLocalArchive('BACKUP_INVALID');
             read += result.bytesRead;
           }
           digest.update(bytes);
           const name = partName(filename, manifest.parts.length);
-          const sha256 = await this.put(name, bytes, stored, auth);
+          await authenticate(bytes, offset + bytes.length === size);
+          const sha256 = await publish(name, bytes, stored);
           manifest.parts.push({ name, size: bytes.length, sha256 });
           offset += bytes.length;
         }
-        await auth?.finish();
         manifest.sha256 = digest.digest('hex');
         // Once publication starts a lost response may hide a committed manifest.
         // Leave its verified parts available for both recovery and immutable retry.
         stored.length = 0;
-        await this.put(`${filename}.manifest.json`, Buffer.from(JSON.stringify(manifest)));
+        await publish(`${filename}.manifest.json`, Buffer.from(JSON.stringify(manifest)));
       }
     } catch (error) {
       // Only objects whose immutable POST succeeded belong to this attempt.
