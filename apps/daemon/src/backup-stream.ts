@@ -5,6 +5,7 @@ import { open, rm } from 'node:fs/promises';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
+import { BACKUP_BLOB_MAX_SIZE, BACKUP_PAYLOAD_MAX_SIZE } from './backup-format.js';
 
 export const BACKUP_STREAM_MAX_SIZE = 64 * 1024 * 1024 * 1024;
 const magic = Buffer.from('SPBK2');
@@ -182,4 +183,66 @@ export async function openBackupFile(
     // eslint-disable-next-line no-unsafe-finally -- a close failure is reported only when nothing failed before it.
     if (closeError && !failure) throw invalid(closeError);
   }
+}
+
+// The format marker is outside the encrypted payload. A valid SPBK2 payload
+// marked as SPBK1 must also fit both legacy restore limits. Only retain the
+// bounded legacy gzip stream and never inflate it before authenticating it.
+export function backupAuthenticator(key: Buffer) {
+  const header = Buffer.alloc(headerSize);
+  let filled = 0,
+    tail = Buffer.alloc(0);
+  let cipher: import('node:crypto').DecipherGCM | undefined;
+  let legacy: Buffer[] | undefined;
+  let size = headerSize + tagSize;
+  function decrypt(bytes: Uint8Array) {
+    if (!bytes.length) return;
+    size += bytes.length;
+    if (legacy && size > BACKUP_BLOB_MAX_SIZE) throw new Error('BACKUP_SIZE_LIMIT');
+    const compressed = cipher!.update(bytes);
+    legacy?.push(compressed);
+  }
+  return {
+    update(chunk: Uint8Array) {
+      if (!cipher) {
+        const n = Math.min(headerSize - filled, chunk.length);
+        header.set(chunk.subarray(0, n), filled);
+        filled += n;
+        if (filled < headerSize) return;
+        const format = header.toString('latin1', 0, 5);
+        if (format === 'SPBK1') legacy = [];
+        else if (format !== 'SPBK2') throw new Error('BACKUP_INVALID');
+        cipher = createDecipheriv('aes-256-gcm', key, header.subarray(5));
+        chunk = chunk.subarray(n);
+      }
+      const end = chunk.length - tagSize;
+      if (end >= 0) {
+        decrypt(tail);
+        decrypt(chunk.subarray(0, end));
+        tail = Buffer.from(chunk.subarray(end));
+      } else {
+        const combined = Buffer.concat([tail, chunk]);
+        if (combined.length > tagSize) decrypt(combined.subarray(0, -tagSize));
+        tail = combined.subarray(-tagSize);
+      }
+    },
+    async finish() {
+      if (!cipher || tail.length !== tagSize) throw new Error('BACKUP_INVALID');
+      try {
+        cipher.setAuthTag(tail);
+        cipher.final();
+      } catch {
+        throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+      }
+      if (legacy) {
+        await pipeline(Readable.from(legacy), createGunzip(), async (source) => {
+          let length = 0;
+          for await (const chunk of source) {
+            length += chunk.length;
+            if (length > BACKUP_PAYLOAD_MAX_SIZE) throw new Error('BACKUP_SIZE_LIMIT');
+          }
+        });
+      }
+    },
+  };
 }

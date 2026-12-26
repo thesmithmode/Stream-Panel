@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readFile, rm } from 'node:fs/promises';
-import { backupTimestamp, retainedBackups } from './backup-policy.js';
-import { BACKUP_STREAM_MAX_SIZE } from './backup-stream.js';
+import { BACKUP_BLOB_MAX_SIZE as singleLimit } from './backup-format.js';
+import { backupTimestamp, backupRetention } from './backup-policy.js';
+import { backupAuthenticator, BACKUP_STREAM_MAX_SIZE } from './backup-stream.js';
 export const CLOUD_PART_SIZE = 16 * 1024 * 1024;
-const singleLimit = 48 * 1024 * 1024;
+
 const manifestLimit = 1024 * 1024;
 const partName = (filename: string, index: number) => `${filename}.parts/${String(index).padStart(4, '0')}.part`;
 const validName = /^stream-panel-[\dTZ-]+-[a-f0-9]{8}\.spbk$/;
@@ -20,6 +21,7 @@ export class CloudBackup {
   constructor(
     private options: {
       url: string;
+      keyFile?: string;
       serviceKeyFile?: string | undefined;
       bucket?: string | undefined;
       prefix?: string | undefined;
@@ -92,14 +94,20 @@ export class CloudBackup {
     await response?.body?.cancel().catch(() => {});
   }
   private async bytes(response: Response, limit: number) {
+    const chunks: Uint8Array[] = [];
+    await this.consume(response, limit, (chunk) => {
+      chunks.push(chunk);
+    });
+    return Buffer.concat(chunks);
+  }
+  private async consume(response: Response, limit: number, accept: (chunk: Uint8Array) => void | Promise<void>) {
     const size = Number(response.headers.get('content-length'));
     if (Number.isFinite(size) && size > limit) {
       await this.discard(response);
       throw new Error('BACKUP_SIZE_LIMIT');
     }
     const reader = response.body?.getReader();
-    if (!reader) return Buffer.alloc(0);
-    const chunks: Uint8Array[] = [];
+    if (!reader) return 0;
     let n = 0;
     try {
       while (true) {
@@ -107,9 +115,9 @@ export class CloudBackup {
         if (next.done) break;
         n += next.value.length;
         if (n > limit) throw new Error('BACKUP_SIZE_LIMIT');
-        chunks.push(next.value);
+        await accept(next.value);
       }
-      return Buffer.concat(chunks, n);
+      return n;
     } finally {
       try {
         await reader.cancel();
@@ -124,7 +132,13 @@ export class CloudBackup {
     const info = JSON.parse((await this.bytes((await this.call(`bucket/${this.bucket}`))!, 1024 * 1024)).toString());
     if (info.public !== false) throw new Error('BACKUP_BUCKET_MUST_BE_PRIVATE');
   }
-  private async put(name: string, bytes: Buffer, stored?: string[]) {
+  private async authenticator() {
+    if (!this.options.keyFile) return;
+    const key = (await readFile(this.options.keyFile, 'utf8')).trim();
+    if (!/^[a-fA-F0-9]{64}$/.test(key)) throw new Error('INVALID_BACKUP_KEY');
+    return backupAuthenticator(Buffer.from(key, 'hex'));
+  }
+  private async put(name: string, bytes: Buffer, stored?: string[], auth?: ReturnType<typeof backupAuthenticator>) {
     const response = await this.call(
       `object/${this.bucket}/${this.prefix}/${name}`,
       'POST',
@@ -137,23 +151,46 @@ export class CloudBackup {
       stored?.push(`${this.prefix}/${name}`);
       await this.discard(response);
     }
-    const remote = await this.bytes(
+    const expected = hash(bytes);
+    await this.verifyObject(
       (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${name}`))!,
       bytes.length,
+      expected,
+      (chunk) => auth?.update(chunk),
     );
-    if (hash(remote) !== hash(bytes)) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+    return expected;
+  }
+  private async verifyObject(
+    response: Response,
+    size: number,
+    expected: string,
+    accept: (chunk: Uint8Array) => void | Promise<void>,
+  ) {
+    const digest = createHash('sha256');
+    const length = await this.consume(response, size, (chunk) => {
+      digest.update(chunk);
+      return accept(chunk);
+    });
+    if (length !== size || digest.digest('hex') !== expected) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
   }
   async uploadFile(filename: string, path: string, blob?: Buffer) {
     if (!validName.test(filename)) throw new Error('BACKUP_NOT_FOUND');
     await this.ready();
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK),
       stored: string[] = [];
+    let published: string;
     try {
       const size = (await file.stat()).size;
+      published = size <= singleLimit ? filename : filename + '.manifest.json';
       if (size > BACKUP_STREAM_MAX_SIZE) throw new Error('BACKUP_SIZE_LIMIT');
+      const auth = await this.authenticator();
       await this.checkBudget(filename, size);
-      if (size <= singleLimit) await this.put(filename, blob ?? (await file.readFile()), stored);
-      else {
+      if (size <= singleLimit) {
+        const bytes = blob ?? (await file.readFile());
+        if (bytes.length !== size) throw new Error('BACKUP_INVALID');
+        await this.put(filename, bytes, stored, auth);
+        await auth?.finish();
+      } else {
         const manifest: Manifest = { format: 'stream-panel-chunks-v1', filename, size, sha256: '', parts: [] },
           digest = createHash('sha256');
         for (let offset = 0; offset < size;) {
@@ -166,10 +203,11 @@ export class CloudBackup {
           }
           digest.update(bytes);
           const name = partName(filename, manifest.parts.length);
-          await this.put(name, bytes, stored);
-          manifest.parts.push({ name, size: bytes.length, sha256: hash(bytes) });
+          const sha256 = await this.put(name, bytes, stored, auth);
+          manifest.parts.push({ name, size: bytes.length, sha256 });
           offset += bytes.length;
         }
+        await auth?.finish();
         manifest.sha256 = digest.digest('hex');
         // Once publication starts a lost response may hide a committed manifest.
         // Leave its verified parts available for both recovery and immutable retry.
@@ -183,7 +221,7 @@ export class CloudBackup {
     } finally {
       await file.close();
     }
-    await this.rotate(filename);
+    await this.rotate(filename, published);
   }
   private async removeObjects(keys: string[]) {
     // Storage accepts at most 1000 keys per call. Keep upload/manifest order
@@ -215,12 +253,9 @@ export class CloudBackup {
     throw new Error('BACKUP_LIST_LIMIT');
   }
   /** The installation allocation is separate from the organization/project quota. */
-  private async checkBudget(filename: string, size: number) {
+  private async checkBudget(filename: string, size: number, reclaim = true): Promise<void> {
     const budget = this.options.budgetBytes;
     if (budget === undefined) return;
-    // Reclaim only points already superseded by existing archives. The proposed
-    // upload must never cause a recovery point to disappear before it verifies.
-    await this.rotate(filename, true);
     const listed = await this.list(this.prefix);
     // Reserve each immutable key once, including when a previous attempt left only some parts.
     const pending = new Map<string, number>();
@@ -255,10 +290,18 @@ export class CloudBackup {
           if (/^\d{4}\.part$/.test(part.name)) count(row.name + '/' + part.name, part.metadata?.size);
     }
     for (const bytes of pending.values()) used += bytes;
-    if (used > budget) throw new Error('BACKUP_CLOUD_BUDGET_EXCEEDED');
+    if (used <= budget) return;
+    if (reclaim && (await this.rotate(filename, undefined, listed)))
+      return await this.checkBudget(filename, size, false);
+    throw new Error('BACKUP_CLOUD_BUDGET_EXCEEDED');
   }
-  private async rotate(filename: string, beforeUpload = false) {
-    const listed = await this.list(this.prefix);
+  private async rotate(filename: string, uploaded: string | undefined, listing?: { name: string }[]) {
+    const beforeUpload = uploaded === undefined;
+    const listed = listing ?? (await this.list(this.prefix));
+    const entries = new Set(listed.map((row) => row.name));
+    const manifest = filename + '.manifest.json';
+    if (uploaded && (!entries.has(uploaded) || entries.has(uploaded === filename ? manifest : filename)))
+      throw new Error('BACKUP_UPLOAD_NOT_VERIFIED');
     const owned = [
       ...new Set(
         listed
@@ -268,7 +311,6 @@ export class CloudBackup {
     ]
       .sort()
       .reverse() as string[];
-    if (!beforeUpload && !owned.includes(filename)) throw new Error('BACKUP_UPLOAD_NOT_VERIFIED');
     const remove: string[] = [];
     const pending = new Set(this.options.pending?.());
     if (beforeUpload) pending.add(filename);
@@ -276,31 +318,29 @@ export class CloudBackup {
     // A previous attempt can leave a manifest without all its parts. Pending
     // uploads cannot displace any recovery point until verification succeeds.
     const published = owned.filter((name) => !pending.has(name));
-    const keep = retainedBackups(published, Date.now(), filename);
+    const { keep, replacementFor } = backupRetention(published, Date.now(), filename);
     for (const name of pending) keep.add(name);
     // A delayed retry can run after every point has aged out. Always retain both
     // the latest recovery point and the archive whose verified upload we report.
     if (published[0]) keep.add(published[0]);
     if (owned.includes(filename)) keep.add(filename);
     const obsolete = owned.filter((n) => !keep.has(n));
-    const entries = new Set(listed.map((row) => row.name));
-    // For older installations the queue can already have dropped a failed
-    // archive. Check the surviving manifests before pruning their fallbacks.
-    if (obsolete.length) {
-      for (const name of published) {
-        if (!keep.has(name) || name === filename || !entries.has(name + '.manifest.json')) continue;
-        try {
-          const manifest = await this.readManifest(name);
-          const sizes = new Map(
-            (await this.list(this.prefix + '/' + name + '.parts')).map((part) => [
-              name + '.parts/' + part.name,
-              Number(part.metadata?.size),
-            ]),
-          );
-          if (manifest.parts.every((part) => sizes.get(part.name) === part.size)) continue;
-        } catch {
-          // Unreadable recovery points cannot justify pruning a fallback.
-        }
+    // Verify the point displacing each fallback, once per retention window.
+    // For expired points use the fresh read-back or the latest published point.
+    const replacements = new Set<string>();
+    for (const name of obsolete) {
+      const replacement = replacementFor(name) ?? (beforeUpload ? published[0] : filename);
+      if (!replacement) {
+        obsolete.length = 0;
+        break;
+      }
+      if (replacement !== filename) replacements.add(replacement);
+    }
+    for (const name of replacements) {
+      try {
+        await this.readArchive(name);
+      } catch {
+        // Missing, damaged or unverifiable archives cannot justify pruning.
         obsolete.length = 0;
         break;
       }
@@ -314,7 +354,8 @@ export class CloudBackup {
       if (entries.has(name + '.manifest.json')) {
         await removeParts(name + '.parts');
         remove.push(`${this.prefix}/${name}.manifest.json`);
-      } else remove.push(`${this.prefix}/${name}`);
+      }
+      if (entries.has(name)) remove.push(`${this.prefix}/${name}`);
     }
     // Uploads are serialized per installation. Only collect abandoned parts
     // outside the full retention window, never a queued or published archive.
@@ -334,6 +375,7 @@ export class CloudBackup {
       await removeParts(folder);
     }
     await this.removeObjects(remove);
+    return remove.length > 0;
   }
   private async readManifest(filename: string) {
     const manifest = JSON.parse(
@@ -365,9 +407,12 @@ export class CloudBackup {
     }
     return manifest;
   }
-  async downloadFile(filename: string, destination: string) {
-    if (!validName.test(filename)) throw new Error('BACKUP_NOT_FOUND');
-    await this.ready();
+  private async readArchive(filename: string, file?: Awaited<ReturnType<typeof open>>) {
+    const auth = await this.authenticator();
+    const accept = (chunk: Uint8Array) => {
+      auth?.update(chunk);
+      return file?.writeFile(chunk);
+    };
     const direct = await this.call(
       `object/authenticated/${this.bucket}/${this.prefix}/${filename}`,
       'GET',
@@ -375,23 +420,34 @@ export class CloudBackup {
       'application/json',
       true,
     );
+    if (direct) {
+      // Legacy direct objects have no manifest. A keyless restore may still
+      // download them, but unauthenticated bytes never authorize rotation.
+      if (!auth && !file) {
+        await this.discard(direct);
+        throw new Error('BACKUP_INVALID');
+      }
+      await this.consume(direct, singleLimit, accept);
+    } else {
+      const manifest = await this.readManifest(filename);
+      const digest = createHash('sha256');
+      for (const part of manifest.parts) {
+        const response = (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${part.name}`))!;
+        await this.verifyObject(response, part.size, part.sha256, (chunk) => {
+          digest.update(chunk);
+          return accept(chunk);
+        });
+      }
+      if (digest.digest('hex') !== manifest.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+    }
+    await auth?.finish();
+  }
+  async downloadFile(filename: string, destination: string) {
+    if (!validName.test(filename)) throw new Error('BACKUP_NOT_FOUND');
+    await this.ready();
     const file = await open(destination, 'wx', 0o600);
     try {
-      if (direct) await file.writeFile(await this.bytes(direct, singleLimit));
-      else {
-        const manifest = await this.readManifest(filename);
-        const digest = createHash('sha256');
-        for (const part of manifest.parts) {
-          const bytes = await this.bytes(
-            (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${part.name}`))!,
-            part.size,
-          );
-          if (bytes.length !== part.size || hash(bytes) !== part.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
-          await file.writeFile(bytes);
-          digest.update(bytes);
-        }
-        if (digest.digest('hex') !== manifest.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
-      }
+      await this.readArchive(filename, file);
       await file.sync();
     } catch (error) {
       await rm(destination, { force: true });

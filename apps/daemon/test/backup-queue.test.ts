@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { sealBackup } from '../src/backup-format.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -162,7 +163,9 @@ test('a missing local archive is recorded without blocking later uploads and upl
     posts: string[] = [];
   await mkdir(join(dir, 'backups'));
   await writeFile(join(dir, 'service'), 'fixture');
-  await writeFile(join(dir, 'backups', present), 'present archive');
+  const key = randomBytes(32);
+  await writeFile(join(dir, 'key'), key.toString('hex'));
+  await writeFile(join(dir, 'backups', present), sealBackup(Buffer.from('present archive'), key));
   await writeFile(
     join(dir, 'backup-state.json'),
     JSON.stringify({
@@ -216,7 +219,7 @@ test('a missing local archive is recorded without blocking later uploads and upl
     assert.ok(backup.status.cloud.lastSuccessAt);
     assert.ok(posts.some((name) => name.endsWith('/' + present)));
 
-    await writeFile(join(dir, 'backups', missing), 'restored archive');
+    await writeFile(join(dir, 'backups', missing), sealBackup(Buffer.from('restored archive'), key));
     await backup.retryPending();
     state = JSON.parse(await readFile(join(dir, 'backup-state.json'), 'utf8'));
     assert.deepEqual(state.pending, []);

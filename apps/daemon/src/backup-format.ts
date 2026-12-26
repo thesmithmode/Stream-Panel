@@ -6,7 +6,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { CURRENT_SCHEMA_VERSION } from '../../../packages/core/src/schema.js';
 
 const magic = Buffer.from('SPBK1');
-const maxPayloadSize = 64 * 1024 * 1024;
+export const BACKUP_PAYLOAD_MAX_SIZE = 64 * 1024 * 1024;
 export const BACKUP_BLOB_MAX_SIZE = 48 * 1024 * 1024;
 
 export function validateSnapshot(db: Database.Database): void {
@@ -27,7 +27,7 @@ export function validateSnapshot(db: Database.Database): void {
 
 export function sealBackup(payload: Buffer, key: Buffer): Buffer {
   if (key.length !== 32) throw new Error('INVALID_BACKUP_KEY');
-  if (payload.length > maxPayloadSize) throw new Error('BACKUP_SIZE_LIMIT');
+  if (payload.length > BACKUP_PAYLOAD_MAX_SIZE) throw new Error('BACKUP_SIZE_LIMIT');
   const iv = randomBytes(12),
     cipher = createCipheriv('aes-256-gcm', key, iv);
   const compressed = gzipSync(payload);
@@ -39,7 +39,7 @@ export function openBackup(blob: Buffer, key: Buffer): Buffer {
   const cipher = createDecipheriv('aes-256-gcm', key, blob.subarray(5, 17));
   cipher.setAuthTag(blob.subarray(-16));
   return gunzipSync(Buffer.concat([cipher.update(blob.subarray(17, -16)), cipher.final()]), {
-    maxOutputLength: maxPayloadSize,
+    maxOutputLength: BACKUP_PAYLOAD_MAX_SIZE,
   });
 }
 
