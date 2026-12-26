@@ -274,13 +274,13 @@ test('archive authentication handles split headers, ciphertext and tags', async 
   for (const sizes of [[1], [17, 16, 31, 5], [2, 1, 99]]) {
     const auth = backupAuthenticator(key);
     for await (const chunk of chunks(data, sizes)) auth.update(chunk);
-    auth.finish();
+    await auth.finish();
   }
   for (const invalid of [data.subarray(0, 15), data.subarray(0, 32), Buffer.alloc(40), data.subarray(0, -1)]) {
     const auth = backupAuthenticator(key);
-    assert.throws(() => {
+    await assert.rejects(async () => {
       auth.update(invalid);
-      auth.finish();
+      await auth.finish();
     }, /BACKUP_INVALID|BACKUP_UPLOAD_VERIFY_FAILED/);
   }
 });

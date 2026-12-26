@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -93,6 +93,41 @@ test('cloud retention requires a recoverable replacement', async (t) => {
       restored.close();
     }
   };
+  await t.test('a compressed SPBK2 mistaken for an oversized SPBK1 cannot displace a fallback', async () => {
+    const source = new Database(':memory:');
+    source.exec(
+      'CREATE TABLE sp_auth_sessions(id); CREATE TABLE marker(value); INSERT INTO marker VALUES (42); CREATE TABLE padding AS SELECT zeroblob(67108864) AS data',
+    );
+    const path = join(dir, 'compressed');
+    try {
+      await sealBackupFile(
+        (async function* () {
+          yield header;
+          yield meta;
+          yield source.serialize();
+        })(),
+        path,
+        key,
+      );
+    } finally {
+      source.close();
+    }
+    const bytes = await readFile(path);
+    assert.ok(bytes.length < CLOUD_PART_SIZE);
+    objects = new Map([
+      [old, good],
+      [candidate, bytes],
+    ]);
+    await restore(candidate, 'compressed-valid');
+    bytes[4] = '1'.charCodeAt(0);
+    options.budgetBytes = bytes.length + good.length - 1;
+    await assert.rejects(cloud.uploadFile(next, small), /BUDGET_EXCEEDED/);
+    await restore(old, 'compressed-fallback');
+    await assert.rejects(
+      cloud.downloadFile(candidate, join(dir, 'invalid-format')),
+      /BACKUP_SIZE_LIMIT|BACKUP_INVALID/,
+    );
+  });
   for (const mode of [
     'byte',
     'total',

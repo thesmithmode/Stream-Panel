@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readFile, rm } from 'node:fs/promises';
+import { BACKUP_BLOB_MAX_SIZE as singleLimit } from './backup-format.js';
 import { backupTimestamp, backupRetention } from './backup-policy.js';
 import { backupAuthenticator, BACKUP_STREAM_MAX_SIZE } from './backup-stream.js';
 export const CLOUD_PART_SIZE = 16 * 1024 * 1024;
-const singleLimit = 48 * 1024 * 1024;
+
 const manifestLimit = 1024 * 1024;
 const partName = (filename: string, index: number) => `${filename}.parts/${String(index).padStart(4, '0')}.part`;
 const validName = /^stream-panel-[\dTZ-]+-[a-f0-9]{8}\.spbk$/;
@@ -188,7 +189,7 @@ export class CloudBackup {
         const bytes = blob ?? (await file.readFile());
         if (bytes.length !== size) throw new Error('BACKUP_INVALID');
         await this.put(filename, bytes, stored, auth);
-        auth?.finish();
+        await auth?.finish();
       } else {
         const manifest: Manifest = { format: 'stream-panel-chunks-v1', filename, size, sha256: '', parts: [] },
           digest = createHash('sha256');
@@ -206,7 +207,7 @@ export class CloudBackup {
           manifest.parts.push({ name, size: bytes.length, sha256 });
           offset += bytes.length;
         }
-        auth?.finish();
+        await auth?.finish();
         manifest.sha256 = digest.digest('hex');
         // Once publication starts a lost response may hide a committed manifest.
         // Leave its verified parts available for both recovery and immutable retry.
@@ -439,7 +440,7 @@ export class CloudBackup {
       }
       if (digest.digest('hex') !== manifest.sha256) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
     }
-    auth?.finish();
+    await auth?.finish();
   }
   async downloadFile(filename: string, destination: string) {
     if (!validName.test(filename)) throw new Error('BACKUP_NOT_FOUND');
