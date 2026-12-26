@@ -8,6 +8,7 @@ export const CLOUD_PART_SIZE = 16 * 1024 * 1024;
 
 export class InvalidLocalArchive extends Error {}
 class StorageFull extends Error {}
+class ObjectMismatch extends Error {}
 
 const manifestLimit = 1024 * 1024;
 const partName = (filename: string, index: number) => `${filename}.parts/${String(index).padStart(4, '0')}.part`;
@@ -104,11 +105,16 @@ export class CloudBackup {
     });
     return Buffer.concat(chunks);
   }
-  private async consume(response: Response, limit: number, accept: (chunk: Uint8Array) => void | Promise<void>) {
+  private async consume(
+    response: Response,
+    limit: number,
+    accept: (chunk: Uint8Array) => void | Promise<void>,
+    overLimit = () => new Error('BACKUP_SIZE_LIMIT'),
+  ) {
     const size = Number(response.headers.get('content-length'));
     if (Number.isFinite(size) && size > limit) {
       await this.discard(response);
-      throw new Error('BACKUP_SIZE_LIMIT');
+      throw overLimit();
     }
     const reader = response.body?.getReader();
     if (!reader) return 0;
@@ -118,7 +124,7 @@ export class CloudBackup {
         const next = await reader.read();
         if (next.done) break;
         n += next.value.length;
-        if (n > limit) throw new Error('BACKUP_SIZE_LIMIT');
+        if (n > limit) throw overLimit();
         await accept(next.value);
       }
       return n;
@@ -170,11 +176,16 @@ export class CloudBackup {
     accept?: (chunk: Uint8Array) => void | Promise<void>,
   ) {
     const digest = createHash('sha256');
-    const length = await this.consume(response, size, (chunk) => {
-      digest.update(chunk);
-      return accept?.(chunk);
-    });
-    if (length !== size || digest.digest('hex') !== expected) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+    const length = await this.consume(
+      response,
+      size,
+      (chunk) => {
+        digest.update(chunk);
+        return accept?.(chunk);
+      },
+      () => new ObjectMismatch('BACKUP_SIZE_LIMIT'),
+    );
+    if (length !== size || digest.digest('hex') !== expected) throw new ObjectMismatch('BACKUP_UPLOAD_VERIFY_FAILED');
   }
   async uploadFile(filename: string, path: string, blob?: Buffer) {
     if (!validName.test(filename)) throw new Error('BACKUP_NOT_FOUND');
@@ -216,7 +227,15 @@ export class CloudBackup {
         await this.checkBudget(filename, size);
         await publish(filename, bytes, stored);
       } else {
-        await this.checkBudget(filename, size);
+        // An immutable part can predate local damage. On a mismatch stop
+        // publishing, but finish authenticating the remaining local bytes.
+        // Only a failed local check lets the queue move past this archive.
+        let conflict: ObjectMismatch | undefined;
+        const deferConflict = (error: unknown) => {
+          if (!auth || !(error instanceof ObjectMismatch)) throw error;
+          conflict = error;
+        };
+        await this.checkBudget(filename, size).catch(deferConflict);
         const manifest: Manifest = { format: 'stream-panel-chunks-v1', filename, size, sha256: '', parts: [] },
           digest = createHash('sha256');
         for (let offset = 0; offset < size;) {
@@ -227,13 +246,15 @@ export class CloudBackup {
             if (!result.bytesRead) throw new InvalidLocalArchive('BACKUP_INVALID');
             read += result.bytesRead;
           }
+          offset += bytes.length;
+          await authenticate(bytes, offset === size);
+          if (conflict) continue;
           digest.update(bytes);
           const name = partName(filename, manifest.parts.length);
-          await authenticate(bytes, offset + bytes.length === size);
-          const sha256 = await publish(name, bytes, stored);
-          manifest.parts.push({ name, size: bytes.length, sha256 });
-          offset += bytes.length;
+          const sha256 = await publish(name, bytes, stored).catch(deferConflict);
+          if (sha256) manifest.parts.push({ name, size: bytes.length, sha256 });
         }
+        if (conflict) throw conflict;
         manifest.sha256 = digest.digest('hex');
         // Once publication starts a lost response may hide a committed manifest.
         // Leave its verified parts available for both recovery and immutable retry.
@@ -301,7 +322,7 @@ export class CloudBackup {
       const expected = pending.get(name);
       if (expected !== undefined) {
         if (name === manifest ? bytes > manifestLimit : bytes !== expected)
-          throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+          throw new ObjectMismatch('BACKUP_UPLOAD_VERIFY_FAILED');
         pending.delete(name);
       }
     };
@@ -309,7 +330,8 @@ export class CloudBackup {
       if (typeof row.name !== 'string') continue;
       if (validName.test(row.name) || (row.name.endsWith('.manifest.json') && validName.test(row.name.slice(0, -14)))) {
         // A direct object would shadow the chunked archive on restore.
-        if (row.name === (size <= singleLimit ? manifest : filename)) throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+        if (row.name === (size <= singleLimit ? manifest : filename))
+          throw new ObjectMismatch('BACKUP_UPLOAD_VERIFY_FAILED');
         count(row.name, row.metadata?.size);
       } else if (row.name.endsWith('.parts') && validName.test(row.name.slice(0, -6)))
         for (const part of await this.list(this.prefix + '/' + row.name))
