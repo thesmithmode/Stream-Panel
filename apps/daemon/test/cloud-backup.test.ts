@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { sealBackup } from '../src/backup-format.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm, stat, open } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -357,7 +358,11 @@ test('cloud budget preflight reclaims only already superseded points and preserv
     service = join(dir, 'key'),
     source = join(dir, 'source');
   await writeFile(service, 'fixture');
-  await writeFile(source, 'small backup');
+  const key = Buffer.alloc(32),
+    keyFile = join(dir, 'encryption-key');
+  const archive = sealBackup(Buffer.from('small backup'), key);
+  await writeFile(keyFile, key.toString('hex'));
+  await writeFile(source, archive);
   const expired = 'stream-panel-2098-12-01T00-00-00-000Z-12345678.spbk',
     latest = 'stream-panel-2099-01-31T00-00-00-000Z-12345678.spbk',
     next = 'stream-panel-2099-02-01T00-00-00-000Z-12345678.spbk';
@@ -371,8 +376,8 @@ test('cloud budget preflight reclaims only already superseded points and preserv
       'historical-retry',
     ]) {
       const objects = new Map<string, Buffer>([
-        [expired, Buffer.from('small backup')],
-        ...(mode === 'last-expired' ? [] : [[latest, Buffer.from('small backup')] as [string, Buffer]]),
+        [expired, archive],
+        ...(mode === 'last-expired' ? [] : [[latest, archive] as [string, Buffer]]),
       ]);
       const deletes: string[] = [],
         writes: string[] = [];
@@ -391,7 +396,9 @@ test('cloud budget preflight reclaims only already superseded points and preserv
         }
         const name = path.slice(path.lastIndexOf('/') + 1);
         if (path.includes('/object/authenticated/'))
-          return new Response(mode === 'verify-failed' ? 'corrupt' : new Uint8Array(objects.get(name)!));
+          return new Response(
+            mode === 'verify-failed' && name === next ? 'corrupt' : new Uint8Array(objects.get(name)!),
+          );
         assert.equal(init?.method, 'POST');
         writes.push(name);
         if (mode === 'upload-failed' || mode === 'historical-retry') return Response.json({}, { status: 503 });
@@ -402,7 +409,9 @@ test('cloud budget preflight reclaims only already superseded points and preserv
         {
           url: 'https://fixture.supabase.co',
           serviceKeyFile: service,
-          budgetBytes: mode === 'last-expired' || mode === 'protected-budget' ? 20 : 24,
+          keyFile,
+          budgetBytes:
+            mode === 'last-expired' || mode === 'protected-budget' ? 2 * archive.length - 1 : 2 * archive.length,
         },
         request,
       );

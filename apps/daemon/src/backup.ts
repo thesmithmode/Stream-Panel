@@ -249,6 +249,7 @@ export class BackupService {
           {
             url: this.options.url!,
             serviceKeyFile: this.options.serviceKeyFile,
+            keyFile: this.options.keyFile,
             bucket: this.options.bucket,
             prefix: 'stream-panel/' + this.ledger!.installationId,
             budgetBytes: this.options.cloudBudgetBytes,

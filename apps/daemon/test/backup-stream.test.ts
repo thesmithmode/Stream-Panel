@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BACKUP_STREAM_MAX_SIZE, openBackupFile, sealBackupFile } from '../src/backup-stream.js';
+import { BACKUP_STREAM_MAX_SIZE, backupAuthenticator, openBackupFile, sealBackupFile } from '../src/backup-stream.js';
 
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
@@ -261,5 +261,26 @@ test('streaming backups restore more than two GiB without buffering the database
     assert.equal((await stat(restored)).size, size);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('archive authentication handles split headers, ciphertext and tags', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-auth-stream-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const key = randomBytes(32),
+    path = join(dir, 'archive');
+  await sealBackupFile(chunks(randomBytes(256)), path, key);
+  const data = await readFile(path);
+  for (const sizes of [[1], [17, 16, 31, 5], [2, 1, 99]]) {
+    const auth = backupAuthenticator(key);
+    for await (const chunk of chunks(data, sizes)) auth.update(chunk);
+    auth.finish();
+  }
+  for (const invalid of [data.subarray(0, 15), data.subarray(0, 32), Buffer.alloc(40), data.subarray(0, -1)]) {
+    const auth = backupAuthenticator(key);
+    assert.throws(() => {
+      auth.update(invalid);
+      auth.finish();
+    }, /BACKUP_INVALID|BACKUP_UPLOAD_VERIFY_FAILED/);
   }
 });
