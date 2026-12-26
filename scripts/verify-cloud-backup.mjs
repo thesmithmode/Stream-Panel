@@ -48,7 +48,7 @@ try {
     try {
       // Read startup state inside the retry window: health can become ready before the first snapshot.
       const ledger = JSON.parse(await readFile(join(dir, 'backup-state.json'), 'utf8'));
-      const cloud = new CloudBackup({ url, serviceKeyFile, prefix: 'stream-panel/' + ledger.installationId });
+      const cloud = new CloudBackup({ url, serviceKeyFile, keyFile, prefix: 'stream-panel/' + ledger.installationId });
       const files = (await readdir(join(dir, 'backups')))
         .filter((x) => /^stream-panel-[\dTZ-]+-[a-f0-9]{8}\.spbk$/.test(x))
         .sort()

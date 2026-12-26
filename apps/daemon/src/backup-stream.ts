@@ -183,3 +183,44 @@ export async function openBackupFile(
     if (closeError && !failure) throw invalid(closeError);
   }
 }
+
+// SPBK1 and SPBK2 share the same envelope. Authenticate ciphertext without
+// retaining plaintext or inflating it. The last 16 bytes are the GCM tag.
+export function backupAuthenticator(key: Buffer) {
+  const header = Buffer.alloc(headerSize);
+  let filled = 0,
+    tail = Buffer.alloc(0);
+  let cipher: import('node:crypto').DecipherGCM | undefined;
+  return {
+    update(chunk: Uint8Array) {
+      if (!cipher) {
+        const n = Math.min(headerSize - filled, chunk.length);
+        header.set(chunk.subarray(0, n), filled);
+        filled += n;
+        if (filled < headerSize) return;
+        if (!['SPBK1', 'SPBK2'].includes(header.toString('latin1', 0, 5))) throw new Error('BACKUP_INVALID');
+        cipher = createDecipheriv('aes-256-gcm', key, header.subarray(5));
+        chunk = chunk.subarray(n);
+      }
+      const end = chunk.length - tagSize;
+      if (end >= 0) {
+        cipher.update(tail);
+        cipher.update(chunk.subarray(0, end));
+        tail = Buffer.from(chunk.subarray(end));
+      } else {
+        const combined = Buffer.concat([tail, chunk]);
+        if (combined.length > tagSize) cipher.update(combined.subarray(0, -tagSize));
+        tail = combined.subarray(-tagSize);
+      }
+    },
+    finish() {
+      if (!cipher || tail.length !== tagSize) throw new Error('BACKUP_INVALID');
+      try {
+        cipher.setAuthTag(tail);
+        cipher.final();
+      } catch {
+        throw new Error('BACKUP_UPLOAD_VERIFY_FAILED');
+      }
+    },
+  };
+}
