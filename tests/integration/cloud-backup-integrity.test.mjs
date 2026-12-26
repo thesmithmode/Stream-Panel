@@ -53,6 +53,10 @@ test('cloud retention requires a recoverable replacement', async (t) => {
     const path = new URL(input).pathname;
     if (path.includes('/bucket/')) return Response.json({ public: false });
     if (path.includes('/object/list/')) {
+      if (fault === 'oversized-list') {
+        fault = '';
+        return new Response('[]', { headers: { 'Content-Length': '5000000' } });
+      }
       const prefix = JSON.parse(init.body).prefix.slice(options.prefix.length + 1);
       const folder = prefix ? prefix + '/' : '';
       const names = new Set(
@@ -69,6 +73,10 @@ test('cloud retention requires a recoverable replacement', async (t) => {
     const name = path.split('/' + options.prefix + '/')[1];
     if (init.method === 'POST') {
       posts.push(name);
+      if (fault === 'oversized-error') {
+        fault = '';
+        return new Response('bad request', { status: 400, headers: { 'Content-Length': '17000' } });
+      }
       if (fault === 'manifest-full' && name.endsWith('.json') && objects.has(old))
         return new Response(null, { status: 507 });
       if (fault === 'capacity' && objects.size >= 2) return new Response(null, { status: 507 });
@@ -80,6 +88,10 @@ test('cloud retention requires a recoverable replacement', async (t) => {
       objects.set(name, Buffer.from(init.body));
       if ((fault === 'lost' || fault === 'manifest-full') && name.endsWith('.json')) throw Error('lost');
       return Response.json({});
+    }
+    if (fault === 'oversized-part' && name === first) {
+      fault = '';
+      return new Response('part', { headers: { 'Content-Length': String(CLOUD_PART_SIZE + 1) } });
     }
     if (fault === 'offline' && name.startsWith(candidate)) return new Response(null, { status: 503 });
     return objects.has(name) ? new Response(objects.get(name)) : new Response(null, { status: 404 });
@@ -135,6 +147,68 @@ test('cloud retention requires a recoverable replacement', async (t) => {
     assert.deepEqual(JSON.parse(await readFile(ledger, 'utf8')).pending, []);
     await restore(candidate, 'queue-repaired');
   });
+  for (const mode of ['checksum', 'preflight', 'oversized-part']) {
+    const preflight = mode === 'preflight';
+    await t.test('conflicting part requires confirmed local damage before queue progress: ' + mode, async (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2000-01-02T05:00:00Z') });
+      const root = await mkdtemp(join(dir, 'conflict-'));
+      await mkdir(join(root, 'backups'));
+      const path = join(root, 'backups', candidate);
+      const ledger = join(root, 'backup-state.json');
+      await writeFile(
+        ledger,
+        JSON.stringify({
+          version: 1,
+          installationId,
+          uploaded: [],
+          pending: [candidate, next],
+          attempts: 0,
+          retryAt: 0,
+        }),
+      );
+      await writeFile(join(root, 'backups', next), good);
+      const local = await readFile(large);
+      const other = Buffer.from(chunks.get(first).subarray(0, preflight ? 100 : CLOUD_PART_SIZE));
+      other[99] ^= 1;
+      objects = new Map([
+        [old, good],
+        [first, other],
+      ]);
+      const service = new BackupService(root, { ...options, cloudBudgetBytes: 6 * CLOUD_PART_SIZE }, request);
+      t.after(() => service.stop());
+      for (const damaged of [false, true]) {
+        if (damaged) {
+          local[22] ^= 1;
+          if (!preflight) objects.set(first, chunks.get(first));
+        }
+        const existing = objects.get(first);
+        await writeFile(path, local);
+        posts.length = 0;
+        if (damaged && mode !== 'oversized-part') {
+          fault = preflight ? 'oversized-list' : 'oversized-error';
+          await service.retryPending(Date.now(), true);
+          const failed = JSON.parse(await readFile(ledger, 'utf8'));
+          assert.equal(failed.cloud.error, 'BACKUP_SIZE_LIMIT');
+          assert.deepEqual(failed.pending, [candidate, next]);
+          assert.deepEqual(posts, preflight ? [] : [first]);
+          posts.length = 0;
+          await restore(old, 'transport-fallback-' + mode);
+        }
+        if (mode === 'oversized-part') fault = mode;
+        await service.retryPending(Date.now(), true);
+        const state = JSON.parse(await readFile(ledger, 'utf8'));
+        assert.equal(
+          state.cloud.error,
+          mode === 'oversized-part' && !damaged ? 'BACKUP_SIZE_LIMIT' : 'BACKUP_UPLOAD_VERIFY_FAILED',
+        );
+        assert.equal(objects.get(first), existing);
+        await restore(old, 'conflict-fallback-' + mode + '-' + damaged);
+        assert.deepEqual(state.pending, damaged ? [candidate] : [candidate, next]);
+        assert.deepEqual(posts, [...(preflight ? [] : [first]), ...(damaged ? [next] : [])]);
+      }
+      await restore(next, 'conflict-next-' + mode);
+    });
+  }
   for (const mode of ['capacity', 'server', 'busy', 'damaged']) {
     await t.test('server quota with spare local budget: ' + mode, async () => {
       const replacement = Buffer.from(good);
