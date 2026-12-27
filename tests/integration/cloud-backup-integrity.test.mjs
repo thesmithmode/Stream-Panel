@@ -84,6 +84,12 @@ test('cloud retention requires a recoverable replacement', async (t) => {
       if (fault === 'server') return new Response(null, { status: 507 });
       if ((fault === 'part' && name.endsWith('0001.part')) || (fault === 'manifest' && name.endsWith('.json')))
         throw Error('interrupted');
+      if (fault === 'corrupt-before-manifest' && name === next + '.manifest.json') {
+        const part = next + '.parts/0000.part';
+        const damaged = Buffer.from(objects.get(part));
+        damaged[99] ^= 1;
+        objects.set(part, damaged);
+      }
       if (objects.has(name)) return new Response(null, { status: 409 });
       objects.set(name, Buffer.from(init.body));
       if ((fault === 'lost' || fault === 'manifest-full') && name.endsWith('.json')) throw Error('lost');
@@ -114,6 +120,17 @@ test('cloud retention requires a recoverable replacement', async (t) => {
       restored.close();
     }
   };
+  await t.test('corruption after part read-back preserves the last usable backup', async () => {
+    objects = new Map([[old, good]]);
+    fault = 'corrupt-before-manifest';
+    try {
+      await assert.rejects(cloud.uploadFile(next, large), /BACKUP_UPLOAD_VERIFY_FAILED/);
+      await restore(old, 'after-part-read-back');
+      await assert.rejects(cloud.downloadFile(next, join(dir, 'corrupted-fresh.spbk')), /BACKUP_UPLOAD_VERIFY_FAILED/);
+    } finally {
+      fault = '';
+    }
+  });
   await t.test('a damaged pending file does not block a restorable upload or get forgotten', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2000-01-02T05:00:00Z') });
     objects = new Map([[old, good]]);

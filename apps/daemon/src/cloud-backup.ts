@@ -14,6 +14,7 @@ const manifestLimit = 1024 * 1024;
 const partName = (filename: string, index: number) => `${filename}.parts/${String(index).padStart(4, '0')}.part`;
 const validName = /^stream-panel-[\dTZ-]+-[a-f0-9]{8}\.spbk$/;
 const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+type ArchiveDigest = { size: number; sha256: string };
 type Part = { name: string; size: number; sha256: string };
 type Manifest = { format: 'stream-panel-chunks-v1'; filename: string; size: number; sha256: string; parts: Part[] };
 /** Immutable encrypted objects; publish the manifest only after every part verifies. */
@@ -192,10 +193,9 @@ export class CloudBackup {
     await this.ready();
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK),
       stored: string[] = [];
-    let published: string;
+    let published: ArchiveDigest & { name: string };
     try {
       const size = (await file.stat()).size;
-      published = size <= singleLimit ? filename : filename + '.manifest.json';
       if (size > BACKUP_STREAM_MAX_SIZE) throw new InvalidLocalArchive('BACKUP_SIZE_LIMIT');
       const auth = await this.authenticator();
       // Authenticate the local bytes. Each immutable read-back must match
@@ -225,7 +225,8 @@ export class CloudBackup {
         if (bytes.length !== size) throw new InvalidLocalArchive('BACKUP_INVALID');
         await authenticate(bytes, true);
         await this.checkBudget(filename, size);
-        await publish(filename, bytes, stored);
+        const sha256 = await publish(filename, bytes, stored);
+        published = { name: filename, size, sha256 };
       } else {
         // An immutable part can predate local damage. On a mismatch stop
         // publishing, but finish authenticating the remaining local bytes.
@@ -259,7 +260,9 @@ export class CloudBackup {
         // Once publication starts a lost response may hide a committed manifest.
         // Leave its verified parts available for both recovery and immutable retry.
         stored.length = 0;
-        await publish(`${filename}.manifest.json`, Buffer.from(JSON.stringify(manifest)));
+        const name = `${filename}.manifest.json`;
+        await publish(name, Buffer.from(JSON.stringify(manifest)));
+        published = { name, size, sha256: manifest.sha256 };
       }
     } catch (error) {
       // Only objects whose immutable POST succeeded belong to this attempt.
@@ -343,12 +346,16 @@ export class CloudBackup {
       return await this.checkBudget(filename, size, false);
     throw new Error('BACKUP_CLOUD_BUDGET_EXCEEDED');
   }
-  private async rotate(filename: string, uploaded: string | undefined, listing?: { name: string }[]) {
+  private async rotate(
+    filename: string,
+    uploaded: (ArchiveDigest & { name: string }) | undefined,
+    listing?: { name: string }[],
+  ) {
     const beforeUpload = uploaded === undefined;
     const listed = listing ?? (await this.list(this.prefix));
     const entries = new Set(listed.map((row) => row.name));
     const manifest = filename + '.manifest.json';
-    if (uploaded && (!entries.has(uploaded) || entries.has(uploaded === filename ? manifest : filename)))
+    if (uploaded && (!entries.has(uploaded.name) || entries.has(uploaded.name === filename ? manifest : filename)))
       throw new Error('BACKUP_UPLOAD_NOT_VERIFIED');
     const owned = [
       ...new Set(
@@ -422,6 +429,8 @@ export class CloudBackup {
         continue;
       await removeParts(folder);
     }
+    // Verify the published archive as a whole after the manifest is visible.
+    if (uploaded) await this.readArchive(filename, undefined, uploaded);
     await this.removeObjects(remove);
     return remove.length > 0;
   }
@@ -455,7 +464,7 @@ export class CloudBackup {
     }
     return manifest;
   }
-  private async readArchive(filename: string, file?: Awaited<ReturnType<typeof open>>) {
+  private async readArchive(filename: string, file?: Awaited<ReturnType<typeof open>>, expected?: ArchiveDigest) {
     const auth = await this.authenticator();
     const accept = (chunk: Uint8Array) => {
       auth?.update(chunk);
@@ -470,14 +479,17 @@ export class CloudBackup {
     );
     if (direct) {
       // Legacy direct objects have no manifest. A keyless restore may still
-      // download them, but unauthenticated bytes never authorize rotation.
-      if (!auth && !file) {
+      // download them. A fresh upload has a trusted digest for rotation.
+      if ((!auth && !file && !expected) || (expected && expected.size > singleLimit)) {
         await this.discard(direct);
         throw new Error('BACKUP_INVALID');
       }
-      await this.consume(direct, singleLimit, accept);
+      if (expected) await this.verifyObject(direct, expected.size, expected.sha256, accept);
+      else await this.consume(direct, singleLimit, accept);
     } else {
       const manifest = await this.readManifest(filename);
+      if (expected && (manifest.size !== expected.size || manifest.sha256 !== expected.sha256))
+        throw new ObjectMismatch('BACKUP_UPLOAD_VERIFY_FAILED');
       const digest = createHash('sha256');
       for (const part of manifest.parts) {
         const response = (await this.call(`object/authenticated/${this.bucket}/${this.prefix}/${part.name}`))!;
