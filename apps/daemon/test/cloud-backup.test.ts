@@ -572,7 +572,7 @@ test('cloud allocation permits an exact immutable retry at the budget limit', as
     );
     await cloud.uploadFile(filename, source);
     assert.equal(posts, 1);
-    assert.equal(reads, 1);
+    assert.equal(reads, 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

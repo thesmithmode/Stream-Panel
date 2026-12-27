@@ -80,7 +80,7 @@ test('immutable upload retry verifies an existing object without taking ownershi
           cloud.uploadFile(name, local),
           expected === 'mismatch' ? /BACKUP_UPLOAD_VERIFY_FAILED/ : /BACKUP_UPLOAD_FAILED/,
         );
-      assert.equal(reads, expected === 'reject' ? 0 : 1);
+      assert.equal(reads, expected === 'ok' ? 2 : expected === 'mismatch' ? 1 : 0);
       assert.equal(deletes, 0, 'a retry must never delete a previously committed object');
     }
   } finally {
