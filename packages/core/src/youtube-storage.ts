@@ -5,7 +5,7 @@ import { RecentEvents } from './recent-events.js';
 import { SubscriberHistory } from './subscriber-history.js';
 import { messageMetadata } from './message-storage.js';
 
-export class YoutubeStorage {
+export class YouTubeStorage {
   constructor(
     private readonly db: Database.Database,
     private readonly links: Pick<IdentityLinks, 'resolveAutoLinkPerson'>,

@@ -13,7 +13,7 @@ export class StreamReports {
     private readonly groups: Pick<SessionGroups, 'root'>,
     private readonly streams: Pick<StreamSessions, 'sessions' | 'historyPage'>,
     private readonly queries: Pick<AudienceQueries, 'botJson' | 'sessionRow'>,
-    private readonly history: AnalyticsHistory,
+    private readonly history: Pick<AnalyticsHistory, 'cachedStreamPreview' | 'query' | 'report' | 'streamReport'>,
     private readonly bots: Pick<PersonBots, 'decorate'>,
   ) {}
 

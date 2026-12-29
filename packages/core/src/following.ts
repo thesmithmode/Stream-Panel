@@ -1,3 +1,5 @@
+import type { AudienceQueries } from './audience-queries.js';
+import type { SessionGroups } from './session-groups.js';
 import { botExclusionSet, isExcludedBot } from './bots.js';
 import { databaseBotExclusions } from './person-bots.js';
 import { streamFollowerObservationsSql } from './follower-queries.js';
@@ -396,4 +398,36 @@ export function followingAnalytics(
     platforms,
     polls: includePolls ? observations : [],
   };
+}
+
+export class FollowerReports {
+  constructor(
+    private readonly db: Database.Database,
+    private readonly reads: Database.Database,
+    private readonly groups: Pick<SessionGroups, 'root'>,
+    private readonly queries: Pick<AudienceQueries, 'sessionRow'>,
+  ) {}
+
+  personFollowing(personId: string, sessionId = '') {
+    sessionId = sessionId ? this.groups.root(sessionId) : '';
+    if (!this.db.prepare('SELECT 1 FROM persons WHERE id=?').get(personId)) throw new Error('PERSON_NOT_FOUND');
+    if (sessionId) this.queries.sessionRow(sessionId);
+    return personFollowing(this.reads, personId, sessionId);
+  }
+  followerChanges(fromMs: number, toMs: number, excluded: readonly string[] | false = [], includePolls = true) {
+    if (
+      !Number.isSafeInteger(fromMs) ||
+      !Number.isSafeInteger(toMs) ||
+      fromMs < 0 ||
+      toMs <= fromMs ||
+      toMs > 8640000000000000
+    )
+      throw Error('INVALID_PERIOD');
+    return followingAnalytics(this.reads, '', { fromMs, toMs }, excluded, includePolls);
+  }
+  followingAnalytics(sessionId: string, excluded: readonly string[] | false = [], includePolls = true) {
+    sessionId = this.groups.root(sessionId);
+    this.queries.sessionRow(sessionId);
+    return followingAnalytics(this.reads, sessionId, undefined, excluded, includePolls);
+  }
 }

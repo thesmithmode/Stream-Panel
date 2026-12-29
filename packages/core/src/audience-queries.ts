@@ -9,6 +9,167 @@ import { AudienceYoutubeActivity } from './audience-query-youtube.js';
 import { AudienceEventQueries } from './audience-query-events.js';
 import { AudienceSummaryQueries } from './audience-query-summary.js';
 
+function sessionChatterHistory(db: Database.Database, sessionId: string, botJson: string) {
+  const pollRows = db
+    .prepare(
+      `SELECT p.id, p.completed_at_ms FROM presence_polls p
+             WHERE p.session_id = ? AND p.status = 'complete'
+             ORDER BY p.completed_at_ms ASC`,
+    )
+    .all(sessionId) as { id: string; completed_at_ms: number }[];
+  const chatterStmt = db.prepare(
+    `SELECT count(*) AS n FROM presence_members m
+           JOIN identities i ON i.id = m.identity_id
+           WHERE m.poll_id = ?
+             AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`,
+  );
+  return pollRows.map((row) => ({
+    atMs: row.completed_at_ms,
+    chatters: (chatterStmt.get(row.id, botJson) as { n: number }).n,
+  }));
+}
+
+function observedAudienceCounts(db: Database.Database, sessionId: string, botJson: string) {
+  const uniquePersonsObserved = (
+    db
+      .prepare(
+        `SELECT count(DISTINCT i.person_id) AS n
+               FROM presence_members m
+               JOIN presence_polls p ON p.id = m.poll_id
+               JOIN identities i ON i.id = m.identity_id
+               WHERE p.session_id = ? AND p.status = 'complete'
+                 AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`,
+      )
+      .get(sessionId, botJson) as { n: number }
+  ).n;
+  const uniqueIdentitiesObserved = (
+    db
+      .prepare(
+        `SELECT count(DISTINCT i.id) AS n
+               FROM presence_members m
+               JOIN presence_polls p ON p.id = m.poll_id
+               JOIN identities i ON i.id = m.identity_id
+               WHERE p.session_id = ? AND p.status = 'complete'
+                 AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`,
+      )
+      .get(sessionId, botJson) as { n: number }
+  ).n;
+  return { uniquePersonsObserved, uniqueIdentitiesObserved };
+}
+
+function summarySessionMetrics(
+  db: Database.Database,
+  presence: AudiencePresenceQueries,
+  sessionId: string | undefined,
+  botJson: string,
+  messageCount: number,
+) {
+  let uniquePersonsObserved: number | null = null;
+  let uniqueIdentitiesObserved: number | null = null;
+  let coverage: {
+    knownMinutes: number;
+    totalMinutes: number;
+    ratio: number | null;
+  } | null = null;
+  let messagesPerMinuteOfSession: number | null = null;
+  let sessionDurationMs: number | null = null;
+  let chattersOverTime: { atMs: number; chatters: number }[] = [];
+  let gapCount = 0;
+  if (sessionId) {
+    const session = db.prepare('SELECT started_at_ms, ended_at_ms FROM sessions WHERE id=?').get(sessionId) as
+      { started_at_ms: number; ended_at_ms: number | null } | undefined;
+    if (session) {
+      const fromMs = Math.floor(session.started_at_ms / 60_000) * 60_000;
+      const endMs = session.ended_at_ms ?? Date.now();
+      const toMs = Math.ceil(endMs / 60_000) * 60_000;
+      sessionDurationMs = sessionWindows(db, sessionId, session.started_at_ms, endMs).reduce(
+        (sum, span) => sum + span.to - span.from,
+        0,
+      );
+      const durationMin = sessionDurationMs / 60_000;
+      messagesPerMinuteOfSession = durationMin > 0 ? Math.round((messageCount / durationMin) * 1000) / 1000 : null;
+      const cov = presence.sessionCoverage(sessionId, fromMs, toMs);
+      coverage = cov;
+      ({ uniquePersonsObserved, uniqueIdentitiesObserved } = observedAudienceCounts(db, sessionId, botJson));
+      chattersOverTime = sessionChatterHistory(db, sessionId, botJson);
+      gapCount = (
+        db
+          .prepare(
+            `SELECT count(*) AS n FROM collection_gaps g
+               WHERE g.started_at_ms < ?
+                 AND (g.ended_at_ms IS NULL OR g.ended_at_ms > ?)`,
+          )
+          .get(toMs, session.started_at_ms) as { n: number }
+      ).n;
+    }
+  } else {
+    gapCount = (
+      db.prepare('SELECT count(*) AS n FROM collection_gaps').get() as {
+        n: number;
+      }
+    ).n;
+  }
+  return {
+    uniquePersonsObserved,
+    uniqueIdentitiesObserved,
+    coverage,
+    messagesPerMinuteOfSession,
+    sessionDurationMs,
+    chattersOverTime,
+    gapCount,
+  };
+}
+
+function personObservationBounds(
+  db: Database.Database,
+  presence: AudiencePresenceQueries,
+  personId: string,
+  sessionId: string | undefined,
+  fromMs: number,
+) {
+  let observedMinutesThisSession: number | null = null;
+  let firstObservedMs: number | null = null;
+  let lastObservedMs: number | null = null;
+  if (sessionId) {
+    const window = presence.sessionMinuteWindow(sessionId);
+    const obs = presence.observedMinutesForPerson(sessionId, personId, window.fromMs, window.toMs);
+    observedMinutesThisSession = obs.observedMinutes;
+    firstObservedMs = obs.firstObservedMs;
+    lastObservedMs = obs.lastObservedMs;
+  } else {
+    const bounds = db
+      .prepare(
+        `SELECT min(p.completed_at_ms) AS first_ms, max(p.completed_at_ms) AS last_ms
+           FROM presence_polls p
+           JOIN presence_members m ON m.poll_id = p.id
+           JOIN identities i ON i.id = m.identity_id
+           WHERE i.person_id = ? AND p.status = 'complete' AND p.completed_at_ms>=${fromMs}`,
+      )
+      .get(personId) as { first_ms: number | null; last_ms: number | null };
+    firstObservedMs = bounds.first_ms;
+    lastObservedMs = bounds.last_ms;
+  }
+  return { observedMinutesThisSession, firstObservedMs, lastObservedMs };
+}
+
+function summarizePersonObservations(
+  windows: ReturnType<ObservedMinuteQueries['forPerson']> | undefined,
+  attended: Set<string>,
+) {
+  let observedBeforeFollowMinutes = 0;
+  let observedSum = 0;
+  let observedSessions = 0;
+  let offsetSum = 0;
+  for (const [id, obs] of windows?.observations ?? []) {
+    observedBeforeFollowMinutes += windows?.before?.get(id)?.minutes ?? 0;
+    attended.add(id);
+    observedSum += obs.minutes;
+    observedSessions++;
+    offsetSum += Math.max(0, obs.first - obs.startedAt);
+  }
+  return { observedBeforeFollowMinutes, observedSum, observedSessions, offsetSum };
+}
+
 /** Read model for audience/history; never owns collectors or mutations. */
 export class AudienceQueries {
   private readonly observed: ObservedMinuteQueries;
@@ -149,91 +310,15 @@ export class AudienceQueries {
       unique_persons_events: number;
       unique_identities_events: number;
     };
-    let uniquePersonsObserved: number | null = null;
-    let uniqueIdentitiesObserved: number | null = null;
-    let coverage: {
-      knownMinutes: number;
-      totalMinutes: number;
-      ratio: number | null;
-    } | null = null;
-    let messagesPerMinuteOfSession: number | null = null;
-    let sessionDurationMs: number | null = null;
-    let chattersOverTime: { atMs: number; chatters: number }[] = [];
-    let gapCount = 0;
-    if (sessionId) {
-      const session = this.db.prepare('SELECT started_at_ms, ended_at_ms FROM sessions WHERE id=?').get(sessionId) as
-        { started_at_ms: number; ended_at_ms: number | null } | undefined;
-      if (session) {
-        const fromMs = Math.floor(session.started_at_ms / 60_000) * 60_000;
-        const endMs = session.ended_at_ms ?? Date.now();
-        const toMs = Math.ceil(endMs / 60_000) * 60_000;
-        sessionDurationMs = sessionWindows(this.db, sessionId, session.started_at_ms, endMs).reduce(
-          (sum, span) => sum + span.to - span.from,
-          0,
-        );
-        const durationMin = sessionDurationMs / 60_000;
-        messagesPerMinuteOfSession =
-          durationMin > 0 ? Math.round(((counts.messages + youtubeMessageCount) / durationMin) * 1000) / 1000 : null;
-        const cov = this.presence.sessionCoverage(sessionId, fromMs, toMs);
-        coverage = cov;
-        uniquePersonsObserved = (
-          this.db
-            .prepare(
-              `SELECT count(DISTINCT i.person_id) AS n
-               FROM presence_members m
-               JOIN presence_polls p ON p.id = m.poll_id
-               JOIN identities i ON i.id = m.identity_id
-               WHERE p.session_id = ? AND p.status = 'complete'
-                 AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`,
-            )
-            .get(sessionId, botJson) as { n: number }
-        ).n;
-        uniqueIdentitiesObserved = (
-          this.db
-            .prepare(
-              `SELECT count(DISTINCT i.id) AS n
-               FROM presence_members m
-               JOIN presence_polls p ON p.id = m.poll_id
-               JOIN identities i ON i.id = m.identity_id
-               WHERE p.session_id = ? AND p.status = 'complete'
-                 AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`,
-            )
-            .get(sessionId, botJson) as { n: number }
-        ).n;
-        const pollRows = this.db
-          .prepare(
-            `SELECT p.id, p.completed_at_ms FROM presence_polls p
-             WHERE p.session_id = ? AND p.status = 'complete'
-             ORDER BY p.completed_at_ms ASC`,
-          )
-          .all(sessionId) as { id: string; completed_at_ms: number }[];
-        const chatterStmt = this.db.prepare(
-          `SELECT count(*) AS n FROM presence_members m
-           JOIN identities i ON i.id = m.identity_id
-           WHERE m.poll_id = ?
-             AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`,
-        );
-        chattersOverTime = pollRows.map((row) => ({
-          atMs: row.completed_at_ms,
-          chatters: (chatterStmt.get(row.id, botJson) as { n: number }).n,
-        }));
-        gapCount = (
-          this.db
-            .prepare(
-              `SELECT count(*) AS n FROM collection_gaps g
-               WHERE g.started_at_ms < ?
-                 AND (g.ended_at_ms IS NULL OR g.ended_at_ms > ?)`,
-            )
-            .get(toMs, session.started_at_ms) as { n: number }
-        ).n;
-      }
-    } else {
-      gapCount = (
-        this.db.prepare('SELECT count(*) AS n FROM collection_gaps').get() as {
-          n: number;
-        }
-      ).n;
-    }
+    const {
+      uniquePersonsObserved,
+      uniqueIdentitiesObserved,
+      coverage,
+      messagesPerMinuteOfSession,
+      sessionDurationMs,
+      chattersOverTime,
+      gapCount,
+    } = summarySessionMetrics(this.db, this.presence, sessionId, botJson, counts.messages + youtubeMessageCount);
     const uniquePeople = new Set(
       (
         this.db
@@ -337,28 +422,13 @@ export class AudienceQueries {
       first_event_ms: number | null;
       last_event_ms: number | null;
     };
-    let observedMinutesThisSession: number | null = null;
-    let firstObservedMs: number | null = null;
-    let lastObservedMs: number | null = null;
-    if (sessionId) {
-      const window = this.presence.sessionMinuteWindow(sessionId);
-      const obs = this.presence.observedMinutesForPerson(sessionId, personId, window.fromMs, window.toMs);
-      observedMinutesThisSession = obs.observedMinutes;
-      firstObservedMs = obs.firstObservedMs;
-      lastObservedMs = obs.lastObservedMs;
-    } else {
-      const bounds = this.db
-        .prepare(
-          `SELECT min(p.completed_at_ms) AS first_ms, max(p.completed_at_ms) AS last_ms
-           FROM presence_polls p
-           JOIN presence_members m ON m.poll_id = p.id
-           JOIN identities i ON i.id = m.identity_id
-           WHERE i.person_id = ? AND p.status = 'complete' AND p.completed_at_ms>=${fromMs}`,
-        )
-        .get(personId) as { first_ms: number | null; last_ms: number | null };
-      firstObservedMs = bounds.first_ms;
-      lastObservedMs = bounds.last_ms;
-    }
+    const { observedMinutesThisSession, firstObservedMs, lastObservedMs } = personObservationBounds(
+      this.db,
+      this.presence,
+      personId,
+      sessionId,
+      fromMs,
+    );
     const recordedStreams = (
       this.db
         .prepare(
@@ -374,19 +444,12 @@ export class AudienceQueries {
         )
         .get(personId) as { at: number | null }
     ).at;
-    let observedBeforeFollowMinutes = 0;
-    let observedSum = 0;
-    let observedSessions = 0;
     const attended = new Set(youtube.sessionIds);
-    let offsetSum = 0;
     const windows = excludedPerson ? undefined : this.observed.forPerson(personId, fromMs, followedAtMs);
-    for (const [id, obs] of windows?.observations ?? []) {
-      observedBeforeFollowMinutes += windows?.before?.get(id)?.minutes ?? 0;
-      attended.add(id);
-      observedSum += obs.minutes;
-      observedSessions++;
-      offsetSum += Math.max(0, obs.first - obs.startedAt);
-    }
+    const { observedBeforeFollowMinutes, observedSum, observedSessions, offsetSum } = summarizePersonObservations(
+      windows,
+      attended,
+    );
     return {
       personId: person.id,
       displayName: person.display_name,
@@ -438,15 +501,17 @@ export class AudienceQueries {
     if (!['messages', 'donations', 'observed_minutes'].includes(sortBy)) throw new Error('INVALID_SORT');
     const capped = Math.min(Math.max(1, Math.floor(limit) || 50), 100);
     const botJson = this.botJson(excludedBotLogins);
-    const sid = sessionId ?? null;
-    const inSession = `(coalesce(e.occurred_at_ms,e.received_at_ms)>=${fromMs} AND (? IS NULL OR e.id IN (SELECT event_id FROM event_sessions WHERE session_id=?)))`;
     if (sortBy === 'donations') return donorRanking(this.db, sessionId, botJson, capped, fromMs, toMs, currency);
-    if (sortBy === 'observed_minutes') {
-      if (!sessionId) {
-        // Rank exact lifetime minutes across all confirmed observations.
-        const rows = this.db
-          .prepare(
-            `SELECT p.id, p.display_name, p.revision,
+    if (sortBy === 'observed_minutes') return this.observedRanking(sessionId, botJson, capped, fromMs);
+    return this.messageRanking(sessionId, botJson, capped, fromMs);
+  }
+
+  private observedRanking(sessionId: string | undefined, botJson: string, capped: number, fromMs: number) {
+    if (!sessionId) {
+      // Rank exact lifetime minutes across all confirmed observations.
+      const rows = this.db
+        .prepare(
+          `SELECT p.id, p.display_name, p.revision,
                (SELECT group_concat(DISTINCT i2.source) FROM identities i2 WHERE i2.person_id=p.id) AS sources,
                count(DISTINCT poll.id) AS poll_count
              FROM persons p
@@ -456,44 +521,14 @@ export class AudienceQueries {
              WHERE poll.completed_at_ms>=${fromMs} AND ${this.notBotClause('i')}
              GROUP BY p.id
              ORDER BY poll_count DESC, p.display_name`,
-          )
-          .all(botJson) as Record<string, unknown>[];
-        const observations = this.observed.batchObserved(
-          rows.map((row) => String(row.id)),
-          undefined,
-          fromMs,
-        );
-        return rows
-          .map((row) => ({
-            id: row.id,
-            display_name: row.display_name,
-            revision: row.revision,
-            sources: row.sources,
-            messageCount: 0,
-            donationCount: 0,
-            donationTotals: {},
-            observedMinutes: [...(observations.get(String(row.id))?.values() ?? [])].reduce(
-              (sum, obs) => sum + obs.minutes,
-              0,
-            ),
-          }))
-          .sort((a, b) => b.observedMinutes - a.observedMinutes)
-          .slice(0, capped);
-      }
-      this.presence.sessionMinuteWindow(sessionId); // Preserve invalid-session validation.
-      const candidates = this.db
-        .prepare(
-          `SELECT DISTINCT p.id,p.display_name,p.revision,
-        (SELECT group_concat(DISTINCT source) FROM identities WHERE person_id=p.id) AS sources
-        FROM persons p JOIN identities i ON i.person_id=p.id JOIN presence_members m ON m.identity_id=i.id JOIN presence_polls poll ON poll.id=m.poll_id
-        WHERE poll.session_id=? AND poll.status='complete' AND ${this.notBotClause('i')}`,
         )
-        .all(sessionId, botJson) as Record<string, unknown>[];
+        .all(botJson) as Record<string, unknown>[];
       const observations = this.observed.batchObserved(
-        candidates.map((row) => String(row.id)),
-        sessionId,
+        rows.map((row) => String(row.id)),
+        undefined,
+        fromMs,
       );
-      return candidates
+      return rows
         .map((row) => ({
           id: row.id,
           display_name: row.display_name,
@@ -502,26 +537,54 @@ export class AudienceQueries {
           messageCount: 0,
           donationCount: 0,
           donationTotals: {},
-          observedMinutes: observations.get(String(row.id))?.get(sessionId)?.minutes ?? 0,
+          observedMinutes: [...(observations.get(String(row.id))?.values() ?? [])].reduce(
+            (sum, obs) => sum + obs.minutes,
+            0,
+          ),
         }))
-        .filter((row) => row.observedMinutes > 0)
         .sort((a, b) => b.observedMinutes - a.observedMinutes)
         .slice(0, capped);
     }
+    this.presence.sessionMinuteWindow(sessionId); // Preserve invalid-session validation.
+    const candidates = this.db
+      .prepare(
+        `SELECT DISTINCT p.id,p.display_name,p.revision,
+        (SELECT group_concat(DISTINCT source) FROM identities WHERE person_id=p.id) AS sources
+        FROM persons p JOIN identities i ON i.person_id=p.id JOIN presence_members m ON m.identity_id=i.id JOIN presence_polls poll ON poll.id=m.poll_id
+        WHERE poll.session_id=? AND poll.status='complete' AND ${this.notBotClause('i')}`,
+      )
+      .all(sessionId, botJson) as Record<string, unknown>[];
+    const observations = this.observed.batchObserved(
+      candidates.map((row) => String(row.id)),
+      sessionId,
+    );
+    return candidates
+      .map((row) => ({
+        id: row.id,
+        display_name: row.display_name,
+        revision: row.revision,
+        sources: row.sources,
+        messageCount: 0,
+        donationCount: 0,
+        donationTotals: {},
+        observedMinutes: observations.get(String(row.id))?.get(sessionId)?.minutes ?? 0,
+      }))
+      .filter((row) => row.observedMinutes > 0)
+      .sort((a, b) => b.observedMinutes - a.observedMinutes)
+      .slice(0, capped);
+  }
 
-    const typeFilter =
-      sortBy === 'messages'
-        ? `e.type = 'chat.message'
+  private messageRanking(sessionId: string | undefined, botJson: string, capped: number, fromMs: number) {
+    const sid = sessionId ?? null;
+    const inSession = `(coalesce(e.occurred_at_ms,e.received_at_ms)>=${fromMs} AND (? IS NULL OR e.id IN (SELECT event_id FROM event_sessions WHERE session_id=?)))`;
+    const typeFilter = `e.type = 'chat.message'
              AND (
                json_extract(e.payload_json, '$.originChannelId') IS NULL
                OR json_extract(e.payload_json, '$.originChannelId') = e.account_id
-             )`
-        : `e.type = 'donation'`;
-    const rows =
-      sortBy === 'messages'
-        ? (this.db
-            .prepare(
-              `WITH message_counts AS (
+             )`;
+    const rows = this.db
+      .prepare(
+        `WITH message_counts AS (
       SELECT i.person_id,count(*) AS n FROM effective_events e JOIN identities i ON i.id=e.identity_id
       WHERE ${inSession} AND ${typeFilter} AND ${this.notBotClause('i')} GROUP BY i.person_id
       UNION ALL
@@ -534,23 +597,8 @@ export class AudienceQueries {
       (SELECT group_concat(DISTINCT source) FROM (SELECT source FROM identities WHERE person_id=p.id UNION ALL SELECT 'youtube' AS source FROM youtube_identities WHERE person_id=p.id)) AS sources
       FROM persons p JOIN message_counts c ON c.person_id=p.id GROUP BY p.id ORDER BY metric_count DESC,p.display_name LIMIT ?
     `,
-            )
-            .all(sid, sid, botJson, sid, sid, Date.now(), botJson, botJson, capped) as Record<string, unknown>[])
-        : (this.db
-            .prepare(
-              `SELECT p.id, p.display_name, p.revision,
-           (SELECT group_concat(DISTINCT i2.source) FROM identities i2 WHERE i2.person_id=p.id) AS sources,
-           count(e.id) AS metric_count
-         FROM persons p
-         JOIN identities i ON i.person_id = p.id
-         JOIN effective_events e ON e.identity_id = i.id
-         WHERE ${inSession} AND ${typeFilter}
-           AND ${this.notBotClause('i')}
-         GROUP BY p.id
-         ORDER BY metric_count DESC, p.display_name
-         LIMIT ?`,
-            )
-            .all(sid, sid, botJson, capped) as Record<string, unknown>[]);
+      )
+      .all(sid, sid, botJson, sid, sid, Date.now(), botJson, botJson, capped) as Record<string, unknown>[];
 
     const selectedIds = JSON.stringify(rows.map((row) => row.id));
     const donations = this.db
@@ -564,15 +612,6 @@ export class AudienceQueries {
       list.push(tip);
       tipsByPerson.set(tip.person_id, list);
     }
-    const counts =
-      sortBy === 'messages'
-        ? []
-        : (this.db
-            .prepare(
-              `SELECT i.person_id,count(*) AS n FROM effective_events e JOIN identities i ON i.id=e.identity_id WHERE i.person_id IN(SELECT value FROM json_each(?)) AND ${inSession} AND e.type='chat.message' AND (json_extract(e.payload_json,'$.originChannelId') IS NULL OR json_extract(e.payload_json,'$.originChannelId')=e.account_id) AND ${this.notBotClause('i')} GROUP BY i.person_id`,
-            )
-            .all(selectedIds, sid, sid, botJson) as { person_id: string; n: number }[]);
-    const messages = new Map(counts.map((row) => [row.person_id, row.n]));
     const observations = sessionId
       ? this.observed.batchObserved(
           rows.map((row) => String(row.id)),
@@ -586,7 +625,7 @@ export class AudienceQueries {
         donationTotals[tip.currency] = (
           BigInt(donationTotals[tip.currency] ?? '0') + BigInt(tip.amount_minor)
         ).toString();
-      const messageCount = sortBy === 'messages' ? Number(row.metric_count) : (messages.get(String(row.id)) ?? 0);
+      const messageCount = Number(row.metric_count);
       const observedMinutes = sessionId ? (observations?.get(String(row.id))?.get(sessionId)?.minutes ?? 0) : 0;
       return {
         id: row.id,

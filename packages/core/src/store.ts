@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import { DonationFx, type CbrRate } from './donation-fx.js';
 import { ChannelRecords } from './channel-records.js';
 import { SubscriberHistory, type SubscriberQuery, type PublicationInput } from './subscriber-history.js';
@@ -16,12 +16,11 @@ import { registerDonationSum } from './donation-statistics.js';
 import { personActivity } from './person-activity.js';
 import { DonationLedger, type DonationInput } from './donations.js';
 import type { AnalyticsOptions } from './analytics.js';
-import { openProfileDatabase } from './profile-db.js';
+import { openProfileDatabase, backupProfileDatabase } from './profile-db.js';
 import type { EventInput } from './domain.js';
 import { migrateDatabase } from './database-migrations.js';
-import { CURRENT_SCHEMA_VERSION } from './schema.js';
 import { PersonAnnotations } from './person-annotations.js';
-import { personFollowing, followingAnalytics } from './following.js';
+import { FollowerReports } from './following.js';
 import { PersonBots } from './person-bots.js';
 import { ProfileChanges } from './profile-changes.js';
 import { ProfileMemberships } from './profile-memberships.js';
@@ -31,7 +30,7 @@ import { AudienceDirectory } from './audience-directory.js';
 import { StreamReports } from './stream-reports.js';
 import { StreamObservations } from './stream-observations.js';
 import { FollowerStorage } from './follower-storage.js';
-import { YoutubeStorage } from './youtube-storage.js';
+import { YouTubeStorage } from './youtube-storage.js';
 
 export { priorModerationQuery } from './event-ingestion.js';
 
@@ -55,9 +54,10 @@ export class StreamStore {
   private readonly overview: ChannelOverview;
   private readonly directory: AudienceDirectory;
   private readonly reports: StreamReports;
-  private readonly youtube: YoutubeStorage;
+  private readonly youtube: YouTubeStorage;
   private readonly providers: ProviderStorage;
   private readonly followers: FollowerStorage;
+  private readonly followerReports: FollowerReports;
   private readonly ledger: DonationLedger;
 
   constructor(
@@ -78,9 +78,10 @@ export class StreamStore {
     this.changesReader = new ProfileChanges(this.db, this.reads, this.groups);
     this.collection = new CollectionLog(this.db);
     this.observations = new StreamObservations(this.db, this.links);
-    this.youtube = new YoutubeStorage(this.db, this.links);
+    this.youtube = new YouTubeStorage(this.db, this.links);
     this.providers = new ProviderStorage(this.db);
     this.followers = new FollowerStorage(this.db, this.providers, this.links, this.youtube);
+    this.followerReports = new FollowerReports(this.db, this.reads, this.groups, this.queries);
     this.directory = new AudienceDirectory(this.db, this.reads, this.groups, this.queries, this.bots, () =>
       this.changeStamp(),
     );
@@ -361,10 +362,10 @@ export class StreamStore {
     if (!result.preparing) this.channelOverview(options.excludedLogins);
     return result;
   }
-  youtubeQuota(...args: Parameters<YoutubeStorage['youtubeQuota']>) {
+  youtubeQuota(...args: Parameters<YouTubeStorage['youtubeQuota']>) {
     return this.youtube.youtubeQuota(...args);
   }
-  youtubeSnapshot(...args: Parameters<YoutubeStorage['youtubeSnapshot']>) {
+  youtubeSnapshot(...args: Parameters<YouTubeStorage['youtubeSnapshot']>) {
     return this.youtube.youtubeSnapshot(...args);
   }
   providerSnapshot(...args: Parameters<FollowerStorage['providerSnapshot']>) {
@@ -397,35 +398,22 @@ export class StreamStore {
   youtubePublications(account: string, items: PublicationInput[], at: number) {
     new SubscriberHistory(this.db).publications(account, items, at);
   }
-  personFollowing(personId: string, sessionId = '') {
-    sessionId = sessionId ? this.groups.root(sessionId) : '';
-    if (!this.db.prepare('SELECT 1 FROM persons WHERE id=?').get(personId)) throw new Error('PERSON_NOT_FOUND');
-    if (sessionId) this.queries.sessionRow(sessionId);
-    return personFollowing(this.reads, personId, sessionId);
+  personFollowing(...args: Parameters<FollowerReports['personFollowing']>) {
+    return this.followerReports.personFollowing(...args);
   }
-  followerChanges(fromMs: number, toMs: number, excluded: readonly string[] | false = [], includePolls = true) {
-    if (
-      !Number.isSafeInteger(fromMs) ||
-      !Number.isSafeInteger(toMs) ||
-      fromMs < 0 ||
-      toMs <= fromMs ||
-      toMs > 8640000000000000
-    )
-      throw Error('INVALID_PERIOD');
-    return followingAnalytics(this.reads, '', { fromMs, toMs }, excluded, includePolls);
+  followerChanges(...args: Parameters<FollowerReports['followerChanges']>) {
+    return this.followerReports.followerChanges(...args);
   }
-  followingAnalytics(sessionId: string, excluded: readonly string[] | false = [], includePolls = true) {
-    sessionId = this.groups.root(sessionId);
-    this.queries.sessionRow(sessionId);
-    return followingAnalytics(this.reads, sessionId, undefined, excluded, includePolls);
+  followingAnalytics(...args: Parameters<FollowerReports['followingAnalytics']>) {
+    return this.followerReports.followingAnalytics(...args);
   }
   streamMetadata(...args: Parameters<StreamReports['streamMetadata']>) {
     return this.reports.streamMetadata(...args);
   }
-  youtubeMessages(...args: Parameters<YoutubeStorage['youtubeMessages']>) {
+  youtubeMessages(...args: Parameters<YouTubeStorage['youtubeMessages']>) {
     return this.youtube.youtubeMessages(...args);
   }
-  youtubeData(...args: Parameters<YoutubeStorage['youtubeData']>) {
+  youtubeData(...args: Parameters<YouTubeStorage['youtubeData']>) {
     return this.youtube.youtubeData(...args);
   }
   ingest(event: EventInput) {
@@ -491,27 +479,7 @@ export class StreamStore {
   gaps(...args: Parameters<CollectionLog['gaps']>) {
     return this.collection.gaps(...args);
   }
-  // SQLite online backup API, not copying a live WAL database file.
-  async backup(path: string): Promise<void> {
-    await this.db.backup(path);
-    const snapshot = new Database(path, {
-      readonly: true,
-      fileMustExist: true,
-    });
-    try {
-      if (
-        snapshot.pragma('integrity_check', { simple: true }) !== 'ok' ||
-        (snapshot.pragma('foreign_key_check') as unknown[]).length ||
-        (this.profile
-          ? (
-              snapshot.prepare('SELECT version FROM sp_profile_schema WHERE profile=?').get(this.profile) as
-                { version: number } | undefined
-            )?.version
-          : snapshot.pragma('user_version', { simple: true })) !== CURRENT_SCHEMA_VERSION
-      )
-        throw new Error('BACKUP_VALIDATION_FAILED');
-    } finally {
-      snapshot.close();
-    }
+  backup(path: string): Promise<void> {
+    return backupProfileDatabase(this.db, path, this.profile);
   }
 }

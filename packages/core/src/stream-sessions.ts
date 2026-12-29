@@ -8,6 +8,153 @@ import { windowsFromLinks, sessionBreaks } from './session-windows.js';
 import { StreamSessionLifecycle } from './stream-session-lifecycle.js';
 import { StreamSessionPlatformLinks, validPlatformStreamUrl } from './stream-session-platform-links.js';
 
+function groupSessions<T extends { session_id: string }>(values: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const value of values) {
+    const list = groups.get(value.session_id) ?? [];
+    list.push(value);
+    groups.set(value.session_id, list);
+  }
+  return groups;
+}
+
+function readSessionDetails(reads: Database.Database, ids: string, botJson: string) {
+  const humanPeople = 'SELECT person_id FROM message_humans',
+    twitchFilter = twitchMessageFilterFor(humanPeople),
+    youtubeFilter = youtubeMessageFilterFor(humanPeople);
+  const counts = reads
+    .prepare(
+      `WITH message_humans AS MATERIALIZED (${messageHumanSql}) SELECT session_id,sum(n) AS n FROM (
+      SELECT es.session_id,count(*) AS n FROM event_sessions es INDEXED BY event_sessions_session CROSS JOIN events e ON e.id=es.event_id LEFT JOIN identities i ON i.id=e.identity_id WHERE ${twitchFilter} AND es.session_id IN(SELECT value FROM json_each(?)) GROUP BY es.session_id
+      UNION ALL SELECT ps.session_id,count(DISTINCT m.account_id||':'||m.id) AS n FROM youtube_messages m JOIN youtube_identities y ON y.account_id=m.account_id AND y.external_id=m.author_id JOIN platform_streams ps ON ps.platform='youtube' AND ps.account_id=m.account_id AND ps.started_at_ms<=m.published_at_ms AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>m.published_at_ms) WHERE ps.session_id IN(SELECT value FROM json_each(?)) AND ${youtubeFilter} GROUP BY ps.session_id
+    ) GROUP BY session_id`,
+    )
+    .all(botJson, ids, ids, botJson) as { session_id: string; n: number }[];
+  const messagesBySession = new Map(counts.map((row) => [row.session_id, row.n]));
+  // Chat service accounts never prove video viewership. Correct only optional
+  // audience bot identities, and skip the presence join entirely if there are none.
+  const viewerBots = reads
+    .prepare(
+      `SELECT DISTINCT i.person_id FROM identities i WHERE i.source='twitch'
+      AND i.person_id NOT IN(SELECT person_id FROM service_people UNION SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)
+      AND EXISTS(SELECT 1 FROM json_each(?) WHERE value=i.match_key OR value='person:'||i.person_id)`,
+    )
+    .all(botJson) as { person_id: string }[];
+  const samples = reads
+    .prepare(
+      !viewerBots.length
+        ? 'SELECT session_id,observed_at_ms,twitch_viewers,youtube_viewers FROM stream_samples WHERE session_id IN(SELECT value FROM json_each(?)) ORDER BY observed_at_ms'
+        : `WITH bot_members AS MATERIALIZED (
+      SELECT p.session_id,p.started_at_ms,p.completed_at_ms,i.person_id FROM identities i
+      JOIN presence_identity_keys ik ON ik.identity_id=i.id
+      JOIN presence_members_compact m ON m.identity_key=ik.key
+      JOIN presence_poll_keys pk ON pk.key=m.poll_key
+      JOIN presence_polls p ON p.id=pk.poll_id
+      WHERE i.person_id IN(SELECT value FROM json_each(?)) AND p.status='complete' AND p.session_id IN(SELECT value FROM json_each(?))
+    ) SELECT s.session_id,s.observed_at_ms,CASE WHEN s.twitch_viewers IS NULL THEN NULL ELSE max(0,s.twitch_viewers-count(DISTINCT b.person_id)) END twitch_viewers,s.youtube_viewers
+      FROM stream_samples s LEFT JOIN bot_members b ON b.session_id=s.session_id AND b.started_at_ms<(cast(s.observed_at_ms/60000 AS INTEGER)+1)*60000 AND b.completed_at_ms>=cast(s.observed_at_ms/60000 AS INTEGER)*60000
+      WHERE s.session_id IN(SELECT value FROM json_each(?)) GROUP BY s.session_id,s.observed_at_ms ORDER BY s.observed_at_ms`,
+    )
+    .all(...(!viewerBots.length ? [ids] : [JSON.stringify(viewerBots.map((p) => p.person_id)), ids, ids])) as {
+    session_id: string;
+    observed_at_ms: number;
+    twitch_viewers: number | null;
+    youtube_viewers: number | null;
+  }[];
+  const platforms = reads
+    .prepare(
+      'SELECT session_id,platform,started_at_ms AS "from",coalesce(ended_at_ms,?) AS "to" FROM platform_streams WHERE session_id IN(SELECT value FROM json_each(?))',
+    )
+    .all(Date.now(), ids) as { session_id: string; platform: string; from: number; to: number }[];
+  const tips = reads
+    .prepare(
+      "SELECT es.session_id,'RUB' AS currency,e.rub_amount_minor AS amount FROM valued_events e LEFT JOIN identities i ON i.id=e.identity_id JOIN event_sessions es ON es.event_id=e.id WHERE e.type='donation' AND es.session_id IN(SELECT value FROM json_each(?)) AND (i.id IS NULL OR NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people))))",
+    )
+    .all(ids, botJson) as { session_id: string; currency: string | null; amount: string | null }[];
+  const samplesBySession = groupSessions(samples),
+    platformsBySession = groupSessions(platforms),
+    tipsBySession = groupSessions(tips);
+  return { messagesBySession, samplesBySession, platformsBySession, tipsBySession };
+}
+
+function summarizeSessionDonations(tips: { currency: string | null; amount: string | null }[]) {
+  const donations: Record<string, string> = {};
+  let donationCount = 0,
+    pendingDonations = 0;
+  for (const tip of tips) {
+    donationCount++;
+    if (tip.currency && tip.amount && /^\d+$/.test(tip.amount))
+      donations[tip.currency] = (BigInt(donations[tip.currency] ?? '0') + BigInt(tip.amount)).toString();
+    else pendingDonations++;
+  }
+  return { donations, donationCount, pendingDonations };
+}
+
+function formatSession(
+  { platforms_json, urls_json, members_json, ...row }: Record<string, unknown>,
+  sessionId: string | string[] | undefined,
+  { messagesBySession, samplesBySession, platformsBySession, tipsBySession }: ReturnType<typeof readSessionDetails>,
+) {
+  const members = JSON.parse(String(members_json)) as string[];
+  const links = platformsBySession.get(String(row.id)) ?? [];
+  const windows = windowsFromLinks(
+    links.map((p) => ({ started_at_ms: p.from, ended_at_ms: p.to })),
+    Number(row.started_at_ms),
+    Number(row.ended_at_ms ?? Date.now()),
+  );
+  const merged = new Map<
+    number,
+    { observed_at_ms: number; twitch_viewers: number | null; youtube_viewers: number | null }
+  >();
+  for (const sample of samplesBySession.get(String(row.id)) ?? []) {
+    const at = Math.floor(sample.observed_at_ms / 60000) * 60000,
+      value = merged.get(at) ?? { observed_at_ms: at, twitch_viewers: null, youtube_viewers: null };
+    if (sample.twitch_viewers !== null) value.twitch_viewers = sample.twitch_viewers;
+    if (sample.youtube_viewers !== null) value.youtube_viewers = sample.youtube_viewers;
+    merged.set(at, value);
+  }
+  const metrics = streamMetrics(
+    windows,
+    [...merged.values()],
+    new Map(),
+    links.length
+      ? links
+      : [{ platform: 'twitch', from: Number(row.started_at_ms), to: Number(row.ended_at_ms ?? Date.now()) }],
+  ).viewers;
+  const viewers = metrics.all;
+  const { donations, donationCount, pendingDonations } = summarizeSessionDonations(
+    tipsBySession.get(String(row.id)) ?? [],
+  );
+  return {
+    ...row,
+    memberIds: members.length ? members : [String(row.id)],
+    messageCount: messagesBySession.get(String(row.id)) ?? 0,
+    durationMs: windows.reduce((sum, w) => sum + w.to - w.from, 0),
+    viewerMean: viewers.mean,
+    viewerCoverageRatio: viewers.coverageRatio,
+    viewerPeak: viewers.peak,
+    viewerKnownMean: metrics.known.mean,
+    viewerKnownPeak: metrics.known.peak,
+    viewerPartial: metrics.known.partialMinutes > 0,
+    donationTotals: donations,
+    donationCount,
+    ...(Array.isArray(sessionId) ? { pendingDonations } : {}),
+    breaks: sessionBreaks(windows),
+    platforms: JSON.parse(platforms_json as string) as string[],
+    confirmedUrls: (JSON.parse(urls_json as string) as { platform: 'twitch' | 'youtube'; url: string }[])
+      .filter((link) => validPlatformStreamUrl(link.platform, link.url))
+      .filter((link, index, links) => {
+        const key = (item: typeof link) => {
+          const url = new URL(item.url);
+          return item.platform === 'youtube'
+            ? `youtube:${url.searchParams.get('v')}`
+            : `twitch:${url.pathname.toLowerCase().replace(/\/$/, '')}`;
+        };
+        return links.findIndex((other) => key(other) === key(link)) === index;
+      }),
+  };
+}
+
 /** Owns broadcast lifecycle and event attribution on the shared profile connection. */
 export class StreamSessions {
   private readonly lifecycle: StreamSessionLifecycle;
@@ -130,136 +277,8 @@ export class StreamSessions {
     // Only enrich visible sessions. Do not load events, samples or donations for the lookahead row.
     if (hasMore) rows.pop();
     const ids = JSON.stringify(rows.map((row) => row.id));
-    const humanPeople = 'SELECT person_id FROM message_humans',
-      twitchFilter = twitchMessageFilterFor(humanPeople),
-      youtubeFilter = youtubeMessageFilterFor(humanPeople);
-    const counts = this.reads
-      .prepare(
-        `WITH message_humans AS MATERIALIZED (${messageHumanSql}) SELECT session_id,sum(n) AS n FROM (
-      SELECT es.session_id,count(*) AS n FROM event_sessions es INDEXED BY event_sessions_session CROSS JOIN events e ON e.id=es.event_id LEFT JOIN identities i ON i.id=e.identity_id WHERE ${twitchFilter} AND es.session_id IN(SELECT value FROM json_each(?)) GROUP BY es.session_id
-      UNION ALL SELECT ps.session_id,count(DISTINCT m.account_id||':'||m.id) AS n FROM youtube_messages m JOIN youtube_identities y ON y.account_id=m.account_id AND y.external_id=m.author_id JOIN platform_streams ps ON ps.platform='youtube' AND ps.account_id=m.account_id AND ps.started_at_ms<=m.published_at_ms AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>m.published_at_ms) WHERE ps.session_id IN(SELECT value FROM json_each(?)) AND ${youtubeFilter} GROUP BY ps.session_id
-    ) GROUP BY session_id`,
-      )
-      .all(botJson, ids, ids, botJson) as { session_id: string; n: number }[];
-    const messagesBySession = new Map(counts.map((row) => [row.session_id, row.n]));
-    // Chat service accounts never prove video viewership. Correct only optional
-    // audience bot identities, and skip the presence join entirely if there are none.
-    const viewerBots = this.reads
-      .prepare(
-        `SELECT DISTINCT i.person_id FROM identities i WHERE i.source='twitch'
-      AND i.person_id NOT IN(SELECT person_id FROM service_people UNION SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)
-      AND EXISTS(SELECT 1 FROM json_each(?) WHERE value=i.match_key OR value='person:'||i.person_id)`,
-      )
-      .all(botJson) as { person_id: string }[];
-    const samples = this.reads
-      .prepare(
-        !viewerBots.length
-          ? 'SELECT session_id,observed_at_ms,twitch_viewers,youtube_viewers FROM stream_samples WHERE session_id IN(SELECT value FROM json_each(?)) ORDER BY observed_at_ms'
-          : `WITH bot_members AS MATERIALIZED (
-      SELECT p.session_id,p.started_at_ms,p.completed_at_ms,i.person_id FROM identities i
-      JOIN presence_identity_keys ik ON ik.identity_id=i.id
-      JOIN presence_members_compact m ON m.identity_key=ik.key
-      JOIN presence_poll_keys pk ON pk.key=m.poll_key
-      JOIN presence_polls p ON p.id=pk.poll_id
-      WHERE i.person_id IN(SELECT value FROM json_each(?)) AND p.status='complete' AND p.session_id IN(SELECT value FROM json_each(?))
-    ) SELECT s.session_id,s.observed_at_ms,CASE WHEN s.twitch_viewers IS NULL THEN NULL ELSE max(0,s.twitch_viewers-count(DISTINCT b.person_id)) END twitch_viewers,s.youtube_viewers
-      FROM stream_samples s LEFT JOIN bot_members b ON b.session_id=s.session_id AND b.started_at_ms<(cast(s.observed_at_ms/60000 AS INTEGER)+1)*60000 AND b.completed_at_ms>=cast(s.observed_at_ms/60000 AS INTEGER)*60000
-      WHERE s.session_id IN(SELECT value FROM json_each(?)) GROUP BY s.session_id,s.observed_at_ms ORDER BY s.observed_at_ms`,
-      )
-      .all(...(!viewerBots.length ? [ids] : [JSON.stringify(viewerBots.map((p) => p.person_id)), ids, ids])) as {
-      session_id: string;
-      observed_at_ms: number;
-      twitch_viewers: number | null;
-      youtube_viewers: number | null;
-    }[];
-    const platforms = this.reads
-      .prepare(
-        'SELECT session_id,platform,started_at_ms AS "from",coalesce(ended_at_ms,?) AS "to" FROM platform_streams WHERE session_id IN(SELECT value FROM json_each(?))',
-      )
-      .all(Date.now(), ids) as { session_id: string; platform: string; from: number; to: number }[];
-    const tips = this.reads
-      .prepare(
-        "SELECT es.session_id,'RUB' AS currency,e.rub_amount_minor AS amount FROM valued_events e LEFT JOIN identities i ON i.id=e.identity_id JOIN event_sessions es ON es.event_id=e.id WHERE e.type='donation' AND es.session_id IN(SELECT value FROM json_each(?)) AND (i.id IS NULL OR NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||i.person_id OR ((value=i.match_key OR value='person:'||i.person_id) AND i.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people))))",
-      )
-      .all(ids, botJson) as { session_id: string; currency: string | null; amount: string | null }[];
-    const group = <T extends { session_id: string }>(values: T[]) => {
-      const groups = new Map<string, T[]>();
-      for (const value of values) {
-        const list = groups.get(value.session_id) ?? [];
-        list.push(value);
-        groups.set(value.session_id, list);
-      }
-      return groups;
-    };
-    const samplesBySession = group(samples),
-      platformsBySession = group(platforms),
-      tipsBySession = group(tips);
-    const items = rows.map(({ platforms_json, urls_json, members_json, ...row }) => {
-      const members = JSON.parse(String(members_json)) as string[];
-      const links = platformsBySession.get(String(row.id)) ?? [];
-      const windows = windowsFromLinks(
-        links.map((p) => ({ started_at_ms: p.from, ended_at_ms: p.to })),
-        Number(row.started_at_ms),
-        Number(row.ended_at_ms ?? Date.now()),
-      );
-      const merged = new Map<
-        number,
-        { observed_at_ms: number; twitch_viewers: number | null; youtube_viewers: number | null }
-      >();
-      for (const sample of samplesBySession.get(String(row.id)) ?? []) {
-        const at = Math.floor(sample.observed_at_ms / 60000) * 60000,
-          value = merged.get(at) ?? { observed_at_ms: at, twitch_viewers: null, youtube_viewers: null };
-        if (sample.twitch_viewers !== null) value.twitch_viewers = sample.twitch_viewers;
-        if (sample.youtube_viewers !== null) value.youtube_viewers = sample.youtube_viewers;
-        merged.set(at, value);
-      }
-      const metrics = streamMetrics(
-        windows,
-        [...merged.values()],
-        new Map(),
-        links.length
-          ? links
-          : [{ platform: 'twitch', from: Number(row.started_at_ms), to: Number(row.ended_at_ms ?? Date.now()) }],
-      ).viewers;
-      const viewers = metrics.all;
-      const donations: Record<string, string> = {};
-      let donationCount = 0,
-        pendingDonations = 0;
-      for (const tip of tipsBySession.get(String(row.id)) ?? []) {
-        donationCount++;
-        if (tip.currency && tip.amount && /^\d+$/.test(tip.amount))
-          donations[tip.currency] = (BigInt(donations[tip.currency] ?? '0') + BigInt(tip.amount)).toString();
-        else pendingDonations++;
-      }
-      return {
-        ...row,
-        memberIds: members.length ? members : [String(row.id)],
-        messageCount: messagesBySession.get(String(row.id)) ?? 0,
-        durationMs: windows.reduce((sum, w) => sum + w.to - w.from, 0),
-        viewerMean: viewers.mean,
-        viewerCoverageRatio: viewers.coverageRatio,
-        viewerPeak: viewers.peak,
-        viewerKnownMean: metrics.known.mean,
-        viewerKnownPeak: metrics.known.peak,
-        viewerPartial: metrics.known.partialMinutes > 0,
-        donationTotals: donations,
-        donationCount,
-        ...(Array.isArray(sessionId) ? { pendingDonations } : {}),
-        breaks: sessionBreaks(windows),
-        platforms: JSON.parse(platforms_json as string) as string[],
-        confirmedUrls: (JSON.parse(urls_json as string) as { platform: 'twitch' | 'youtube'; url: string }[])
-          .filter((link) => validPlatformStreamUrl(link.platform, link.url))
-          .filter((link, index, links) => {
-            const key = (item: typeof link) => {
-              const url = new URL(item.url);
-              return item.platform === 'youtube'
-                ? `youtube:${url.searchParams.get('v')}`
-                : `twitch:${url.pathname.toLowerCase().replace(/\/$/, '')}`;
-            };
-            return links.findIndex((other) => key(other) === key(link)) === index;
-          }),
-      };
-    });
+    const details = readSessionDetails(this.reads, ids, botJson);
+    const items = rows.map((row) => formatSession(row, sessionId, details));
     return { items, hasMore };
   }
 

@@ -1946,3 +1946,82 @@ test('rolling core is calculated from completed streams and ignores unrelated li
     s.close();
   }
 });
+
+test('preparing counts a live stream as ready without building or caching a closed-stream report', (t) => {
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'prepare-live', base, 'platform', base);
+    const history = (s as any).history as AnalyticsHistory;
+    const build = t.mock.method(history as any, 'build', () => {
+      throw new Error('live stream must not be baked');
+    });
+    assert.deepEqual(history.prepare({ fromMs: base, toMs: base + minute, sessionId: id }), {
+      preparing: false,
+      ready: 1,
+      total: 1,
+    });
+    assert.equal(build.mock.callCount(), 0);
+    assert.equal(
+      (s as any).db.prepare('SELECT count(*) n FROM analytics_stream_cache WHERE session_id=?').get(id).n,
+      0,
+    );
+  } finally {
+    s.close();
+  }
+});
+
+test('background jobs retry after backoff and remove the job after a successful report', (t) => {
+  let now = base + 10 * minute;
+  t.mock.method(Date, 'now', () => now);
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'retry-report', base, 'platform', base);
+    s.endSession(id, base + minute);
+    const db = (s as any).db;
+    db.prepare('DELETE FROM analytics_jobs').run();
+    db.prepare('INSERT INTO analytics_jobs(session_id) VALUES(?)').run(id);
+    const history = (s as any).history;
+    const original = history.streamReport.bind(history);
+    let calls = 0;
+    t.mock.method(history, 'streamReport', (options: any) => {
+      calls++;
+      if (calls === 1) throw new Error('temporary report failure');
+      if (calls === 2) throw 'temporary non-error failure';
+      return original(options);
+    });
+    const options = { fromMs: base, toMs: base + 2 * minute };
+    const job = () => db.prepare('SELECT attempts,retry_at_ms,error FROM analytics_jobs WHERE session_id=?').get(id);
+
+    assert.throws(() => history.advanceOne(options), /temporary report failure/);
+    assert.deepEqual(job(), { attempts: 1, retry_at_ms: now + 2000, error: 'temporary report failure' });
+    assert.deepEqual(history.advanceOne(options), { pending: 0 });
+    assert.equal(calls, 1);
+    now += 2000;
+    assert.throws(
+      () => history.advanceOne(options),
+      (error: unknown) => error === 'temporary non-error failure',
+    );
+    assert.deepEqual(job(), { attempts: 2, retry_at_ms: now + 4000, error: 'ANALYTICS_JOB_FAILED' });
+    now += 4000;
+    assert.deepEqual(history.advanceOne(options), { pending: 0 });
+    assert.equal(calls, 3);
+    assert.equal(job(), undefined);
+  } finally {
+    s.close();
+  }
+});
+
+test('background processing removes a job whose session no longer exists', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const db = (s as any).db;
+    db.prepare('DELETE FROM analytics_jobs').run();
+    db.prepare('INSERT INTO analytics_jobs(session_id) VALUES(?)').run('missing-session');
+    const history = (s as any).history;
+    assert.deepEqual(history.advanceOne({ fromMs: base, toMs: base + minute }), { pending: 1 });
+    assert.equal(db.prepare('SELECT count(*) n FROM analytics_jobs').get().n, 0);
+    assert.deepEqual(history.advanceOne({ fromMs: base, toMs: base + minute }), { pending: 0 });
+  } finally {
+    s.close();
+  }
+});

@@ -455,6 +455,46 @@ test('whole-history participation and support keep counts and proof beyond the r
   assert.ok(support.evidence.every((e) => ['s0', 's1', 's2'].includes(e.sessionId)));
 });
 
+test('merging cached history preserves the chronological totals and leaves reusable snapshots unchanged', () => {
+  const direct = engine();
+  const cached = engine();
+  const parts = [engine(), engine()];
+  for (let i = 0; i < 6; i++) {
+    const people = [person('regular', 6, '9007199254740993')];
+    if (i === 0) people.push(person('donor', 0, '35', 60, 60));
+    if (i >= 3) people.push(person('newcomer'), person('donor'));
+    const input = report(i, { people });
+    const tips = [{ personId: 'regular', at: base + i * 7 * day + 65 * minute }];
+    direct.add(input, true, tips);
+    parts[i < 3 ? 0 : 1]!.add(input, true, tips);
+  }
+  const snapshots = parts.map((part) => part.snapshot());
+  const original = structuredClone(snapshots);
+  for (const snapshot of snapshots) cached.append(snapshot);
+  const result = cached.snapshot();
+  assert.deepEqual(result, direct.snapshot());
+  assert.equal(result.people.find((p) => p.id === 'newcomer')!.firstIndex, 3);
+  assert.equal(result.people.find((p) => p.id === 'donor')!.firstIndex, 3);
+  assert.equal(result.people.find((p) => p.id === 'regular')!.money.RUB, '54043195528445958');
+  assert.deepEqual(snapshots, original);
+});
+test('hourly presence and complete viewer samples qualify independently at exactly 80 percent', () => {
+  const acc = engine();
+  const stream = report(0, { duration: 180, people: [], viewers: 4, late: 10 });
+  for (const point of stream.timeline.slice(0, 12)) point.presenceKnown = false;
+  for (const point of stream.timeline.slice(0, 13)) point.viewersPartial = true;
+  for (const point of stream.timeline.slice(60, 73)) point.presenceKnown = false;
+  for (const point of stream.timeline.slice(60, 72)) point.viewers = null;
+  acc.add(stream, true);
+  assert.deepEqual(
+    acc.snapshot().slots.map(([key, slot]) => [key, slot.known, slot.viewerMinutes, slot.viewerSum]),
+    [
+      ['сб:17', 1, 0, 0],
+      ['сб:18', 0, 48, 480],
+      ['сб:19', 1, 60, 600],
+    ],
+  );
+});
 test('viewer clock slots sum disjoint observed visits and messages without borrowing adjacent or estimated minutes', () => {
   const e = engine();
   const p = person('across-hours', 1, '0', 0, 14);

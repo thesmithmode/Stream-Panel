@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { assertTimestamp, candidateKey, matchKey } from './domain.js';
 import type { IdentityLinks } from './identity-links.js';
-import type { YoutubeStorage } from './youtube-storage.js';
+import type { YouTubeStorage } from './youtube-storage.js';
 import type { ProviderStorage } from './provider-storage.js';
 import { SubscriberHistory } from './subscriber-history.js';
 import type { Follower } from './following.js';
@@ -12,7 +12,7 @@ export class FollowerStorage {
     private readonly db: Database.Database,
     private readonly providers: Pick<ProviderStorage, 'saveFollowers'>,
     private readonly links: Pick<IdentityLinks, 'resolveAutoLinkPerson' | 'rememberAlias'>,
-    private readonly youtube: Pick<YoutubeStorage, 'ensureYoutubeIdentity'>,
+    private readonly youtube: Pick<YouTubeStorage, 'ensureYoutubeIdentity'>,
   ) {}
 
   providerSnapshot(

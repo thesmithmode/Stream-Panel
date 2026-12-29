@@ -14,7 +14,10 @@ export class AudienceDirectory {
     private readonly db: Database.Database,
     reads: Database.Database,
     private readonly groups: Pick<SessionGroups, 'root'>,
-    private readonly queries: AudienceQueries,
+    private readonly queries: Pick<
+      AudienceQueries,
+      'botJson' | 'notBotClause' | 'personsPage' | 'person' | 'events' | 'personStats' | 'personsTop'
+    >,
     private readonly bots: Pick<PersonBots, 'decorate'>,
     private readonly changeStamp: () => number,
   ) {
