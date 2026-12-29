@@ -133,7 +133,12 @@
     connectionLost = $state(false),
     scopeMount = $state(0);
   let outdated = $state(false);
-  let refreshTask: { epoch: number; task: Promise<void>; controller: AbortController } | null = null;
+  let refreshTask: {
+    epoch: number;
+    versions: Promise<Changes>;
+    task: Promise<void>;
+    controller: AbortController;
+  } | null = null;
   const cache = new PanelCache<AuthStatus>();
   const screenScope = () => ({
     profile,
@@ -361,6 +366,12 @@
     ['settings', 'Настройки'],
   ] as const;
   let reportRevision = $state(0);
+  async function waitForVersion() {
+    // Navigation starts refresh in the same tick as the new screen mounts.
+    await tick();
+    if (refreshTask?.epoch === epoch) await refreshTask.versions;
+    else if (!getServerRevision(profile, 'stream:' + sessionFilter)) await refresh();
+  }
   function updateVersions(next: Changes, fresh: boolean) {
     const scope = 'stream:' + sessionFilter;
     const previous = getServerRevision(profile, scope);
@@ -422,12 +433,10 @@
       earlyHistory = startHistoryRead(current, controller.signal);
       void restoreViewedScreen(() => pending && !controller.signal.aborted && (!earlyHistory || historyPending));
     }
+    const query = new URLSearchParams(sessionFilter ? { session: sessionFilter } : {});
+    const versions = api<Changes>(`changes?${query}`, undefined, controller.signal);
     const task = (async () => {
-      const next = await api<Changes>(
-        `changes?${new URLSearchParams(sessionFilter ? { session: sessionFilter } : {})}`,
-        undefined,
-        controller.signal,
-      );
+      const next = await versions;
       if (current !== epoch) return;
       const previous = changes,
         changed =
@@ -551,7 +560,7 @@
       if (subscribersChanged || fresh) window.dispatchEvent(new Event('sp:subscribers-refresh'));
       window.dispatchEvent(new Event('sp:clock-refresh'));
     })();
-    refreshTask = { epoch: current, task, controller };
+    refreshTask = { epoch: current, versions, task, controller };
     try {
       await task;
     } finally {
@@ -1158,6 +1167,7 @@
           {:else if tab === 'stream'}<Overview
               ready={scopeReady}
               {reportRevision}
+              {waitForVersion}
               donationConnection={status.donationalerts?.state}
               section={routeSection}
               onSection={sectionChanged}

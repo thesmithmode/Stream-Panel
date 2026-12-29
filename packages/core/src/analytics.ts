@@ -1442,6 +1442,7 @@ export function viewersPreview(db: Database.Database, options: AnalyticsOptions)
         scope.to,
         options.youtubeAccount,
         scope.window,
+        scope.botPeople,
       )
     : [];
   const context = { options, scope, layout, selection, frame, activity };

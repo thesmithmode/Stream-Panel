@@ -202,6 +202,7 @@ export class StoreClient {
       ((method === 'personsPage' && args[6] && args[6] !== 'default') ||
         [
           'analytics',
+          'viewersPreview',
           'compareSessions',
           'insights',
           'clockAudience',

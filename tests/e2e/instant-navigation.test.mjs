@@ -14,13 +14,17 @@ async function openColdStream(page, id) {
   let gate = new Promise((resolve) => {
     release = resolve;
   });
-  let previews = 0;
+  let previews = 0,
+    reports = 0;
   const handler = async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/v1/changes') await gate;
     if (url.pathname === '/api/v1/analytics' && url.searchParams.get('session') === id) {
       if (url.searchParams.get('streamPreview') === 'viewers') previews++;
-      else await gate;
+      else {
+        reports++;
+        await gate;
+      }
     }
     await route.continue();
   };
@@ -41,6 +45,7 @@ async function openColdStream(page, id) {
     await page.locator('.series-panel .chart-bar').first().click();
     const detail = page.locator('.bar-detail');
     await detail.getByText('Загружаем участников…').waitFor();
+    assert.equal(reports, 0, 'full report must use the stream revision from changes');
     console.log(JSON.stringify({ coldChartInteractiveMs: Math.round(performance.now() - start) }));
     const fullReport = page.waitForResponse(async (response) => {
       const url = new URL(response.url());

@@ -6,8 +6,70 @@ import { clockActivitySeries } from '../src/clock-activity.js';
 import { chartSeries } from '../../../apps/web/src/chart-series.js';
 import { dailyMetrics } from '../../../apps/web/src/daily-metrics.js';
 import { EVENT_RETENTION_MS } from '../src/recent-events.js';
+import { readActivityInput } from '../src/activity-input.js';
 const at = Date.UTC(2026, 10, 8),
   minute = 60000;
+test('viewer preview still deducts bots when the full audience exceeds the interval limit', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'stream', at, 'platform', at);
+    const userIds = ['streamelements', ...Array.from({ length: 251 }, (_, i) => 'viewer-' + i)];
+    s.streamSample(id, at, 'game', 'Game', '', userIds.length);
+    // Leave a minute between polls so adjacent intervals cannot coalesce.
+    for (let i = 0; i < 200; i++) {
+      const time = at + i * 2 * minute;
+      s.recordPoll(id, 'owner', { startedAtMs: time, completedAtMs: time + 1000, status: 'complete', userIds });
+    }
+    const end = at + 400 * minute;
+    s.endSession(id, end);
+    assert.throws(() => readActivityInput((s as any).db, [id], end, undefined, 5), /ANALYTICS_RANGE_TOO_LARGE/);
+    const preview = s.viewersPreview({ sessionId: id, fromMs: at, toMs: end });
+    assert.equal(preview.timeline[0]!.viewers, userIds.length - 1);
+  } finally {
+    s.close();
+  }
+});
+test('activity input can select bot people on both platforms', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'stream', at, 'platform', at);
+    s.attachPlatformStream(id, 'youtube', 'yt-owner', 'video', at, at, null, '');
+    s.recordPoll(id, 'owner', {
+      startedAtMs: at,
+      completedAtMs: at + minute,
+      status: 'complete',
+      userIds: ['bot', 'human'],
+    });
+    s.youtubeMessages(
+      'yt-owner',
+      'chat',
+      ['bot', 'human'].map((user) => ({
+        id: user,
+        snippet: { type: 'textMessageEvent', publishedAt: new Date(at).toISOString() },
+        authorDetails: { channelId: user, displayName: user },
+      })),
+    );
+    s.endSession(id, at + minute);
+    const db = (s as any).db;
+    const twitchBot = db
+      .prepare("SELECT person_id FROM identities WHERE source='twitch' AND external_id='bot'")
+      .get().person_id;
+    const youtubeBot = db.prepare("SELECT person_id FROM youtube_identities WHERE external_id='bot'").get().person_id;
+    const all = readActivityInput(db, [id], at + minute, 'yt-owner', 5);
+    const filtered = readActivityInput(db, [id], at + minute, 'yt-owner', 5, new Set([twitchBot, youtubeBot]));
+    assert.deepEqual(new Set(all.map((row) => row.source)), new Set(['twitch', 'youtube']));
+    assert.equal(all.length, 4);
+    const order = (a: (typeof all)[number], b: (typeof all)[number]) =>
+      `${a.source}:${a.person}`.localeCompare(`${b.source}:${b.person}`);
+    assert.deepEqual(
+      filtered.sort(order),
+      all.filter((row) => row.person === twitchBot || row.person === youtubeBot).sort(order),
+    );
+    assert.equal(filtered.length, 2);
+  } finally {
+    s.close();
+  }
+});
 test('both bot modes agree across cached stream, daily, category and clock charts without changing stored samples', () => {
   const s = new StreamStore(':memory:');
   try {

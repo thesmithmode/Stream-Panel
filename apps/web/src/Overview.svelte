@@ -28,6 +28,7 @@
     attendanceRevision = 0,
     ready,
     reportRevision,
+    waitForVersion,
     onSection,
     summary,
     sessionFilter = '',
@@ -43,6 +44,7 @@
     attendanceRevision?: number;
     ready: boolean;
     reportRevision: number;
+    waitForVersion: () => Promise<void>;
     onSection: (section: string) => void;
     summary: Summary;
     sessionFilter?: string;
@@ -252,7 +254,10 @@
           audienceBusy = false;
         }
       };
-      void loadAnalytics(profile, query, false, controller.signal, audienceData ? undefined : showPreview)
+      void loadAnalytics(profile, query, false, controller.signal, {
+        preview: audienceData ? undefined : showPreview,
+        waitForVersion,
+      })
         .then((result) => {
           fresh = true;
           if (id === audienceRequest) audienceData = result;

@@ -56,12 +56,11 @@
   );
   const people = $derived(
     selected
-      ? participantsAt(audience, selected.at, selected.at + selected.width).filter((p) =>
-          metricSource(metric) === 'twitch' || metric === 'observed'
-            ? p.observed
-            : metricSource(metric) === 'youtube' || metric === 'estimated'
-              ? p.estimated
-              : true,
+      ? participantsAt(
+          audience,
+          selected.at,
+          selected.at + selected.width,
+          metric === 'observed' ? 'twitch' : metric === 'estimated' ? 'youtube' : metricSource(metric),
         )
       : [],
   );

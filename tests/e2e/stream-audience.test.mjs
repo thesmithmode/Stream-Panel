@@ -30,6 +30,31 @@ async function addLinkedAccounts(page, base, minute) {
   });
 }
 
+async function checkPlatformColors(page, bars, detail, mixed) {
+  const selector = page.getByLabel('Показатель графика стрима');
+  const twitch = detail.getByRole('button', { name: 'Talkative Viewer', exact: true });
+  const color = (button) => button.evaluate((el) => getComputedStyle(el).color);
+  const label = mixed.locator('..').locator('span');
+  assert.equal(await color(twitch), 'rgb(169, 112, 255)');
+  assert.equal(await color(mixed), 'rgb(169, 112, 255)');
+  assert.equal(await label.innerText(), 'Twitch');
+  assert.equal(await detail.getByRole('button', { name: 'Other Stream Viewer', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+  await selector.selectOption('viewers');
+  await bars.first().click();
+  assert.equal(
+    await mixed.evaluate((el) => el.classList.contains('twitch') || el.classList.contains('youtube')),
+    false,
+  );
+  assert.equal(await label.innerText(), 'Twitch · YouTube · оценка');
+  await selector.selectOption('youtubeViewers');
+  await bars.first().click();
+  assert.equal(await color(mixed), 'rgb(255, 89, 89)');
+  assert.equal(await label.innerText(), 'YouTube · оценка');
+  assert.equal(await twitch.count(), 0);
+  await selector.selectOption('twitchViewers');
+}
+
 test(
   'stream audience ranks silent minutes, selects exact minute members, and supports touch and keyboard',
   { timeout: 60000 },
@@ -196,14 +221,7 @@ test(
       assert.equal(await detail.getByRole('button', { name: 'Silent Viewer', exact: true }).count(), 1);
       assert.equal(await detail.getByRole('button', { name: 'Talkative Viewer', exact: true }).count(), 1);
       const mixed = detail.getByRole('button', { name: 'Silent Viewer', exact: true });
-      const twitch = detail.getByRole('button', { name: 'Talkative Viewer', exact: true });
-      assert.equal(
-        await mixed.evaluate((el) => el.classList.contains('twitch') || el.classList.contains('youtube')),
-        false,
-      );
-      assert.equal(await twitch.evaluate((el) => getComputedStyle(el).color), 'rgb(169, 112, 255)');
-      assert.equal(await detail.getByRole('button', { name: 'Other Stream Viewer', exact: true }).count(), 0);
-      await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+      await checkPlatformColors(page, bars, detail, mixed);
       await bars.nth(5).focus();
       await page.keyboard.press('Enter');
       await detail.waitFor();
