@@ -1,5 +1,7 @@
 import { dateTimeFormatter, localBucketEnd } from './date-time-formatter.js';
 import type { audienceAnalytics } from './analytics.js';
+import { HistoricalInsightCards } from './insight-cards.js';
+import { append, decimal, evidence, pct } from './insight-helpers.js';
 
 export type InsightGroup = 'schedule' | 'people' | 'content' | 'support' | 'stream';
 export interface InsightEvidence {
@@ -55,12 +57,12 @@ export interface InsightPerson {
   chatEvidence?: InsightEvidence[];
   supportEvidence?: InsightEvidence[];
 }
-interface PeopleMap {
+export interface PeopleMap {
   get(id: string): InsightPerson | undefined;
   set(id: string, value: InsightPerson): void;
   values(): Iterable<InsightPerson>;
 }
-interface Slot {
+export interface Slot {
   key: string;
   label: string;
   visits: number;
@@ -73,7 +75,7 @@ interface Slot {
   dates: string[];
   evidence: InsightEvidence[];
 }
-interface Category {
+export interface Category {
   name: string;
   visits: number;
   known: number;
@@ -83,7 +85,7 @@ interface Category {
   viewerMinutes: number;
   evidence: InsightEvidence[];
 }
-interface Stream {
+export interface Stream {
   id: string;
   at: number;
   end: number;
@@ -108,20 +110,14 @@ export interface InsightState {
   streams: Stream[];
   people: InsightPerson[];
 }
-const pct = (a: number, b: number) => Math.round((a / b) * 100);
-const decimal = (n: number) => n.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
-const evidence = (s: Stream): InsightEvidence => ({ sessionId: s.id, at: s.at, label: s.title });
-function append<T>(a: T[], b: T, limit = 8) {
-  if (a.length < limit) a.push(b);
-}
 function hit(target: Record<string, Count>, key: string, e: InsightEvidence) {
   const c = target[key] ?? { visits: 0, evidence: [] };
   c.visits++;
   append(c.evidence, e);
   target[key] = c;
 }
-type Cohorts = Map<string, { total: number; returned: number; evidence: InsightEvidence[] }>;
-type Money = Map<string, { total: bigint; top: bigint; person: InsightPerson; supporters: number }>;
+export type Cohorts = Map<string, { total: number; returned: number; evidence: InsightEvidence[] }>;
+export type Money = Map<string, { total: bigint; top: bigint; person: InsightPerson; supporters: number }>;
 /** Closed-stream history shared by the per-person cards of one `find` pass. */
 interface History {
   focus: Stream | undefined;
@@ -527,6 +523,9 @@ export class InsightAccumulator {
     this.streams.push(...state.streams);
   }
   *find(): Generator<InsightCard | undefined> {
+    const cards = new HistoricalInsightCards(this.people, this.slots, this.categories, this.streams, (at) =>
+      this.local(at),
+    );
     const focus = this.streams.find((s) => s.id === this.focus),
       closed = this.streams.filter((s) => s.closed);
     const cohorts: Cohorts = new Map();
@@ -541,76 +540,35 @@ export class InsightAccumulator {
     const history: History = { focus, closed, qualifiedIds, recent, earlier, eligibleSince };
     for (const p of this.people.values()) {
       tallyMoney(money, p);
-      this.tallyCohort(cohorts, p);
-      yield* this.personCards(p, history);
+      cards.tallyCohort(cohorts, p);
+      yield* this.personCards(p, history, cards);
       yield undefined; // Let the report worker yield even when no pattern matches.
     }
-    yield* this.supportCards(money, focus);
-    yield* this.categoryReturnCards(cohorts, focus);
+    yield* cards.supportCards(money, focus);
+    yield* cards.categoryReturnCards(cohorts, focus);
     const reliable = [...this.slots.values()].filter(
       (s) => s.visits >= 4 && s.dates.length >= 3 && s.viewerMinutes >= s.minutes * 0.8,
     );
-    yield* this.slotCards(reliable, focus);
-    yield* this.dailyCards(reliable, focus);
-    yield* this.categoryCards(focus);
-    yield* this.closedStreamCards(closed, focus);
-    yield* this.streamCards(closed, focus);
-  }
-  private card(
-    kind: string,
-    group: InsightGroup,
-    title: string,
-    detail: string,
-    basis: string,
-    action: string,
-    score: number,
-    sampleSize: number,
-    proof: InsightEvidence[],
-    personId?: string,
-  ): InsightCard {
-    return {
-      id: JSON.stringify([kind, personId, title, detail, proof[0]?.sessionId, proof[0]?.at]),
-      kind,
-      group,
-      title,
-      detail,
-      basis,
-      action,
-      score,
-      sampleSize,
-      evidence: proof,
-      ...(personId ? { personId, personName: this.people.get(personId)!.name } : {}),
-    };
-  }
-  private tallyCohort(cohorts: Cohorts, p: InsightPerson) {
-    if (
-      p.firstIndex >= 0 &&
-      p.firstCategory &&
-      this.categories.has(p.firstCategory) &&
-      this.streams.length - 1 - p.firstIndex >= 3 &&
-      this.streams.slice(p.firstIndex + 1, p.firstIndex + 4).every((s) => s.closed && s.known)
-    ) {
-      const cohort = cohorts.get(p.firstCategory) ?? { total: 0, returned: 0, evidence: [] };
-      cohort.total++;
-      cohort.returned += Number(p.returned);
-      const first = this.streams[p.firstIndex]!;
-      if (!cohort.evidence.some((e) => e.sessionId === first.id)) append(cohort.evidence, evidence(first));
-      cohorts.set(p.firstCategory, cohort);
-    }
+    yield* cards.slotCards(reliable, focus);
+    yield* cards.dailyCards(reliable, focus);
+    yield* cards.categoryCards(focus);
+    yield* cards.closedStreamCards(closed, focus);
+    yield* cards.streamCards(closed, focus);
   }
   /** Cards about one person, in the order the report has always listed them. */
-  private *personCards(p: InsightPerson, history: History): Generator<InsightCard> {
+  private *personCards(p: InsightPerson, history: History, cards: HistoricalInsightCards): Generator<InsightCard> {
     const { focus } = history;
     const relevant = !focus || p.recent.some((v) => v.sessionId === focus.id),
       proof = p.recent.map((v) => ({ sessionId: v.sessionId, at: v.at, label: v.label }));
-    yield* this.personHabitCards(p, relevant, proof, history.eligibleSince);
-    yield* this.personTrendCards(p, relevant, history);
+    yield* this.personHabitCards(p, relevant, proof, history.eligibleSince, cards);
+    yield* this.personTrendCards(p, relevant, history, cards);
   }
   private *personHabitCards(
     p: InsightPerson,
     relevant: boolean,
     proof: InsightEvidence[],
     eligibleSince: number[],
+    cards: HistoricalInsightCards,
   ): Generator<InsightCard> {
     if (
       relevant &&
@@ -619,7 +577,7 @@ export class InsightAccumulator {
       p.observed >= 120 &&
       p.messages <= Math.max(2, p.visits * 0.2)
     )
-      yield this.card(
+      yield cards.card(
         'silent_regular',
         p.donorVisits >= 2 ? 'support' : 'people',
         p.donorVisits >= 2 ? 'Молчаливый участник поддерживает канал' : 'Постоянное присутствие без сообщений',
@@ -639,7 +597,7 @@ export class InsightAccumulator {
           .filter(([k]) => k !== key)
           .reduce((n, [, v]) => n + v.visits, 0);
       if (otherKnown < 5 || otherVisits / otherKnown >= c.visits / slot.known - 0.3) continue;
-      yield this.card(
+      yield cards.card(
         'person_schedule',
         p.donorVisits >= 2 ? 'support' : 'schedule',
         `${p.name} · привычное время`,
@@ -667,7 +625,7 @@ export class InsightAccumulator {
         eligible >= 5 &&
         visits / eligible <= 0.3
       )
-        yield this.card(
+        yield cards.card(
           'person_category',
           'content',
           `${p.name} чаще приходит на ${category.name}`,
@@ -685,6 +643,7 @@ export class InsightAccumulator {
     p: InsightPerson,
     relevant: boolean,
     { focus, closed, qualifiedIds, recent, earlier }: History,
+    cards: HistoricalInsightCards,
   ): Generator<InsightCard> {
     const last = p.recent.at(-1),
       hits = earlier.filter((s) => p.recent.some((v) => v.sessionId === s.id && v.observed >= 5));
@@ -698,7 +657,7 @@ export class InsightAccumulator {
       recent.filter((s) => s.slots.some((key) => (p.slots[key]?.visits ?? 0) >= 4)).length >= 3 &&
       !recent.some((s) => p.recent.some((v) => v.sessionId === s.id))
     )
-      yield this.card(
+      yield cards.card(
         'missing_regular',
         'people',
         `${p.name} перестал появляться`,
@@ -720,7 +679,7 @@ export class InsightAccumulator {
       before.every((v) => v.messages >= 5) &&
       after.every((v) => v.observed >= 15 && v.messages === 0)
     )
-      yield this.card(
+      yield cards.card(
         'became_silent',
         'people',
         `${p.name} стал участвовать молча`,
@@ -736,7 +695,7 @@ export class InsightAccumulator {
       const current = p.recent.find((v) => v.sessionId === focus.id),
         prior = p.recent.filter((v) => v.at < focus.at).at(-1);
       if (current && prior && focus.at - prior.at >= 14 * 86400000)
-        yield this.card(
+        yield cards.card(
           'return_after_gap',
           'people',
           `${p.name} вернулся после перерыва`,
@@ -750,10 +709,9 @@ export class InsightAccumulator {
         );
     }
     const chatVisits = p.chatVisits ?? 0,
-      chatProof = p.chatEvidence ?? [],
-      supportProof = p.supportEvidence ?? [];
+      proofs = { chat: p.chatEvidence ?? [], support: p.supportEvidence ?? [] };
     if (!focus && chatVisits >= 3 && chatVisits / Math.max(1, closed.length) >= 0.6)
-      yield this.card(
+      yield cards.card(
         'chat_regular',
         'people',
         `${p.name} поддерживает разговор`,
@@ -762,11 +720,11 @@ export class InsightAccumulator {
         '',
         65,
         chatVisits,
-        chatProof,
+        proofs.chat,
         p.id,
       );
     if (!focus && p.donorVisits >= 3)
-      yield this.card(
+      yield cards.card(
         'repeat_support',
         'support',
         `${p.name} поддерживает повторно`,
@@ -775,279 +733,9 @@ export class InsightAccumulator {
         '',
         75,
         p.donorVisits,
-        supportProof,
+        proofs.support,
         p.id,
       );
-  }
-  private *supportCards(money: Money, focus: Stream | undefined): Generator<InsightCard> {
-    if (!focus)
-      for (const [currency, m] of money) {
-        if (m.supporters >= 2 && m.top * 100n >= m.total * 60n)
-          yield this.card(
-            'support_concentration',
-            'support',
-            `${m.person.name} обеспечивает основную поддержку`,
-            `${Number((m.top * 100n) / m.total)}% суммы донатов в ${currency} приходится на одного человека. Всего известных участников поддержки: ${m.supporters}.`,
-            'Валюты считаются отдельно. Анонимные суммы включены в итог, но не приписаны одному человеку.',
-            'Учитывай зависимость дохода от одного участника при оценке роста канала.',
-            85,
-            m.supporters,
-            m.person.supportEvidence ?? [],
-            m.person.id,
-          );
-      }
-  }
-  private *categoryReturnCards(cohorts: Cohorts, focus: Stream | undefined): Generator<InsightCard> {
-    const mature = [...cohorts]
-        .filter(([, c]) => c.total >= 5)
-        .sort((a, b) => b[1].returned / b[1].total - a[1].returned / a[1].total),
-      bestC = mature[0],
-      worstC = mature.at(-1);
-    if (
-      !focus &&
-      bestC &&
-      worstC &&
-      bestC !== worstC &&
-      bestC[1].returned / bestC[1].total - worstC[1].returned / worstC[1].total >= 0.3
-    )
-      yield this.card(
-        'category_return',
-        'content',
-        `${this.categories.get(bestC[0])!.name} чаще приводит возвращающихся участников`,
-        `${bestC[1].returned} из ${bestC[1].total} впервые замеченных в периоде участников вернулись в течение следующих трёх эфиров; в ${this.categories.get(worstC[0])!.name} — ${worstC[1].returned} из ${worstC[1].total}.`,
-        'Это первое наблюдение в выбранном периоде, а не доказанный первый визит на канал. У всех были три следующих эфира с полными данными Twitch.',
-        'Оценивай не только размер аудитории категории, но и последующие возвращения.',
-        90,
-        bestC[1].total + worstC[1].total,
-        [...bestC[1].evidence, ...worstC[1].evidence],
-      );
-  }
-  private *slotCards(reliable: Slot[], focus: Stream | undefined): Generator<InsightCard> {
-    for (const slot of this.slots.values()) {
-      const day = slot.key.split(':')[0],
-        others = reliable.filter((s) => s !== slot && s.key.split(':')[0] === day),
-        baselineMinutes = others.reduce((n, s) => n + s.viewerMinutes, 0),
-        baseline = baselineMinutes ? others.reduce((n, s) => n + s.viewerSum, 0) / baselineMinutes : 0,
-        mean = slot.viewerSum / slot.viewerMinutes;
-      if (!focus && reliable.includes(slot) && baseline > 0 && mean >= baseline * 1.3 && mean - baseline >= 2) {
-        const starts = this.streams.filter((s) => s.day === day),
-          missed = starts.filter((s) => {
-            const end = this.local(s.end - 1);
-            return (
-              s.closed &&
-              !s.slots.includes(slot.key) &&
-              end.day === day &&
-              end.date === this.local(s.at).date &&
-              end.hour < Number(slot.key.split(':')[1])
-            );
-          });
-        yield this.card(
-          'strong_hour',
-          'schedule',
-          `${slot.label} · аудитория выше`,
-          `${decimal(mean)} зрителя в среднем против ${decimal(baseline)} в других изученных часах этого дня.${missed.length ? ` ${missed.length} эфиров этого дня закончились раньше этого окна.` : ''}`,
-          `${slot.visits} эфиров; ${Math.round(slot.viewerMinutes)} минут замеров. Категория и длительность эфира могут влиять на разницу.`,
-          'Стоит проверить это окно в нескольких сопоставимых эфирах. Неизученные часы не оцениваются.',
-          90,
-          slot.visits,
-          slot.evidence,
-        );
-      }
-      if (!focus && slot.visits >= 3 && slot.dates.length >= 3 && slot.donorVisits >= 3 && slot.donors.length >= 2)
-        yield this.card(
-          'donor_window',
-          'support',
-          `${slot.label} · окно поддержки`,
-          `Донаты на ${slot.donorVisits} из ${slot.visits} эфиров в этом окне; поддержка от ${slot.donors.length} известных участников.`,
-          'Подтверждённое время донатов и установленные связи аккаунтов. Сумма не используется для выбора окна: один крупный донат не создаёт закономерность.',
-          'Учитывай окно поддержки вместе с числом зрителей и своим расписанием.',
-          85,
-          slot.visits,
-          slot.evidence,
-        );
-    }
-  }
-  private *dailyCards(reliable: Slot[], focus: Stream | undefined): Generator<InsightCard> {
-    // Pool the same clock hour across dates. Exact weekday windows need weeks of
-    // history; a repeated daily opportunity can already be useful in a seven-day view.
-    const hourly = new Map<string, Slot>();
-    for (const slot of this.slots.values()) {
-      const key = slot.key.split(':')[1]!,
-        row = hourly.get(key) ?? {
-          ...slot,
-          key,
-          label: `${key.padStart(2, '0')}:00–${String((Number(key) + 1) % 24).padStart(2, '0')}:00`,
-          visits: 0,
-          known: 0,
-          viewerSum: 0,
-          viewerMinutes: 0,
-          minutes: 0,
-          donorVisits: 0,
-          donors: [],
-          dates: [],
-          evidence: [],
-        };
-      for (const field of ['visits', 'known', 'viewerSum', 'viewerMinutes', 'minutes', 'donorVisits'] as const)
-        row[field] += slot[field];
-      row.donors = [...new Set([...row.donors, ...slot.donors])];
-      row.dates = [...new Set([...row.dates, ...slot.dates])];
-      for (const e of slot.evidence) append(row.evidence, e);
-      hourly.set(key, row);
-    }
-    const hours = [...hourly.values()].filter(
-        (h) => h.visits >= 3 && h.dates.length >= 3 && h.viewerMinutes >= h.minutes * 0.8,
-      ),
-      bestHour = [...hours].sort((a, b) => b.viewerSum / b.viewerMinutes - a.viewerSum / a.viewerMinutes)[0];
-    if (!focus && bestHour && !reliable.some((s) => s.key.split(':')[1] === bestHour.key)) {
-      const others = hours.filter((h) => h !== bestHour),
-        minutes = others.reduce((n, h) => n + h.viewerMinutes, 0),
-        baseline = minutes ? others.reduce((n, h) => n + h.viewerSum, 0) / minutes : 0,
-        mean = bestHour.viewerSum / bestHour.viewerMinutes;
-      if (baseline >= 1 && mean >= baseline * 1.3 && mean - baseline >= 2)
-        yield this.card(
-          'daily_audience_window',
-          'schedule',
-          `${bestHour.label} · сильное время эфира`,
-          `${decimal(mean)} зрителя в среднем против ${decimal(baseline)} в других измеренных часах; ${bestHour.visits} эфиров в этом окне.`,
-          'Часы объединены по разным дням недели в выбранном часовом поясе. Не менее трёх дат и 80% полноты замеров. Это наблюдаемая связь, а не обещание роста.',
-          '',
-          85,
-          bestHour.visits,
-          bestHour.evidence,
-        );
-    }
-    for (const h of hourly.values())
-      if (
-        !focus &&
-        h.donorVisits >= 3 &&
-        h.donors.length >= 2 &&
-        h.dates.length >= 3 &&
-        ![...this.slots.values()].some(
-          (s) => s.key.split(':')[1] === h.key && s.donorVisits >= 3 && s.donors.length >= 2,
-        )
-      )
-        yield this.card(
-          'daily_support_window',
-          'support',
-          `${h.label} · повторяющаяся поддержка`,
-          `Донаты на ${h.donorVisits} из ${h.visits} эфиров в этом часовом окне, от ${h.donors.length} известных участников.`,
-          'Подтверждённое время донатов, объединённое по разным дням недели. Только часы, когда шёл эфир.',
-          '',
-          80,
-          h.visits,
-          h.evidence,
-        );
-  }
-  private *categoryCards(focus: Stream | undefined): Generator<InsightCard> {
-    const categories = [...this.categories.values()]
-      .filter((c) => c.visits >= 4 && c.viewerMinutes / c.minutes >= 0.8)
-      .sort((a, b) => b.viewerSum / b.viewerMinutes - a.viewerSum / a.viewerMinutes);
-    const best = categories[0],
-      worst = categories.at(-1);
-    if (
-      !focus &&
-      best &&
-      worst &&
-      best !== worst &&
-      best.viewerSum / best.viewerMinutes >= Math.max(2, worst.viewerSum / worst.viewerMinutes) * 1.3
-    )
-      yield this.card(
-        'category_audience',
-        'content',
-        `${best.name} собирает больше зрителей`,
-        `${decimal(best.viewerSum / best.viewerMinutes)} зрителя в среднем против ${decimal(worst.viewerSum / worst.viewerMinutes)} в ${worst.name}.`,
-        `${best.visits} и ${worst.visits} эфиров. Это связь с категорией; время и состав аудитории могут различаться.`,
-        'Сравни категории в одинаковые часы, прежде чем менять контент.',
-        80,
-        best.visits + worst.visits,
-        [...best.evidence, ...worst.evidence],
-      );
-  }
-  private *closedStreamCards(closed: Stream[], focus: Stream | undefined): Generator<InsightCard> {
-    const falling = closed.filter(
-        (s) => s.duration >= 120 && s.early !== null && s.early >= 3 && s.late !== null && s.late <= s.early * 0.6,
-      ),
-      long = closed.filter((s) => s.duration >= 120 && s.early !== null && s.late !== null);
-    if (!focus && long.length >= 5 && falling.length / long.length >= 0.8)
-      yield this.card(
-        'late_decline',
-        'schedule',
-        'Длинные эфиры часто заканчиваются со спадом',
-        `На ${falling.length} из ${long.length} длинных эфиров аудитория в последние 30 минут была минимум на 40% ниже первых 30 минут.`,
-        'Эфиры от двух часов; минимум 20 полных замеров в каждом сравниваемом отрезке.',
-        'Проверь более короткий формат. По этим данным нельзя отделить усталость аудитории от времени суток.',
-        85,
-        long.length,
-        falling.map(evidence).slice(0, 8),
-      );
-    const concentrated = closed.filter((s) => s.messages >= 30 && s.chatters >= 3 && s.topMessages / s.messages >= 0.7);
-    if (!focus && concentrated.length >= 3)
-      yield this.card(
-        'chat_concentration',
-        'stream',
-        'Активность чата часто держится на одном участнике',
-        `На ${concentrated.length} из ${closed.length} завершённых эфиров один человек написал не менее 70% сообщений.`,
-        'Каждый отмеченный эфир: от 30 сообщений и минимум три автора.',
-        'Оценивай вместе число пишущих людей и сообщения, чтобы не принять активность одного за рост всего чата.',
-        70,
-        concentrated.length,
-        concentrated.slice(-8).map(evidence),
-      );
-  }
-  private *streamCards(closed: Stream[], focus: Stream | undefined): Generator<InsightCard> {
-    const candidates = focus ? [focus] : closed;
-    for (const s of candidates) {
-      if (focus)
-        for (const pause of s.restarts)
-          yield this.card(
-            'restart_return',
-            'stream',
-            'Участники после перезапуска',
-            `После перерыва снова замечены ${pause.returned} из ${pause.before} участников, присутствовавших в последние пять минут перед ним.`,
-            'Сравниваются наблюдения Twitch до перерыва и в первые 15 минут после возобновления; это не список видеозрителей.',
-            'Так можно оценить последствия обрыва поимённо, а не только по общему счётчику.',
-            85,
-            pause.before,
-            [{ ...evidence(s), at: pause.at }],
-          );
-      if (focus && s.messages >= 30 && s.chatters >= 3 && s.topMessages / s.messages >= 0.7)
-        yield this.card(
-          'chat_concentration',
-          'stream',
-          'Активность чата держится на одном участнике',
-          `${pct(s.topMessages, s.messages)}% сообщений написал один человек; всего писали ${s.chatters} участников.`,
-          `${s.messages} сообщений в эфире. Число сообщений и широта участия — разные показатели.`,
-          'Оценивай вместе количество пишущих людей и сообщения, чтобы не принять активность одного за рост всего чата.',
-          70,
-          s.chatters,
-          [evidence(s)],
-        );
-      if (focus && s.mean !== null) {
-        const prior = closed.filter(
-          (x) =>
-            x.id !== focus.id &&
-            x.at < focus.at &&
-            x.mean !== null &&
-            x.categories.some((c) => focus.categories.includes(c)),
-        );
-        if (prior.length >= 5) {
-          const means = prior.map((s) => s.mean!).sort((a, b) => a - b),
-            median = means[Math.floor(means.length / 2)]!;
-          if (median >= 2 && (s.mean >= median * 1.3 || s.mean <= median * 0.7))
-            yield this.card(
-              'stream_audience',
-              'stream',
-              'Аудитория заметно отличается от привычной',
-              `В среднем ${decimal(s.mean)} зрителя; медиана предыдущих эфиров с общей категорией — ${decimal(median)}.`,
-              `${prior.length} предыдущих эфиров; полнота замеров не ниже 80%. Расписание и длительность могут различаться.`,
-              'Посмотри график и состав участников, чтобы понять, где возникла разница.',
-              90,
-              prior.length,
-              [evidence(s), ...prior.slice(-5).map(evidence)],
-            );
-        }
-      }
-    }
   }
 }
 

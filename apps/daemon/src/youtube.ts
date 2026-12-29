@@ -1,15 +1,9 @@
-import {
-  youtubeOfflineBackgroundInterval,
-  youtubeSubscriberCountInterval,
-  youtubeSubscriberListInterval,
-} from './subscriber-cadence.js';
-import { collectYouTubePublications, YOUTUBE_PUBLICATION_INTERVAL_MS } from './youtube-publications.js';
-import {
-  YouTubeBroadcastDiscovery,
-  YOUTUBE_IDLE_DISCOVERY_MS,
-  YOUTUBE_VIDEO_PARTS,
-  type LiveState,
-} from './youtube-broadcasts.js';
+import { youtubeSubscriberCountInterval } from './subscriber-cadence.js';
+import { YouTubeMetadataCollector } from './youtube-metadata.js';
+import { recordYouTubeViewers } from './youtube-viewers.js';
+import { YouTubeBackgroundCollector } from './youtube-background.js';
+import { YouTubeChatCollector } from './youtube-chat.js';
+import { YouTubeBroadcastDiscovery, YOUTUBE_IDLE_DISCOVERY_MS } from './youtube-broadcasts.js';
 export { YOUTUBE_IDLE_DISCOVERY_MS, YOUTUBE_LIVE_DISCOVERY_MS } from './youtube-broadcasts.js';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import type { ConfigurationPort, Tokens } from './config.js';
@@ -57,15 +51,7 @@ export function youtubeNextQuotaReset(at: number) {
   return high + 1000;
 }
 const terminalAuth = new Set(['YOUTUBE_REFRESH_REJECTED', 'YOUTUBE_CLIENT_REJECTED', 'YOUTUBE_AUTH_REQUIRED']);
-/** Chat pacing: 60 s while messages arrive, 120 s while quiet, never faster than a 90 s long-run average (small burst allowance). */
-export const YOUTUBE_CHAT_PACE = {
-  activeMs: 60_000,
-  quietMs: 120_000,
-  averageMs: 90_000,
-  burst: 4,
-  toleranceMs: 5_000,
-} as const;
-type ChatPace = { at: number; credits: number; quiet: boolean; floor: number };
+export { YOUTUBE_CHAT_PACE } from './youtube-chat.js';
 type BackgroundRead = 'subscriberCount' | 'subscribers' | 'publications' | 'archivedVideos';
 type Snapshots = Record<string, { data: unknown; updatedAt: number }>;
 export class YouTubeConnection implements ProviderConnection {
@@ -88,8 +74,9 @@ export class YouTubeConnection implements ProviderConnection {
   private failures = 0;
   private initialCountChecked = false;
   private readonly broadcastDiscovery: YouTubeBroadcastDiscovery;
-  private readonly chatPace = new Map<string, ChatPace>();
-  private readonly endedChatAttempts = new Set<string>();
+  private readonly chatCollector: YouTubeChatCollector;
+  private readonly backgroundCollector: YouTubeBackgroundCollector;
+  private readonly metadataCollector: YouTubeMetadataCollector;
   private readonly backgroundAttempts = new Map<BackgroundRead, number>();
   constructor(
     private config: ConfigurationPort,
@@ -100,6 +87,32 @@ export class YouTubeConnection implements ProviderConnection {
     private now = Date.now,
     private mode: { chatOnly?: boolean; otherAccount?: () => string | undefined } = {},
   ) {
+    this.metadataCollector = new YouTubeMetadataCollector(
+      this.db,
+      (resource, params, tokens) => this.api(resource, params, tokens),
+      (url, tokens) => this.authorizedJson(url, tokens),
+      this.now,
+      this.backgroundAttempts,
+      () => {
+        this.initialCountChecked = true;
+      },
+    );
+    this.backgroundCollector = new YouTubeBackgroundCollector(
+      this.db,
+      (resource, params, tokens) => this.api(resource, params, tokens),
+      this.backgroundAttempts,
+      (at) => {
+        this.status.lastFollowersAt = at;
+      },
+    );
+    this.chatCollector = new YouTubeChatCollector(
+      this.db,
+      (resource, params, tokens) => this.api(resource, params, tokens),
+      (tokens, valid) => this.discoverBroadcasts(tokens, valid),
+      () => this.broadcastDiscovery.clear(),
+      this.now,
+      () => !!this.mode.chatOnly,
+    );
     this.broadcastDiscovery = new YouTubeBroadcastDiscovery(
       (resource, params, tokens) => this.api(resource, params, tokens),
       this.now,
@@ -395,139 +408,6 @@ export class YouTubeConnection implements ProviderConnection {
     this.broadcastDiscovery.cacheBroadcasts(broadcasts, valid);
     return broadcasts;
   }
-  private chatNotBefore(chat: string, snapshots: Snapshots): number {
-    const pace = this.chatPace.get(chat),
-      saved = snapshots[`chatPoll:${chat}`];
-    return Math.max(
-      pace ? pace.at + pace.floor : 0,
-      saved && typeof saved.data === 'number' && Number.isFinite(saved.data) ? saved.updatedAt + saved.data : 0,
-    );
-  }
-  private chatDue(chat: string, snapshots: Snapshots): boolean {
-    if (this.now() < this.chatNotBefore(chat, snapshots)) return false;
-    const pace = this.chatPace.get(chat);
-    if (!pace) return true;
-    const elapsed = this.now() - pace.at,
-      credits = Math.min(YOUTUBE_CHAT_PACE.burst, pace.credits + elapsed / YOUTUBE_CHAT_PACE.averageMs);
-    return (
-      credits >= 1 &&
-      elapsed >= (pace.quiet ? YOUTUBE_CHAT_PACE.quietMs : YOUTUBE_CHAT_PACE.activeMs) - YOUTUBE_CHAT_PACE.toleranceMs
-    );
-  }
-  private chatPolled(chat: string, messages: number, floor: number) {
-    const now = this.now(),
-      pace = this.chatPace.get(chat);
-    const credits = pace
-      ? Math.min(YOUTUBE_CHAT_PACE.burst, pace.credits + (now - pace.at) / YOUTUBE_CHAT_PACE.averageMs)
-      : YOUTUBE_CHAT_PACE.burst;
-    this.chatPace.set(chat, { at: now, credits: credits - 1, quiet: messages === 0, floor });
-    return now;
-  }
-  private readChat(tokens: Tokens, chat: string, cursor: string) {
-    return this.api(
-      'liveChat/messages',
-      {
-        part: 'id,snippet,authorDetails',
-        liveChatId: chat,
-        maxResults: '2000',
-        ...(cursor ? { pageToken: cursor } : {}),
-      },
-      tokens,
-    );
-  }
-  private async saveChat(
-    tokens: Tokens,
-    chat: string,
-    broadcastId: string,
-    response: Record<string, any>,
-    valid: () => boolean,
-  ) {
-    const items = Array.isArray(response.items) ? response.items : [],
-      requestedFloor = Number(response.pollingIntervalMillis),
-      floor = Number.isFinite(requestedFloor) && requestedFloor > 0 ? requestedFloor : YOUTUBE_CHAT_PACE.activeMs;
-    const at = this.chatPolled(chat, items.length, floor);
-    // Keep the server's deadline independently of the cursor, which advances only after the messages are saved.
-    await this.db.call('youtubeSnapshot', tokens.userId, `chatPoll:${chat}`, floor, at);
-    if (!valid()) return null;
-    await this.db.call('youtubeMessages', tokens.userId, chat, items, broadcastId);
-    if (!valid()) return null;
-    await this.db.call('youtubeSnapshot', tokens.userId, `cursor:${chat}`, string(response.nextPageToken), this.now());
-    return valid() ? floor : null;
-  }
-  /** Try the saved cursor once when a previously active chat disappears. YouTube may already have closed it. */
-  private async collectEndedChats(
-    tokens: Tokens,
-    broadcasts: Record<string, any>[],
-    snapshots: Snapshots,
-    valid: () => boolean,
-  ): Promise<boolean> {
-    const previous = snapshots.broadcasts?.data;
-    if (!Array.isArray(previous)) return true;
-    const activeChats = new Set(broadcasts.map((broadcast) => string(broadcast.snippet?.liveChatId)));
-    for (const broadcast of previous) {
-      const id = string(broadcast?.id),
-        chat = string(broadcast?.snippet?.liveChatId);
-      if (!id || !chat || activeChats.has(chat)) continue;
-      activeChats.add(chat);
-      if (this.endedChatAttempts.delete(chat)) continue;
-      const cursor = string(snapshots[`cursor:${chat}`]?.data);
-      if (!cursor || this.now() < this.chatNotBefore(chat, snapshots)) continue;
-      const response = await this.readChat(tokens, chat, cursor).catch(() => undefined);
-      if (!valid()) return false;
-      if (response && (await this.saveChat(tokens, chat, id, response, valid)) === null) return false;
-    }
-    return true;
-  }
-  /**
-   * Reads every due chat from its saved cursor (skipped polls lose nothing) and returns the
-   * loop interval: 60 s while live, raised to YouTube's pollingIntervalMillis like before.
-   */
-  private async collectChats(
-    tokens: Tokens,
-    broadcasts: Record<string, any>[],
-    snapshots: Snapshots,
-    valid: () => boolean,
-    reused: boolean,
-  ): Promise<number | null> {
-    let interval = broadcasts.length ? 60000 : YOUTUBE_IDLE_DISCOVERY_MS,
-      ended = false;
-    const chats = new Set<string>();
-    for (const broadcast of broadcasts) {
-      const chat = string(broadcast.snippet?.liveChatId);
-      if (!chat) continue;
-      chats.add(chat);
-      if (!this.chatDue(chat, snapshots)) {
-        interval = Math.max(
-          interval,
-          this.chatPace.get(chat)?.floor ?? 0,
-          this.chatNotBefore(chat, snapshots) - this.now(),
-        );
-        continue;
-      }
-      const cursor = string(snapshots[`cursor:${chat}`]?.data);
-      let response: Record<string, any>;
-      try {
-        response = await this.readChat(tokens, chat, cursor);
-      } catch (error) {
-        // A reused list may name a broadcast that just ended: confirm before reporting a failure.
-        if (!reused || !valid()) throw error;
-        const fresh = await this.discoverBroadcasts(tokens, valid);
-        if (!fresh || !valid()) return null;
-        if (fresh.some((item) => string(item.snippet?.liveChatId) === chat)) throw error;
-        this.endedChatAttempts.add(chat);
-        if (!fresh.length) ended = true;
-        continue;
-      }
-      if (!valid()) return null;
-      const floor = await this.saveChat(tokens, chat, broadcast.id, response, valid);
-      if (floor === null) return null;
-      if (response.offlineAt) this.broadcastDiscovery.clear();
-      interval = Math.max(interval, floor);
-    }
-    for (const chat of this.chatPace.keys()) if (!chats.has(chat)) this.chatPace.delete(chat);
-    // Only the primary collector needs prompt confirmation of an ended logical stream.
-    return ended ? (this.mode.chatOnly ? YOUTUBE_IDLE_DISCOVERY_MS : 180000) : interval;
-  }
   async collectOnce(): Promise<number> {
     const generation = this.generation,
       tokens = this.config.value.youtube;
@@ -542,7 +422,7 @@ export class YouTubeConnection implements ProviderConnection {
     if (!valid()) return 300000;
     if (this.mode.chatOnly) return this.collectChatOnly(tokens, previous, generation);
     const { snapshots } = previous;
-    const metadata = await this.channelMetadata(tokens, snapshots, valid);
+    const metadata = await this.metadataCollector.channelMetadata(tokens, snapshots, valid);
     if (!metadata) return 300000;
     let channelSnapshot = metadata.snapshot;
     // Finish and validate every discovery page before changing session or snapshot state.
@@ -550,7 +430,7 @@ export class YouTubeConnection implements ProviderConnection {
     if (!live || !valid()) return 300000;
     const { broadcasts, reused } = live;
     const countInterval = youtubeSubscriberCountInterval(broadcasts.length > 0);
-    if (!(await this.collectEndedChats(tokens, broadcasts, snapshots, valid))) return 300000;
+    if (!(await this.chatCollector.collectEndedChats(tokens, broadcasts, snapshots, valid))) return 300000;
     // Legacy channel metadata is not a subscriber-history observation. Start the
     // history with a fresh API value instead of waiting on the old metadata age.
     if (
@@ -564,20 +444,27 @@ export class YouTubeConnection implements ProviderConnection {
       channelSnapshot = counted;
     }
     const videoIds = broadcasts.map((broadcast) => string(broadcast.id));
-    const archive = await this.archiveCursor(tokens, snapshots, videoIds, valid);
+    const archive = await this.metadataCollector.archiveCursor(tokens, snapshots, videoIds, valid);
     if (!archive) return 300000;
-    const observedAt = await this.saveDiscovery(tokens, snapshots, channelSnapshot, metadata.refreshed, live, valid);
+    const observedAt = await this.metadataCollector.saveDiscovery(
+      tokens,
+      snapshots,
+      channelSnapshot,
+      metadata.refreshed,
+      live,
+      valid,
+    );
     if (observedAt === null) return 300000;
-    if (!(await this.recordViewers(tokens, live, videoIds, observedAt, valid))) return 300000;
+    if (!(await recordYouTubeViewers(this.db, tokens, live, videoIds, observedAt, valid))) return 300000;
     // Only a freshly discovered active list proves absence. Per-minute checks of
     // the remaining cached IDs cannot independently confirm a missing broadcast.
     const pendingEnd =
       !reused && (await this.db.call('platformMissing', 'youtube', tokens.userId, videoIds, observedAt));
     if (!valid()) return 300000;
-    const interval = await this.collectChats(tokens, broadcasts, snapshots, valid, reused);
+    const interval = await this.chatCollector.collectChats(tokens, broadcasts, snapshots, valid, reused);
     if (interval === null || !valid()) return 300000;
-    if (!(await this.collectReport(tokens, snapshots, valid))) return 300000;
-    await this.collectSubscribers(tokens, valid, this.now(), broadcasts.length > 0);
+    if (!(await this.metadataCollector.collectReport(tokens, snapshots, valid))) return 300000;
+    await this.backgroundCollector.collectSubscribers(tokens, valid, this.now(), broadcasts.length > 0);
     if (!valid()) return 300000;
     const { cursor, removed, archivedIds } = archive;
     const checkedAt = Number(cursor.checkedAt);
@@ -586,9 +473,9 @@ export class YouTubeConnection implements ProviderConnection {
       this.backgroundAttempts.get('archivedVideos') ?? 0,
     );
     if (archivedIds.length && (removed.length || this.now() - lastArchiveCheck >= 21600000))
-      await this.collectArchivedVideos(tokens, archivedIds, valid, this.now());
+      await this.backgroundCollector.collectArchivedVideos(tokens, archivedIds, valid, this.now());
     if (!valid()) return 300000;
-    await this.collectPublications(tokens, snapshots, channelSnapshot, valid, broadcasts.length > 0);
+    await this.metadataCollector.collectPublications(tokens, snapshots, channelSnapshot, valid, broadcasts.length > 0);
     if (!valid()) return 300000;
     this.status = {
       ...this.status,
@@ -599,28 +486,6 @@ export class YouTubeConnection implements ProviderConnection {
     };
     // Confirm an absent broadcast promptly before entering the idle discovery cadence.
     return Math.min(interval, pendingEnd && !broadcasts.length ? 180000 : 3600000);
-  }
-  /** Full channel metadata, read again every six hours. `null`: the connection changed meanwhile. */
-  private async channelMetadata(
-    tokens: Tokens,
-    snapshots: Snapshots,
-    valid: () => boolean,
-  ): Promise<{ snapshot: Record<string, unknown> | undefined; refreshed: boolean } | null> {
-    if (
-      this.now() - (snapshots['cursor:channelMetadata']?.updatedAt ?? snapshots.channel?.updatedAt ?? 0) >=
-      21600000
-    ) {
-      const channel = await this.api(
-        'channels',
-        { part: 'snippet,statistics,brandingSettings,contentDetails,topicDetails', mine: 'true', maxResults: '50' },
-        tokens,
-      );
-      if (!valid()) return null;
-      const own = (Array.isArray(channel.items) ? channel.items : []).find((x: any) => x.id === tokens.userId);
-      if (!own) throw new Error('YOUTUBE_CHANNEL_CHANGED');
-      return { snapshot: own, refreshed: true };
-    }
-    return { snapshot: undefined, refreshed: false };
   }
   /** A fresh subscriber count merged into the saved channel; `undefined` after a recorded gap, `null` when the connection changed. */
   private async subscriberCount(
@@ -641,169 +506,6 @@ export class YouTubeConnection implements ProviderConnection {
     }
     return undefined;
   }
-  /** Broadcasts that left the live list join the archived-video cursor (at most 200 ids). */
-  private async archiveCursor(tokens: Tokens, snapshots: Snapshots, videoIds: string[], valid: () => boolean) {
-    const savedCursor = snapshots['cursor:archivedVideos']?.data;
-    const cursor =
-      savedCursor && typeof savedCursor === 'object' && !Array.isArray(savedCursor)
-        ? (savedCursor as Record<string, unknown>)
-        : {};
-    const oldBroadcasts = snapshots.broadcasts?.data;
-    const removed = (Array.isArray(oldBroadcasts) ? oldBroadcasts : [])
-      .map((b: unknown) =>
-        b && typeof b === 'object' && !Array.isArray(b) ? string((b as Record<string, unknown>).id) : '',
-      )
-      .filter((id: string) => id && !videoIds.includes(id));
-    const archivedIds = [...new Set([...removed, ...(Array.isArray(cursor.ids) ? cursor.ids : [])])]
-      .filter(
-        (id): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) && !videoIds.includes(id),
-      )
-      .slice(0, 200);
-    if (removed.length) {
-      await this.db.call(
-        'youtubeSnapshot',
-        tokens.userId,
-        'cursor:archivedVideos',
-        { ids: archivedIds, checkedAt: 0 },
-        this.now(),
-      );
-      if (!valid()) return null;
-    }
-    return { cursor, removed, archivedIds };
-  }
-  /** Saves the channel and discovery snapshots; returns their observation time, `null` when the connection changed. */
-  private async saveDiscovery(
-    tokens: Tokens,
-    snapshots: Snapshots,
-    channelSnapshot: Record<string, unknown> | undefined,
-    refreshedMetadata: boolean,
-    { broadcasts, videoDetails }: LiveState,
-    valid: () => boolean,
-  ): Promise<number | null> {
-    const observedAt = this.now();
-    if (channelSnapshot) {
-      this.initialCountChecked = true;
-      await this.db.call('youtubeSnapshot', tokens.userId, 'channel', channelSnapshot, observedAt);
-    }
-    if (valid() && (refreshedMetadata || !snapshots['cursor:channelMetadata']))
-      await this.db.call(
-        'youtubeSnapshot',
-        tokens.userId,
-        'cursor:channelMetadata',
-        true,
-        refreshedMetadata ? observedAt : (snapshots.channel?.updatedAt ?? observedAt),
-      );
-    if (!valid()) return null;
-    await this.db.call('youtubeSnapshot', tokens.userId, 'broadcasts', broadcasts, observedAt);
-    if (!valid()) return null;
-    await this.db.call(
-      'youtubeSnapshot',
-      tokens.userId,
-      'liveVideoDetails',
-      Object.fromEntries(videoDetails),
-      observedAt,
-    );
-    if (!valid()) return null;
-    return observedAt;
-  }
-  /** Links started broadcasts to logical streams and records one viewer sample per stream; `false` when the connection changed. */
-  private async recordViewers(
-    tokens: Tokens,
-    { broadcasts, videoDetails }: LiveState,
-    videoIds: string[],
-    observedAt: number,
-    valid: () => boolean,
-  ): Promise<boolean> {
-    const logicalViewers = new Map<string, string[]>();
-    for (const broadcast of broadcasts) {
-      const actualStartTime = videoDetails.get(broadcast.id)?.liveStreamingDetails?.actualStartTime;
-      if (
-        typeof actualStartTime !== 'string' ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(actualStartTime)
-      )
-        continue;
-      const startedAt = Date.parse(actualStartTime);
-      if (!Number.isSafeInteger(startedAt) || startedAt < 0 || startedAt > observedAt) continue;
-      const url = `https://www.youtube.com/watch?v=${encodeURIComponent(broadcast.id)}`;
-      const sessionId = await this.db.call(
-        'observePlatformStream',
-        'youtube',
-        tokens.userId,
-        broadcast.id,
-        startedAt,
-        observedAt,
-        url,
-        string(broadcast.snippet?.title),
-        videoIds,
-      );
-      if (sessionId) logicalViewers.set(sessionId, [...(logicalViewers.get(sessionId) ?? []), broadcast.id]);
-      if (!valid()) return false;
-    }
-    const counts = (ids: string[]): number | null => {
-      const numbers = ids.map((id) => videoDetails.get(id)?.liveStreamingDetails?.concurrentViewers);
-      const complete = ids.length > 0 && ids.every((id) => videoDetails.has(id));
-      const validCounts = numbers.every(
-        (value) => /^[0-9]+$/.test(String(value)) && Number.isSafeInteger(Number(value)),
-      );
-      const sum = numbers.reduce((total: number, value: any) => total + Number(value), 0);
-      return complete && validCounts && Number.isSafeInteger(sum) ? sum : null;
-    };
-    for (const [sessionId, ids] of logicalViewers) {
-      await this.db.call('youtubeViewers', observedAt, counts(ids), sessionId);
-      if (!valid()) return false;
-    }
-    if (broadcasts.length && !logicalViewers.size) {
-      await this.db.call('youtubeViewers', observedAt, counts(videoIds), null);
-      if (!valid()) return false;
-    }
-    return true;
-  }
-  /** The 28-day YouTube Analytics report, refreshed every six hours; `false` when the connection changed. */
-  private async collectReport(tokens: Tokens, snapshots: Snapshots, valid: () => boolean): Promise<boolean> {
-    if (this.now() - (snapshots.report?.updatedAt ?? 0) >= 21600000) {
-      const end = new Date(this.now() - 86400000).toISOString().slice(0, 10),
-        start = new Date(this.now() - 28 * 86400000).toISOString().slice(0, 10);
-      const report = await this.authorizedJson(
-        `https://youtubeanalytics.googleapis.com/v2/reports?${new URLSearchParams({ ids: `channel==${tokens.userId}`, startDate: start, endDate: end, metrics: 'views,estimatedMinutesWatched,subscribersGained,subscribersLost', dimensions: 'day', sort: 'day' })}`,
-        tokens,
-      );
-      if (!valid()) return false;
-      await this.db.call('youtubeSnapshot', tokens.userId, 'report', { start, end, ...report }, this.now());
-      if (!valid()) return false;
-    }
-    return true;
-  }
-  /** Publication metadata; a failure is recorded as a gap and never fails the collection. */
-  private async collectPublications(
-    tokens: Tokens,
-    snapshots: Snapshots,
-    channelSnapshot: Record<string, unknown> | undefined,
-    valid: () => boolean,
-    live: boolean,
-  ) {
-    try {
-      await collectYouTubePublications({
-        account: tokens.userId,
-        at: this.now(),
-        valid,
-        channel: channelSnapshot ?? object(snapshots.channel?.data ?? {}),
-        snapshots,
-        lastAttemptAt: this.backgroundAttempts.get('publications') ?? -Infinity,
-        intervalMs: live ? YOUTUBE_PUBLICATION_INTERVAL_MS : youtubeOfflineBackgroundInterval,
-        api: (resource, params) => this.api(resource, params, tokens),
-        types: (params) =>
-          this.authorizedJson(
-            `https://youtubeanalytics.googleapis.com/v2/reports?${new URLSearchParams(params)}`,
-            tokens,
-          ),
-        save: (items, at) => this.db.call('youtubePublications', tokens.userId, items, at),
-        cursor: (key, data) => this.db.call('youtubeSnapshot', tokens.userId, key, data, this.now()),
-      });
-    } catch {
-      this.backgroundAttempts.set('publications', this.now());
-      if (valid()) await this.db.call('gap', 'youtube', 'publications_unavailable', this.now(), this.now());
-    }
-  }
   /** Supplementary chat never creates sessions, viewer samples or analytical reports. */
   private async collectChatOnly(
     tokens: Tokens,
@@ -816,12 +518,12 @@ export class YouTubeConnection implements ProviderConnection {
       reused = !!cached;
     const broadcasts = cached ?? (await this.discoverBroadcasts(tokens, valid));
     if (!broadcasts || !valid()) return 300000;
-    if (!(await this.collectEndedChats(tokens, broadcasts, previous.snapshots, valid))) return 300000;
+    if (!(await this.chatCollector.collectEndedChats(tokens, broadcasts, previous.snapshots, valid))) return 300000;
     await this.db.call('youtubeSnapshot', tokens.userId, 'collectionRole', 'secondary', this.now());
     if (!valid()) return 300000;
     await this.db.call('youtubeSnapshot', tokens.userId, 'broadcasts', broadcasts, this.now());
     if (!valid()) return 300000;
-    const interval = await this.collectChats(tokens, broadcasts, previous.snapshots, valid, reused);
+    const interval = await this.chatCollector.collectChats(tokens, broadcasts, previous.snapshots, valid, reused);
     if (interval === null || !valid()) return 300000;
     this.status = {
       ...this.status,
@@ -831,88 +533,6 @@ export class YouTubeConnection implements ProviderConnection {
       lastSyncAt: this.now(),
     };
     return Math.min(interval, 3600000);
-  }
-  private async collectArchivedVideos(tokens: Tokens, ids: string[], valid: () => boolean, at: number) {
-    this.backgroundAttempts.set('archivedVideos', at);
-    try {
-      const videos: unknown[] = [];
-      for (let offset = 0; offset < ids.length; offset += 50) {
-        const response = await this.api(
-          'videos',
-          { part: YOUTUBE_VIDEO_PARTS, id: ids.slice(offset, offset + 50).join(',') },
-          tokens,
-        );
-        if (!valid()) return;
-        if (!Array.isArray(response.items)) throw new Error('INVALID_ARCHIVED_VIDEOS');
-        videos.push(...response.items);
-      }
-      await this.db.call('youtubeSnapshot', tokens.userId, 'archivedVideoDetails', videos, at);
-      if (!valid()) return;
-      await this.db.call('youtubeSnapshot', tokens.userId, 'cursor:archivedVideos', { ids, checkedAt: at }, at);
-    } catch {
-      if (valid()) await this.db.call('gap', 'youtube', 'archived_video_metadata_unavailable', at, at);
-    }
-  }
-  private async collectSubscribers(tokens: Tokens, valid: () => boolean, at: number, live: boolean) {
-    const previous = await this.db.call('youtubeData', tokens.userId);
-    const lastCheck = Math.max(
-      previous.snapshots['cursor:followers']?.updatedAt ?? -Infinity,
-      this.backgroundAttempts.get('subscribers') ?? -Infinity,
-    );
-    if (!valid() || at - lastCheck < (live ? youtubeSubscriberListInterval : youtubeOfflineBackgroundInterval)) return;
-    this.backgroundAttempts.set('subscribers', at);
-    try {
-      const channelStats = object(object(previous.snapshots.channel?.data ?? {}).statistics ?? {}),
-        count = Number(channelStats.subscriberCount);
-      const subscriberTotal =
-        channelStats.hiddenSubscriberCount === true || !Number.isSafeInteger(count) || count < 0 ? null : count;
-      let page = '',
-        complete = false;
-      const seen = new Set<string>(),
-        followers: { id: string; name: string; followedAtMs: number | null; raw: unknown }[] = [];
-      for (let n = 0; n < 25; n++) {
-        const result = await this.api(
-          'subscriptions',
-          {
-            part: 'snippet,subscriberSnippet',
-            mySubscribers: 'true',
-            maxResults: '50',
-            ...(page ? { pageToken: page } : {}),
-          },
-          tokens,
-        );
-        if (!valid()) return;
-        if (!Array.isArray(result.items)) throw new Error('INVALID_SUBSCRIBERS');
-        for (const raw of result.items) {
-          const f = object(raw),
-            subscriber = object(f.subscriberSnippet),
-            id = string(subscriber.channelId);
-          if (!id) throw new Error('INVALID_SUBSCRIBERS');
-          const date = Date.parse(string(object(f.snippet).publishedAt));
-          followers.push({
-            id,
-            name: string(subscriber.title) || id,
-            followedAtMs: Number.isFinite(date) && date >= 0 ? date : null,
-            raw,
-          });
-        }
-        page = string(result.nextPageToken);
-        if (!page) {
-          complete = true;
-          break;
-        }
-        if (seen.has(page)) throw new Error('SUBSCRIBERS_PAGINATION_LOOP');
-        seen.add(page);
-      }
-      if (!valid()) return;
-      await this.db.call('followingSnapshot', 'youtube', tokens.userId, followers, complete, at, subscriberTotal);
-      if (!valid()) return;
-      await this.db.call('youtubeSnapshot', tokens.userId, 'cursor:followers', true, at);
-      if (valid()) this.status.lastFollowersAt = at;
-      // A private or API-limited YouTube subscription remains unknown, even after full pagination.
-    } catch {
-      if (valid()) await this.db.call('gap', 'youtube', 'subscribers_unavailable', at, at);
-    }
   }
   /** A confirmed Twitch go-live can shorten only a healthy, scheduled idle wait. */
   notifyTwitchLive() {
@@ -994,8 +614,7 @@ export class YouTubeConnection implements ProviderConnection {
     this.rateFailures = 0;
     this.failures = 0;
     this.broadcastDiscovery.clear();
-    this.chatPace.clear();
-    this.endedChatAttempts.clear();
+    this.chatCollector.clear();
     this.backgroundAttempts.clear();
     this.status = { state: 'disconnected', account: '', detail: '' };
   }

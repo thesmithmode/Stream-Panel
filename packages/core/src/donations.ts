@@ -1,3 +1,6 @@
+import type { StreamSessions } from './stream-sessions.js';
+import type { AudienceQueries } from './audience-queries.js';
+import { parseDonationTime } from './donation-time.js';
 import { donationValuation } from './donation-fx.js';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
@@ -322,5 +325,89 @@ export class DonationLedger {
         'SELECT id,revision,kind,before_json,after_json,created_at_ms FROM donation_audit WHERE event_id=? ORDER BY revision DESC',
       )
       .all(id) as Record<string, unknown>[];
+  }
+
+  resolveDonationTimes(offset: number, streams: Pick<StreamSessions, 'assignEvent'>) {
+    if (!Number.isInteger(offset) || Math.abs(offset) > 840) throw new Error('INVALID_UTC_OFFSET');
+    return this.db
+      .transaction(() => {
+        const rows = this.db
+          .prepare(
+            "SELECT id,account_id,source_time,occurred_at_ms FROM events WHERE source='donationalerts' AND type='donation' AND account_id!='manual' AND source_time IS NOT NULL",
+          )
+          .all() as { id: string; account_id: string; source_time: string; occurred_at_ms: number | null }[];
+        // Compile once per call: profile tables rewrite SQL on every prepare().
+        const updateEvent = this.db.prepare("UPDATE events SET occurred_at_ms=?,time_quality='configured' WHERE id=?");
+        // A text/amount edit can carry forward an unknown date. Preserve only actual time edits.
+        const updateCorrection = this.db
+          .prepare(`UPDATE donation_corrections SET occurred_at_ms=? WHERE event_id=? AND occurred_at_ms IS NOT ? AND (
+          coalesce(json_extract(payload_json,'$.corrected'),0)=0 OR (
+            EXISTS(SELECT 1 FROM donation_audit a WHERE a.event_id=donation_corrections.event_id AND a.kind='update') AND
+            NOT EXISTS(SELECT 1 FROM donation_audit a WHERE a.event_id=donation_corrections.event_id AND a.kind='update' AND (
+              json_type(a.before_json,'$.occurredAtMs') IS NULL OR json_type(a.after_json,'$.occurredAtMs') IS NULL OR
+              json_extract(a.before_json,'$.occurredAtMs') IS NOT json_extract(a.after_json,'$.occurredAtMs')
+            ))
+          ))`);
+        const readEffective = this.db.prepare('SELECT occurred_at_ms FROM effective_events WHERE id=?');
+        const deleteSessions = this.db.prepare('DELETE FROM event_sessions WHERE event_id=?');
+        let resolved = 0,
+          invalid = 0;
+        for (const row of rows) {
+          let at: number | null;
+          try {
+            at = parseDonationTime(row.source_time, offset);
+          } catch {
+            invalid++;
+            continue;
+          }
+          if (at === null) continue;
+          const originalChanged = at !== row.occurred_at_ms;
+          if (originalChanged) updateEvent.run(at, row.id);
+          const correctionChanged = updateCorrection.run(at, row.id, at).changes > 0;
+          if (!originalChanged && !correctionChanged) continue;
+          const effective = readEffective.get(row.id) as { occurred_at_ms: number | null } | undefined;
+          if (effective?.occurred_at_ms != null) {
+            deleteSessions.run(row.id);
+            streams.assignEvent(row.id, row.account_id, effective.occurred_at_ms);
+          }
+          resolved++;
+        }
+        return { resolved, invalid };
+      })
+      .immediate();
+  }
+
+  donationCandidates(
+    id: string,
+    queries: Pick<AudienceQueries, 'botJson' | 'notBotClause'>,
+    excludedBotLogins: readonly string[] | false = [],
+  ): { id: string; name: string; messages: number; lastMessageAt: number }[] {
+    const donation = this.donation(id);
+    // Unknown timestamps cannot establish a reliable ±2 minute window.
+    if (donation.occurredAtMs === null) return [];
+    const at = donation.occurredAtMs,
+      botJson = queries.botJson(excludedBotLogins);
+    return this.db
+      .prepare(
+        `WITH nearby AS (
+      SELECT i.person_id AS id,p.display_name AS name,e.occurred_at_ms AS at
+      FROM effective_events e JOIN identities i ON i.id=e.identity_id JOIN persons p ON p.id=i.person_id
+      WHERE e.type='chat.message' AND e.occurred_at_ms BETWEEN ? AND ? AND ${queries.notBotClause('i')}
+        AND (json_extract(e.payload_json,'$.originChannelId') IS NULL OR json_extract(e.payload_json,'$.originChannelId')=e.account_id)
+        AND EXISTS(SELECT 1 FROM event_sessions chat JOIN event_sessions tip ON tip.session_id=chat.session_id WHERE chat.event_id=e.id AND tip.event_id=?)
+      UNION ALL
+      SELECT y.person_id,p.display_name,m.published_at_ms
+      FROM youtube_messages m JOIN youtube_identities y ON y.account_id=m.account_id AND y.external_id=m.author_id JOIN persons p ON p.id=y.person_id
+      WHERE m.published_at_ms BETWEEN ? AND ? AND json_extract(m.payload_json,'$.snippet.type')='textMessageEvent'
+        AND NOT EXISTS(SELECT 1 FROM youtube_identities z LEFT JOIN youtube_identity_aliases a ON a.identity_id=z.id WHERE z.person_id=y.person_id AND (z.is_owner=1 OR z.external_id=z.account_id OR z.match_key IN(SELECT value FROM json_each(?)) OR a.match_key IN(SELECT value FROM json_each(?))))
+        AND EXISTS(SELECT 1 FROM platform_streams ps JOIN event_sessions tip ON tip.session_id=ps.session_id WHERE tip.event_id=? AND ps.platform='youtube' AND ps.account_id=m.account_id AND ps.started_at_ms<=m.published_at_ms AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>m.published_at_ms))
+    ) SELECT id,name,count(*) AS messages,max(at) AS lastMessageAt FROM nearby GROUP BY id ORDER BY min(abs(at-?)),messages DESC,id LIMIT 100`,
+      )
+      .all(at - 120000, at + 120000, botJson, id, at - 120000, at + 120000, botJson, botJson, id, at) as {
+      id: string;
+      name: string;
+      messages: number;
+      lastMessageAt: number;
+    }[];
   }
 }

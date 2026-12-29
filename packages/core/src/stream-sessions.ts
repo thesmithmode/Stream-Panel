@@ -5,13 +5,21 @@ import { assertTimestamp } from './domain.js';
 import { moscowDay, type CalendarDay } from './stream-calendar.js';
 import { streamMetrics } from './stream-metrics.js';
 import { windowsFromLinks, sessionBreaks } from './session-windows.js';
+import { StreamSessionLifecycle } from './stream-session-lifecycle.js';
+import { StreamSessionPlatformLinks, validPlatformStreamUrl } from './stream-session-platform-links.js';
 
 /** Owns broadcast lifecycle and event attribution on the shared profile connection. */
 export class StreamSessions {
+  private readonly lifecycle: StreamSessionLifecycle;
+  private readonly platformLinks: StreamSessionPlatformLinks;
+
   constructor(
     private readonly db: Database.Database,
     private readonly reads: Database.Database = db,
-  ) {}
+  ) {
+    this.lifecycle = new StreamSessionLifecycle(db);
+    this.platformLinks = new StreamSessionPlatformLinks(db);
+  }
 
   /** OAuth supplies the current login; completed broadcasts keep their original facts. */
   refreshTwitchChannelLinks(accountId: string, login: string): void {
@@ -23,7 +31,7 @@ export class StreamSessions {
       )
       .all(accountId, current) as { url: string }[];
     for (const { url } of urls) {
-      if (!this.validPlatformStreamUrl('twitch', url)) continue;
+      if (!validPlatformStreamUrl('twitch', url)) continue;
       // Channel links change on rename; VODs, clips and other paths do not.
       if (!/^\/[A-Za-z0-9_]+\/?$/.test(new URL(url).pathname)) continue;
       this.db
@@ -33,19 +41,7 @@ export class StreamSessions {
   }
 
   assignEvent(id: string, accountId: string, atMs: number): void {
-    // v1 has one Twitch channel: known-time DA facts share that channel's session.
-    const source = (
-      this.db.prepare('SELECT source FROM events WHERE id=?').get(id) as {
-        source: string;
-      }
-    ).source;
-    const session = this.db
-      .prepare(
-        `SELECT id FROM sessions WHERE (account_id = ? OR kind = 'manual' OR ? = 'donationalerts' OR EXISTS(SELECT 1 FROM platform_streams p WHERE p.session_id=sessions.id AND p.account_id=? AND p.platform=? AND p.started_at_ms<=? AND (p.ended_at_ms IS NULL OR p.ended_at_ms>?)))
-      AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=sessions.id) AND started_at_ms <= ? AND (ended_at_ms IS NULL OR ended_at_ms > ?) ORDER BY kind='platform' DESC, started_at_ms DESC LIMIT 1`,
-      )
-      .get(accountId, source, accountId, source, atMs, atMs, atMs, atMs) as { id: string } | undefined;
-    if (session) this.db.prepare('INSERT OR REPLACE INTO event_sessions VALUES (?, ?)').run(id, session.id);
+    this.lifecycle.assignEvent(id, accountId, atMs);
   }
 
   startSession(
@@ -55,161 +51,19 @@ export class StreamSessions {
     kind: 'platform' | 'manual',
     nowMs: number,
   ): string {
-    assertTimestamp(startedAtMs);
-    assertTimestamp(nowMs);
-    return this.db
-      .transaction(() => {
-        const prior = this.db
-          .prepare('SELECT id FROM sessions WHERE account_id = ? AND stream_id = ?')
-          .get(accountId, streamId) as { id: string } | undefined;
-        if (prior) {
-          if (kind === 'platform')
-            this.db
-              .prepare(
-                `
-          INSERT OR IGNORE INTO platform_streams
-            (platform,account_id,external_id,session_id,started_at_ms,ended_at_ms,last_observed_at_ms)
-          SELECT 'twitch',account_id,stream_id,id,started_at_ms,ended_at_ms,recording_started_at_ms
-          FROM sessions WHERE id=? AND kind='platform'
-        `,
-              )
-              .run(prior.id);
-          return prior.id;
-        }
-        const closed = this.db
-          .prepare(
-            "UPDATE sessions SET ended_at_ms = ?, end_quality = 'estimated' WHERE account_id = ? AND ended_at_ms IS NULL",
-          )
-          .run(startedAtMs, accountId);
-        if (closed.changes)
-          this.db
-            .prepare(
-              "UPDATE platform_streams SET ended_at_ms=? WHERE session_id IN (SELECT id FROM sessions WHERE account_id=? AND ended_at_ms=? AND end_quality='estimated') AND ended_at_ms IS NULL",
-            )
-            .run(startedAtMs, accountId, startedAtMs);
-        const id = randomUUID();
-        this.db
-          .prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, NULL, 'unknown')")
-          .run(id, accountId, streamId, kind, startedAtMs, nowMs);
-        if (kind === 'platform')
-          this.db
-            .prepare(
-              `
-        INSERT OR IGNORE INTO platform_streams
-          (platform,account_id,external_id,session_id,started_at_ms,ended_at_ms,last_observed_at_ms)
-        VALUES ('twitch',?,?,?, ?,NULL,?)
-      `,
-            )
-            .run(accountId, streamId, id, startedAtMs, nowMs);
-        const events = this.db
-          .prepare(
-            "SELECT id, account_id, occurred_at_ms FROM effective_events WHERE (account_id = ? OR source='donationalerts' OR ?='manual') AND occurred_at_ms >= ?",
-          )
-          .all(accountId, kind, startedAtMs) as {
-          id: string;
-          account_id: string;
-          occurred_at_ms: number;
-        }[];
-        for (const event of events) this.assignEvent(event.id, event.account_id, event.occurred_at_ms);
-        return id;
-      })
-      .immediate();
+    return this.lifecycle.startSession(accountId, streamId, startedAtMs, kind, nowMs);
   }
 
   endSession(id: string, atMs: number, quality = 'observed'): void {
-    assertTimestamp(atMs);
-    this.db.transaction(() => this.endSessionInTransaction(id, atMs, quality)).immediate();
+    this.lifecycle.endSession(id, atMs, quality);
   }
 
-  private endSessionInTransaction(id: string, atMs: number, quality: string): void {
-    const ended = this.db
-      .prepare(
-        'UPDATE sessions SET ended_at_ms = ?, end_quality = ? WHERE id = ? AND ended_at_ms IS NULL AND started_at_ms <= ?',
-      )
-      .run(atMs, quality, id, atMs);
-    if (!ended.changes) return;
-    this.db
-      .prepare(
-        'UPDATE platform_streams SET ended_at_ms=(SELECT ended_at_ms FROM sessions WHERE id=?) WHERE session_id=? AND ended_at_ms IS NULL',
-      )
-      .run(id, id);
-    this.db
-      .prepare(
-        `DELETE FROM event_sessions WHERE session_id = ? AND event_id IN (SELECT id FROM effective_events WHERE occurred_at_ms >= ?)`,
-      )
-      .run(id, atMs);
-  }
-
-  /** Hide the complete logical recording; immutable provider links prevent rediscovery. */
   deleteSession(id: string, atMs: number): void {
-    assertTimestamp(atMs);
-    this.db
-      .transaction(() => {
-        const members = this.db
-          .prepare('SELECT member_id AS id FROM session_groups WHERE group_id=? UNION SELECT ? AS id')
-          .all(id, id) as { id: string }[];
-        const rows = members
-          .map(
-            (member) =>
-              this.db.prepare('SELECT id,kind,ended_at_ms FROM sessions WHERE id=?').get(member.id) as
-                { id: string; kind: string; ended_at_ms: number | null } | undefined,
-          )
-          .filter((row) => row !== undefined);
-        if (!rows.length) throw new Error('SESSION_NOT_FOUND');
-        if (rows.some((row) => row.kind === 'platform' && row.ended_at_ms === null)) throw new Error('SESSION_ACTIVE');
-        for (const row of rows) {
-          if (row.kind === 'manual') {
-            this.deleteManualSession(row.id, atMs);
-            continue;
-          }
-          this.db.prepare('INSERT OR IGNORE INTO session_tombstones VALUES (?,?,?)').run(row.id, atMs, '[]');
-        }
-      })
-      .immediate();
+    this.lifecycle.deleteSession(id, atMs);
   }
 
   deleteManualSession(id: string, atMs: number): void {
-    assertTimestamp(atMs);
-    this.db
-      .transaction(() => {
-        const session = this.db.prepare('SELECT kind,started_at_ms FROM sessions WHERE id=?').get(id) as
-          { kind: string; started_at_ms: number } | undefined;
-        if (!session) throw new Error('SESSION_NOT_FOUND');
-        if (session.kind !== 'manual' || this.db.prepare('SELECT 1 FROM platform_streams WHERE session_id=?').get(id))
-          throw new Error('PLATFORM_SESSION_MANAGED_AUTOMATICALLY');
-        if (this.db.prepare('SELECT 1 FROM session_tombstones WHERE session_id=?').get(id)) return;
-        const events = this.db
-          .prepare(
-            'SELECT e.id,e.source,e.account_id,e.occurred_at_ms FROM effective_events e JOIN event_sessions es ON es.event_id=e.id WHERE es.session_id=?',
-          )
-          .all(id) as { id: string; source: string; account_id: string; occurred_at_ms: number | null }[];
-        this.endSessionInTransaction(id, Math.max(atMs, session.started_at_ms), 'manual');
-        this.db
-          .prepare('INSERT INTO session_tombstones VALUES (?,?,?)')
-          .run(id, atMs, JSON.stringify(events.map((event) => event.id)));
-        this.db.prepare('DELETE FROM event_sessions WHERE session_id=?').run(id);
-        for (const event of events) {
-          if (event.occurred_at_ms === null) continue;
-          const candidates = this.db
-            .prepare(
-              `SELECT DISTINCT ps.session_id FROM platform_streams ps JOIN sessions s ON s.id=ps.session_id
-          WHERE s.kind='platform' AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id) AND ps.started_at_ms<=?
-           AND (ps.ended_at_ms IS NULL OR ps.ended_at_ms>?) AND (s.ended_at_ms IS NULL OR s.ended_at_ms>?)
-           AND (?='donationalerts' OR (ps.platform=? AND ps.account_id=?)) LIMIT 2`,
-            )
-            .all(
-              event.occurred_at_ms,
-              event.occurred_at_ms,
-              event.occurred_at_ms,
-              event.source,
-              event.source,
-              event.account_id,
-            ) as { session_id: string }[];
-          if (candidates.length === 1)
-            this.db.prepare('INSERT INTO event_sessions VALUES (?,?)').run(event.id, candidates[0]!.session_id);
-        }
-      })
-      .immediate();
+    this.lifecycle.deleteManualSession(id, atMs);
   }
 
   sessionCalendar(from: number, to: number): CalendarDay[] {
@@ -394,7 +248,7 @@ export class StreamSessions {
         breaks: sessionBreaks(windows),
         platforms: JSON.parse(platforms_json as string) as string[],
         confirmedUrls: (JSON.parse(urls_json as string) as { platform: 'twitch' | 'youtube'; url: string }[])
-          .filter((link) => this.validPlatformStreamUrl(link.platform, link.url))
+          .filter((link) => validPlatformStreamUrl(link.platform, link.url))
           .filter((link, index, links) => {
             const key = (item: typeof link) => {
               const url = new URL(item.url);
@@ -497,7 +351,7 @@ export class StreamSessions {
             )
             .get(sessionId) as { ended_at_ms: number | null; open_links: number };
           if (state.open_links === 0 && state.ended_at_ms !== null)
-            this.endSessionInTransaction(sessionId, state.ended_at_ms, 'estimated');
+            this.lifecycle.endSessionInTransaction(sessionId, state.ended_at_ms, 'estimated');
         }
         return pending;
       })
@@ -516,10 +370,10 @@ export class StreamSessions {
   ): void {
     if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 256)
       throw new Error('INVALID_PLATFORM_STREAM');
-    this.validatePlatformStreamInput(platform, accountId, externalId, startedAtMs, observedAtMs, url, title);
+    this.platformLinks.validateInput(platform, accountId, externalId, startedAtMs, observedAtMs, url, title);
     this.db
       .transaction(() =>
-        this.attachPlatformStreamInTransaction(
+        this.platformLinks.attachPlatformStreamInTransaction(
           sessionId,
           platform,
           accountId,
@@ -543,7 +397,7 @@ export class StreamSessions {
     title: string,
     confirmedPresentIds?: string[],
   ): string | null {
-    this.validatePlatformStreamInput(platform, accountId, externalId, startedAtMs, observedAtMs, url, title);
+    this.platformLinks.validateInput(platform, accountId, externalId, startedAtMs, observedAtMs, url, title);
     if (
       confirmedPresentIds !== undefined &&
       (!Array.isArray(confirmedPresentIds) ||
@@ -622,7 +476,7 @@ export class StreamSessions {
             }
           }
         }
-        this.attachPlatformStreamInTransaction(
+        this.platformLinks.attachPlatformStreamInTransaction(
           sessionId,
           platform,
           accountId,
@@ -632,7 +486,7 @@ export class StreamSessions {
           url,
           title,
         );
-        this.backfillPlatformEvents(sessionId, observedAtMs);
+        this.platformLinks.backfillPlatformEvents(sessionId, observedAtMs);
         return sessionId;
       })
       .immediate();
@@ -688,178 +542,9 @@ export class StreamSessions {
         )
         .get(oldSessionId) as { ended_at_ms: number | null; open_links: number };
       if (state.open_links === 0 && state.ended_at_ms !== null)
-        this.endSessionInTransaction(oldSessionId, state.ended_at_ms, 'estimated');
+        this.lifecycle.endSessionInTransaction(oldSessionId, state.ended_at_ms, 'estimated');
     }
     return true;
-  }
-
-  private validatePlatformStreamInput(
-    platform: 'twitch' | 'youtube',
-    accountId: string,
-    externalId: string,
-    startedAtMs: number,
-    observedAtMs: number,
-    url: string | null,
-    title: string,
-  ): void {
-    if (
-      (platform !== 'twitch' && platform !== 'youtube') ||
-      typeof accountId !== 'string' ||
-      !accountId.trim() ||
-      accountId.length > 256 ||
-      typeof externalId !== 'string' ||
-      !externalId.trim() ||
-      externalId.length > 256 ||
-      typeof title !== 'string' ||
-      title.length > 1000 ||
-      (url !== null && (typeof url !== 'string' || url.length > 2048))
-    )
-      throw new Error('INVALID_PLATFORM_STREAM');
-    assertTimestamp(startedAtMs);
-    assertTimestamp(observedAtMs);
-    if (observedAtMs < startedAtMs || (url !== null && !this.validPlatformStreamUrl(platform, url)))
-      throw new Error('INVALID_PLATFORM_STREAM');
-  }
-
-  private attachPlatformStreamInTransaction(
-    sessionId: string,
-    platform: 'twitch' | 'youtube',
-    accountId: string,
-    externalId: string,
-    startedAtMs: number,
-    observedAtMs: number,
-    url: string | null,
-    title: string,
-  ): void {
-    const existing = this.db
-      .prepare(
-        `
-      SELECT session_id,ended_at_ms,last_observed_at_ms,first_missing_at_ms
-      FROM platform_streams WHERE platform=? AND account_id=? AND external_id=?
-    `,
-      )
-      .get(platform, accountId, externalId) as
-      | {
-          session_id: string;
-          ended_at_ms: number | null;
-          last_observed_at_ms: number;
-          first_missing_at_ms: number | null;
-        }
-      | undefined;
-    if (existing && (existing.session_id !== sessionId || existing.ended_at_ms !== null))
-      throw new Error('PLATFORM_STREAM_CONFLICT');
-    const session = this.db.prepare('SELECT kind,ended_at_ms FROM sessions WHERE id=?').get(sessionId) as
-      { kind: string; ended_at_ms: number | null } | undefined;
-    if (!session || session.kind !== 'platform' || session.ended_at_ms !== null)
-      throw new Error(existing ? 'PLATFORM_STREAM_CONFLICT' : 'PLATFORM_STREAM_SESSION');
-    if (existing) {
-      if (
-        observedAtMs < existing.last_observed_at_ms ||
-        (existing.first_missing_at_ms !== null && observedAtMs < existing.first_missing_at_ms)
-      )
-        return;
-      this.db
-        .prepare(
-          `
-        UPDATE platform_streams SET
-          last_observed_at_ms=MAX(last_observed_at_ms,?),
-          offline_checks=0,first_missing_at_ms=NULL,
-          url=CASE WHEN ?>=last_observed_at_ms THEN ? ELSE url END,
-          title=CASE WHEN ?>=last_observed_at_ms THEN ? ELSE title END
-        WHERE platform=? AND account_id=? AND external_id=?
-      `,
-        )
-        .run(observedAtMs, observedAtMs, url, observedAtMs, title, platform, accountId, externalId);
-    } else {
-      this.db
-        .prepare(
-          `
-        INSERT INTO platform_streams
-          (platform,account_id,external_id,session_id,started_at_ms,last_observed_at_ms,url,title)
-        VALUES (?,?,?,?,?,?,?,?)
-      `,
-        )
-        .run(platform, accountId, externalId, sessionId, startedAtMs, observedAtMs, url, title);
-    }
-    this.db
-      .prepare(
-        `
-      UPDATE sessions SET started_at_ms=MIN(started_at_ms,(
-        SELECT MIN(started_at_ms) FROM platform_streams WHERE session_id=?
-      )) WHERE id=?
-    `,
-      )
-      .run(sessionId, sessionId);
-  }
-
-  private backfillPlatformEvents(sessionId: string, observedAtMs: number): void {
-    // Events already assigned to a manual or other session are never stolen.
-    // This schema currently has Twitch and donation-alert events; YouTube chat is stored separately.
-    this.db
-      .prepare(
-        `
-      INSERT OR IGNORE INTO event_sessions(event_id,session_id)
-      SELECT e.id,? FROM effective_events e JOIN sessions s ON s.id=?
-      WHERE e.occurred_at_ms IS NOT NULL
-        AND e.occurred_at_ms>=CASE WHEN e.source='donationalerts' THEN s.started_at_ms ELSE s.recording_started_at_ms END AND e.occurred_at_ms<=?
-        AND ((e.source='twitch' AND EXISTS (
-          SELECT 1 FROM platform_streams ps WHERE ps.session_id=s.id
-            AND ps.platform='twitch' AND ps.account_id=e.account_id
-        )) OR e.source='donationalerts')
-        AND NOT EXISTS (SELECT 1 FROM event_sessions es WHERE es.event_id=e.id)
-        AND NOT EXISTS (
-          SELECT 1 FROM sessions m WHERE m.kind='manual' AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=m.id) AND m.started_at_ms<=e.occurred_at_ms
-            AND (m.ended_at_ms IS NULL OR m.ended_at_ms>e.occurred_at_ms)
-        )
-    `,
-      )
-      .run(sessionId, sessionId, observedAtMs);
-    // EventSub can arrive before Helix discovers the stream. Category facts
-    // may precede recording coverage, but must belong to a confirmed Twitch
-    // broadcast. Do not fabricate viewers or take events from another session.
-    this.db
-      .prepare(
-        `
-      INSERT INTO stream_samples(session_id,observed_at_ms,category_id,category_name,title,twitch_viewers,youtube_viewers)
-      SELECT ?,e.occurred_at_ms,json_extract(e.payload_json,'$.categoryId'),
-        json_extract(e.payload_json,'$.categoryName'),json_extract(e.payload_json,'$.title'),NULL,NULL
-      FROM platform_streams ps JOIN events e ON e.account_id=ps.account_id
-        AND e.source='twitch' AND e.type='channel.update'
-      WHERE ps.session_id=? AND ps.platform='twitch' AND e.occurred_at_ms<=?
-        AND e.occurred_at_ms>=ps.started_at_ms
-        AND (ps.ended_at_ms IS NULL OR e.occurred_at_ms<ps.ended_at_ms)
-        AND NOT EXISTS (SELECT 1 FROM event_sessions es WHERE es.event_id=e.id AND es.session_id<>?)
-        AND json_type(e.payload_json,'$.categoryId')='text'
-        AND json_type(e.payload_json,'$.categoryName')='text'
-        AND json_type(e.payload_json,'$.title')='text'
-        AND length(json_extract(e.payload_json,'$.categoryId'))<=1000
-        AND length(json_extract(e.payload_json,'$.categoryName'))<=1000
-        AND length(json_extract(e.payload_json,'$.title'))<=1000
-      ORDER BY e.occurred_at_ms,e.received_at_ms,e.id
-      ON CONFLICT(session_id,observed_at_ms) DO UPDATE SET
-        category_id=excluded.category_id,category_name=excluded.category_name,title=excluded.title
-    `,
-      )
-      .run(sessionId, sessionId, observedAtMs, sessionId);
-  }
-
-  private validPlatformStreamUrl(platform: 'twitch' | 'youtube', value: string): boolean {
-    try {
-      const url = new URL(value);
-      if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return false;
-      if (platform === 'youtube')
-        return (
-          (url.hostname === 'youtube.com' || url.hostname === 'www.youtube.com') &&
-          url.pathname === '/watch' &&
-          Boolean(url.searchParams.get('v'))
-        );
-      return (
-        (url.hostname === 'twitch.tv' || url.hostname === 'www.twitch.tv') &&
-        /^\/[A-Za-z0-9_]+(?:\/.*)?$/.test(url.pathname)
-      );
-    } catch {
-      return false;
-    }
   }
 
   activeLogicalStream(): Record<string, unknown> | null {
