@@ -7,6 +7,61 @@ import { AnalyticsWorkspace } from '../src/analytics-workspace.js';
 import { audienceAnalytics } from '../src/analytics.js';
 const base = Date.UTC(2026, 9, 1),
   minute = 60000;
+test('viewers preview matches viewer samples without building reports or rolling membership', (t) => {
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'viewer-preview', base, 'platform', base);
+    s.attachPlatformStream(id, 'youtube', 'yt-owner', 'video', base, base, null, '');
+    s.streamSample(id, base, 'game', 'Game', '', 11);
+    s.youtubeViewers(base, 4, id);
+    s.recordPoll(id, 'owner', {
+      startedAtMs: base,
+      completedAtMs: base + minute,
+      status: 'complete',
+      userIds: ['viewer'],
+    });
+    s.endSession(id, base + 3 * minute);
+    const q = { sessionId: id, fromMs: 0, toMs: base + 4 * minute, rollingCore: true, timezone: 'UTC' };
+    const expected = audienceAnalytics((s as any).reads, q).timeline.map(
+      ({ at, viewers, twitchViewers, youtubeViewers, viewersPartial, isBreak }) => ({
+        at,
+        viewers,
+        twitchViewers,
+        youtubeViewers,
+        viewersPartial,
+        isBreak,
+      }),
+    );
+    const history = (s as any).history;
+    t.mock.method(history, 'query', () => {
+      throw Error('full report');
+    });
+    const preview = s.viewersPreview(q);
+    assert.equal(preview.streamPreview, true);
+    assert.equal(preview.viewersOnly, true);
+    assert.equal(preview.preparing, true);
+    assert.equal('messages' in preview.timeline[0]!, false);
+    assert.deepEqual(
+      preview.timeline.map(({ at, viewers, twitchViewers, youtubeViewers, viewersPartial, isBreak }) => ({
+        at,
+        viewers,
+        twitchViewers,
+        youtubeViewers,
+        viewersPartial,
+        isBreak,
+      })),
+      expected,
+    );
+    const live = s.startSession('owner', 'viewer-preview-live', base + 5 * minute, 'platform', base + 5 * minute);
+    const liveOptions = { ...q, sessionId: live, toMs: base + 7 * minute };
+    s.streamSample(live, base + 5 * minute, 'game', 'Game', '', 4);
+    assert.equal(s.viewersPreview(liveOptions).timeline[0]!.twitchViewers, 3);
+    s.streamSample(live, base + 6 * minute, 'game', 'Game', '', 8);
+    assert.equal(s.viewersPreview(liveOptions).timeline[1]!.twitchViewers, 7);
+  } finally {
+    s.close();
+  }
+});
 test('live stream reports respect distinct cutoffs within the current second', (t) => {
   const now = base + minute + 900;
   t.mock.method(Date, 'now', () => now);

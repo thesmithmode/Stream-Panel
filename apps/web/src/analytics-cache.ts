@@ -92,12 +92,25 @@ function reportScope(q: URLSearchParams) {
   const session = q.get('session');
   return session ? 'stream:' + session : q.get('_period') === 'all' ? 'liveReport' : 'report';
 }
-function key(profile: string, q: URLSearchParams) {
+export function streamQuery(session: string) {
+  return new URLSearchParams({ session, source: 'all', category: '', timezone: 'Europe/Moscow' });
+}
+// The first chart read can start before /changes supplies the stream's initial version.
+export function bindStreamVersion(profile: string, session: string) {
+  const q = streamQuery(session);
+  const old = key(profile, q, '');
+  const id = key(profile, q);
+  const entry = reports.get(old);
+  if (!entry || old === id || reports.has(id)) return;
+  reports.delete(old);
+  reports.set(id, entry);
+}
+function key(profile: string, q: URLSearchParams, server = getServerRevision(profile, reportScope(q))) {
   return JSON.stringify([
     snapshotKey(profile, q),
     ['7', '30'].includes(q.get('_period') ?? '') ? [q.get('from'), q.get('to')] : null,
     getDataRevision(profile),
-    getServerRevision(profile, reportScope(q)),
+    server,
   ]);
 }
 export function cachedAnalytics(profile: string, q: URLSearchParams) {
@@ -158,7 +171,7 @@ export function loadAnalytics(
     };
     let preview = onStreamPreview && q.has('session') && !cachedAnalytics(profile, q);
     const result = await analyticsReport(async (signal) => {
-      if (preview) request.set('streamPreview', '1');
+      if (preview) request.set('streamPreview', 'viewers');
       const value = await api<ReturnType<StreamStore['analytics']>>(`analytics?${request}`, undefined, signal, profile);
       if (preview) {
         preview = false;
@@ -189,7 +202,7 @@ export function loadAnalytics(
   })()
     .catch((error) => {
       persist?.(undefined, false);
-      if (reports.get(id) === entry) reports.delete(id);
+      for (const [k, item] of reports) if (item === entry) reports.delete(k);
       throw error;
     })
     .finally(() => {

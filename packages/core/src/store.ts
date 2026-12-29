@@ -22,7 +22,7 @@ import { registerDonationSum, donationTotals, maximumDonation } from './donation
 import { parseDonationTime } from './donation-time.js';
 import { personActivity } from './person-activity.js';
 import { DonationLedger, type DonationInput } from './donations.js';
-import { type AnalyticsOptions } from './analytics.js';
+import { viewersPreview, type AnalyticsOptions } from './analytics.js';
 import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 import { openProfileDatabase } from './profile-db.js';
@@ -147,7 +147,7 @@ export class StreamStore {
     return compareStreams(
       this.history,
       roots,
-      this.streams.sessions(roots, 0, 4, this.botJson(settings.excludedLogins)),
+      this.streams.sessions(roots, 0, 4, this.queries.botJson(settings.excludedLogins)),
       settings,
     );
   }
@@ -220,7 +220,7 @@ export class StreamStore {
     if (result.live)
       for (const row of new SupplementaryChat(this.db).participants(
         this.groups.root(sessionId),
-        this.botJson(excluded),
+        this.queries.botJson(excluded),
         now,
         true,
         includeExcluded,
@@ -254,7 +254,7 @@ export class StreamStore {
   }
   supplementaryParticipants(session: string, excluded: readonly string[] | false = [], now = Date.now()) {
     return this.bots.decorate(
-      new SupplementaryChat(this.db).participants(this.groups.root(session), this.botJson(excluded), now),
+      new SupplementaryChat(this.db).participants(this.groups.root(session), this.queries.botJson(excluded), now),
       (p) => p.id,
     );
   }
@@ -485,15 +485,6 @@ export class StreamStore {
   }
   grid(sessionId: string, personId: string, fromMs: number, toMs: number) {
     return this.queries.grid(this.groups.root(sessionId), personId, fromMs, toMs);
-  }
-  private sessionRow(sessionId: string) {
-    return this.queries.sessionRow(sessionId);
-  }
-  private botJson(excludedBotLogins: readonly string[] | false = []) {
-    return this.queries.botJson(excludedBotLogins);
-  }
-  private notBotClause(alias = 'i') {
-    return this.queries.notBotClause(alias);
   }
   personStats(
     personId: string,
@@ -804,7 +795,7 @@ export class StreamStore {
       .run(at, viewers, at, at - 180000);
   }
   donationPeriodTotals(excludedBotLogins: readonly string[] | false = []) {
-    const excluded = this.botJson(excludedBotLogins);
+    const excluded = this.queries.botJson(excludedBotLogins);
     const now = Date.now();
     return {
       totals30: donationTotals(this.reads, now - 30 * 86400000, now, excluded),
@@ -817,7 +808,7 @@ export class StreamStore {
         'SELECT id,started_at_ms AS start,ended_at_ms AS end FROM sessions s WHERE NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)',
       )
       .all() as { id: string; start: number; end: number | null }[];
-    const excluded = this.botJson(excludedBotLogins);
+    const excluded = this.queries.botJson(excludedBotLogins);
     const revision = this.reads.prepare("SELECT revision FROM ui_revisions WHERE domain='overviewAttendance'").get();
     const scope = createHash('sha256')
         .update('overview-attendance-v2:' + excluded)
@@ -832,7 +823,7 @@ export class StreamStore {
         this.reads
           .prepare(
             `SELECT count(*) AS n FROM (
-        SELECT i.person_id FROM presence_members m JOIN presence_polls p ON p.id=m.poll_id JOIN identities i ON i.id=m.identity_id WHERE p.status='complete' AND ${this.notBotClause('i')} AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=p.session_id)
+        SELECT i.person_id FROM presence_members m JOIN presence_polls p ON p.id=m.poll_id JOIN identities i ON i.id=m.identity_id WHERE p.status='complete' AND ${this.queries.notBotClause('i')} AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=p.session_id)
         UNION SELECT value FROM json_each(?)
       )`,
           )
@@ -898,6 +889,13 @@ export class StreamStore {
       options.sessionId ? { ...options, sessionId: this.groups.root(options.sessionId) } : options,
     );
     return { ...report, audience: this.bots.decorate(report.audience, (p) => p.id) };
+  }
+
+  viewersPreview(options: AnalyticsOptions) {
+    if (!options.sessionId || options.panel) throw new Error('INVALID_ANALYTICS_FILTER');
+    return this.reads.transaction(() =>
+      viewersPreview(this.reads, { ...options, sessionId: this.groups.root(options.sessionId!) }),
+    )();
   }
 
   cachedStreamPreview(options: AnalyticsOptions) {
@@ -1103,7 +1101,7 @@ export class StreamStore {
   personFollowing(personId: string, sessionId = '') {
     sessionId = sessionId ? this.groups.root(sessionId) : '';
     if (!this.db.prepare('SELECT 1 FROM persons WHERE id=?').get(personId)) throw new Error('PERSON_NOT_FOUND');
-    if (sessionId) this.sessionRow(sessionId);
+    if (sessionId) this.queries.sessionRow(sessionId);
     return personFollowing(this.reads, personId, sessionId);
   }
   followerChanges(fromMs: number, toMs: number, excluded: readonly string[] | false = [], includePolls = true) {
@@ -1119,12 +1117,12 @@ export class StreamStore {
   }
   followingAnalytics(sessionId: string, excluded: readonly string[] | false = [], includePolls = true) {
     sessionId = this.groups.root(sessionId);
-    this.sessionRow(sessionId);
+    this.queries.sessionRow(sessionId);
     return followingAnalytics(this.reads, sessionId, undefined, excluded, includePolls);
   }
   streamMetadata(sessionId: string) {
     sessionId = this.groups.root(sessionId);
-    this.sessionRow(sessionId);
+    this.queries.sessionRow(sessionId);
     return this.reads
       .prepare(
         `SELECT observed_at_ms AS at,category_id AS categoryId,category_name AS categoryName,title
@@ -1332,13 +1330,13 @@ export class StreamStore {
     // Unknown timestamps cannot establish a reliable ±2 minute window.
     if (donation.occurredAtMs === null) return [];
     const at = donation.occurredAtMs,
-      botJson = this.botJson(excludedBotLogins);
+      botJson = this.queries.botJson(excludedBotLogins);
     return this.db
       .prepare(
         `WITH nearby AS (
       SELECT i.person_id AS id,p.display_name AS name,e.occurred_at_ms AS at
       FROM effective_events e JOIN identities i ON i.id=e.identity_id JOIN persons p ON p.id=i.person_id
-      WHERE e.type='chat.message' AND e.occurred_at_ms BETWEEN ? AND ? AND ${this.notBotClause('i')}
+      WHERE e.type='chat.message' AND e.occurred_at_ms BETWEEN ? AND ? AND ${this.queries.notBotClause('i')}
         AND (json_extract(e.payload_json,'$.originChannelId') IS NULL OR json_extract(e.payload_json,'$.originChannelId')=e.account_id)
         AND EXISTS(SELECT 1 FROM event_sessions chat JOIN event_sessions tip ON tip.session_id=chat.session_id WHERE chat.event_id=e.id AND tip.event_id=?)
       UNION ALL

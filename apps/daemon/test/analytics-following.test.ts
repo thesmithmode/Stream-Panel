@@ -2,6 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import { registerStreamsRoutes } from '../src/streams-routes.js';
+test('viewers preview uses its dedicated read and does not request the full report', async () => {
+  const app = Fastify();
+  const calls: string[] = [];
+  registerStreamsRoutes(
+    app,
+    {
+      call: async (method: string) => {
+        calls.push(method);
+        return { streamPreview: true, viewersOnly: true, preparing: true, filters: {}, timeline: [] };
+      },
+    } as never,
+    { value: { excludedBotLogins: [] } } as never,
+  );
+  try {
+    const response = await app.inject('/api/v1/analytics?session=active&streamPreview=viewers');
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().viewersOnly, true);
+    assert.deepEqual(calls, ['viewersPreview']);
+    assert.equal(response.headers.etag, undefined);
+  } finally {
+    await app.close();
+  }
+});
 test('audience response includes following before rendering and validates following changes in its ETag', async () => {
   const app = Fastify();
   let name = 'Alice';

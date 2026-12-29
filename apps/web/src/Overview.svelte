@@ -7,7 +7,7 @@
   import SectionTabs from './SectionTabs.svelte';
   import { untrack } from 'svelte';
   import { screenData } from './screen-data';
-  import { cachedAnalytics, loadAnalytics, readAnalyticsSnapshot } from './analytics-cache';
+  import { cachedAnalytics, loadAnalytics, readAnalyticsSnapshot, streamQuery } from './analytics-cache';
   import { ConnectionError } from './request';
   import StreamDonations from './StreamDonations.svelte';
   import RecentEvents from './RecentEvents.svelte';
@@ -26,6 +26,8 @@
     profile,
     twitchIntervalTime = 'clock',
     attendanceRevision = 0,
+    ready,
+    reportRevision,
     onSection,
     summary,
     sessionFilter = '',
@@ -39,6 +41,8 @@
     profile: string;
     twitchIntervalTime?: 'clock' | 'elapsed';
     attendanceRevision?: number;
+    ready: boolean;
+    reportRevision: number;
     onSection: (section: string) => void;
     summary: Summary;
     sessionFilter?: string;
@@ -51,7 +55,12 @@
   let audienceData = $state.raw<any>(null),
     audienceError = $state(''),
     audienceBusy = $state(false);
+  let retry = $state(0);
   let audienceMetric = $state<ChartMetric>('viewers');
+  const viewersOnly = $derived(!!audienceData?.viewersOnly);
+  const chartReady = $derived(
+    audienceData && (!viewersOnly || ['viewers', 'twitchViewers', 'youtubeViewers'].includes(audienceMetric)),
+  );
   const viewerMetrics = $derived(audienceData?.streamComparison?.[0]?.viewers);
   const viewers = $derived(
     viewerMetrics
@@ -106,7 +115,7 @@
     const id = sessionFilter,
       profile = getProfile(),
       isLive = live;
-    if (!id) return;
+    if (!id || !ready) return;
     const controller = new AbortController();
     let sequence = 0;
     const poll = async () => {
@@ -179,13 +188,32 @@
   });
   const decimal = (n: number) => n.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
   let metadata = $state<Array<{ at: number; title: string; categoryName: string }>>([]);
+  function loadMetadata(current: string, id: number, signal: AbortSignal) {
+    type TitleHistory = Array<{ at: number; title: string; categoryName: string }>;
+    const applyMetadata = (history: TitleHistory) => {
+      if (id === audienceRequest)
+        metadata = history.filter(
+          (row, i) => !i || row.title !== history[i - 1]!.title || row.categoryName !== history[i - 1]!.categoryName,
+        );
+    };
+    void screenData<TitleHistory>(
+      `sessions/${current}/metadata`,
+      'streamFacts:' + current,
+      signal,
+      false,
+      applyMetadata,
+    )
+      .then(applyMetadata)
+      .catch(() => {});
+  }
   const needsAudience = $derived(activeTab === 'summary' || activeTab === 'people');
   let audienceRequest = 0,
     lastAudienceSession = '';
   $effect(() => {
     const current = sessionFilter,
       loadAudience = needsAudience;
-    void summary;
+    void reportRevision;
+    void retry;
     return untrack(() => {
       if (current === lastAudienceSession && (document.hidden || !navigator.onLine)) return;
       const id = ++audienceRequest;
@@ -206,7 +234,7 @@
         audienceBusy = false;
         return;
       }
-      const query = new URLSearchParams({ session: current, source: 'all', category: '', timezone: 'Europe/Moscow' });
+      const query = streamQuery(current);
       audienceData = cachedAnalytics(getProfile(), query) ?? audienceData;
       audienceBusy = audienceData === null;
       const controller = new AbortController();
@@ -218,18 +246,19 @@
           audienceBusy = false;
         }
       });
-      void loadAnalytics(profile, query, false, controller.signal, (preview) => {
+      const showPreview = (preview: any) => {
         if (id === audienceRequest && audienceData === null) {
           audienceData = preview;
           audienceBusy = false;
         }
-      })
+      };
+      void loadAnalytics(profile, query, false, controller.signal, audienceData ? undefined : showPreview)
         .then((result) => {
           fresh = true;
           if (id === audienceRequest) audienceData = result;
         })
         .catch((error) => {
-          if (id === audienceRequest && audienceData === null)
+          if (id === audienceRequest && (!audienceData || viewersOnly))
             audienceError =
               error instanceof ConnectionError
                 ? 'Не удалось загрузить участников и график. Проверьте соединение и повторите обновление.'
@@ -238,22 +267,7 @@
         .finally(() => {
           if (id === audienceRequest) audienceBusy = false;
         });
-      type TitleHistory = Array<{ at: number; title: string; categoryName: string }>;
-      const applyMetadata = (history: TitleHistory) => {
-        if (id === audienceRequest)
-          metadata = history.filter(
-            (row, i) => !i || row.title !== history[i - 1]!.title || row.categoryName !== history[i - 1]!.categoryName,
-          );
-      };
-      void screenData<TitleHistory>(
-        `sessions/${current}/metadata`,
-        'streamFacts:' + current,
-        controller.signal,
-        false,
-        applyMetadata,
-      )
-        .then(applyMetadata)
-        .catch(() => {});
+      loadMetadata(current, id, controller.signal);
       return () => {
         audienceRequest++;
         controller.abort();
@@ -310,38 +324,40 @@
         .join(' · ')}</p
     >
   </section>{/if}
-<section class="stream-kpis" class:secondary-view={activeTab !== 'summary'} aria-label="Итоги эфира">
-  {#if session}<div><span>Длительность</span><strong>{durationLabel(streamDurationMs / 60000)}</strong></div>{/if}
-  <div
-    ><span>Средние зрители</span><strong
-      ><span class="kpi-number">{viewers?.mean != null ? decimal(viewers.mean) : audienceBusy ? '…' : '—'}</span
-      ></strong
-    ></div
-  >
-  <div><span>Пик зрителей</span><strong>{viewers?.peak != null ? viewers.peak : audienceBusy ? '…' : '—'}</strong></div>
-  {#if summary.donations > 0}<div
-      ><span>Донаты</span><strong
-        >{Object.keys(summary.totals).length
-          ? Object.entries(summary.totals)
-              .map(([c, a]) => money(a, c))
-              .join(' · ')
-          : '—'}</strong
+{#if ready}<section class="stream-kpis" class:secondary-view={activeTab !== 'summary'} aria-label="Итоги эфира">
+    {#if session}<div><span>Длительность</span><strong>{durationLabel(streamDurationMs / 60000)}</strong></div>{/if}
+    <div
+      ><span>Средние зрители</span><strong
+        ><span class="kpi-number">{viewers?.mean != null ? decimal(viewers.mean) : audienceBusy ? '…' : '—'}</span
+        ></strong
       ></div
-    >{/if}
-  <div><span>Сообщения</span><strong>{summary.messages.toLocaleString('ru-RU')}</strong></div>
-  {#if canClip}<button type="button" class="outline clip-button" disabled={clipBusy} onclick={saveClip}
-      >{clipBusy ? 'Сохраняем…' : 'Клип'}</button
-    >{/if}
-</section>
-{#if clipMessage}<p class="small clip-message" class:clip-error={clipError} role="status">{clipMessage}</p>{/if}
-<SectionTabs
-  items={tabs}
-  compact={{ current: 'В чате' }}
-  bind:value={activeTab}
-  onchange={() => onSection(activeTab)}
-  label="Разделы эфира"
-  panelId="stream-tabpanel"
-/>
+    >
+    <div
+      ><span>Пик зрителей</span><strong>{viewers?.peak != null ? viewers.peak : audienceBusy ? '…' : '—'}</strong></div
+    >
+    {#if summary.donations > 0}<div
+        ><span>Донаты</span><strong
+          >{Object.keys(summary.totals).length
+            ? Object.entries(summary.totals)
+                .map(([c, a]) => money(a, c))
+                .join(' · ')
+            : '—'}</strong
+        ></div
+      >{/if}
+    <div><span>Сообщения</span><strong>{summary.messages.toLocaleString('ru-RU')}</strong></div>
+    {#if canClip}<button type="button" class="outline clip-button" disabled={clipBusy} onclick={saveClip}
+        >{clipBusy ? 'Сохраняем…' : 'Клип'}</button
+      >{/if}
+  </section>
+  {#if clipMessage}<p class="small clip-message" class:clip-error={clipError} role="status">{clipMessage}</p>{/if}
+  <SectionTabs
+    items={tabs}
+    compact={{ current: 'В чате' }}
+    bind:value={activeTab}
+    onchange={() => onSection(activeTab)}
+    label="Разделы эфира"
+    panelId="stream-tabpanel"
+  />{/if}
 <div
   id="stream-tabpanel"
   role="tabpanel"
@@ -378,32 +394,38 @@
             >{/each}</div
         >
       </div>
-      {#if audienceError}<p class="notice error" role="alert">{audienceError}</p>{:else if audienceData}
+      {#if audienceError}<p class="notice error" role="alert"
+          >{audienceError} <button class="outline small" onclick={() => retry++}>Повторить</button></p
+        >{/if}
+      {#if chartReady}
         <AudienceChart
           points={audienceData.timeline}
-          audience={audienceData.audience}
+          audience={audienceData.audience ?? []}
+          participantStatus={viewersOnly ? (audienceError ? 'Участники недоступны' : 'Загружаем участников…') : ''}
           metric={audienceMetric}
           {resolution}
           showResolution={false}
           showRegulars={true}
           {onPerson}
         />
-      {:else}<p class="empty-small" role="status">{audienceBusy ? 'Загружаем график…' : 'Выберите стрим'}</p>{/if}
+      {:else if !audienceError}<p class="empty-small" role="status"
+          >{audienceBusy || viewersOnly ? 'Загружаем график…' : 'Выберите стрим'}</p
+        >{/if}
     </section>
 
-    <Insights sessionId={sessionFilter} refreshToken={summary} {onPerson} {onStream} />
-    {#if sessionFilter}<StreamDonations
-        {onStream}
-        connection={donationConnection}
-        sessionId={sessionFilter}
-        {onPerson}
-        {changed}
-      /><Following hideEmpty sessionId={sessionFilter} {onPerson} />{/if}
+    {#if ready}<Insights sessionId={sessionFilter} refreshToken={summary} {onPerson} {onStream} />
+      {#if sessionFilter}<StreamDonations
+          {onStream}
+          connection={donationConnection}
+          sessionId={sessionFilter}
+          {onPerson}
+          {changed}
+        /><Following hideEmpty sessionId={sessionFilter} {onPerson} />{/if}{/if}
   {:else if activeTab === 'current' && live}
     <CurrentChatParticipants sessionId={sessionFilter} {onPerson} />
   {:else if activeTab === 'people'}
-    {#if audienceError}<p class="notice error" role="alert">{audienceError}</p>{:else if audienceBusy}<p role="status"
-        >Загружаем участников…</p
+    {#if audienceError}<p class="notice error" role="alert">{audienceError}</p>{:else if audienceBusy || viewersOnly}<p
+        role="status">Загружаем участников…</p
       >{:else}
       {#if missingPresence}<p class="notice" role="status"
           >Сообщения Twitch сохранены, но данных о присутствии участников нет. Время в чате недоступно: прочерк не

@@ -7,6 +7,29 @@ import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { assertUiLayout } from '../helpers/ui-layout.mjs';
 
+async function addLinkedAccounts(page, base, minute) {
+  await page.route('**/api/v1/analytics?*', async (route) => {
+    const response = await route.fetch(),
+      data = await response.json();
+    for (const person of data.audience ?? []) {
+      if (person.name === 'Silent Viewer') {
+        person.accounts = [
+          { source: 'twitch', name: 'Silent Twitch' },
+          { source: 'youtube', name: 'Silent YouTube' },
+        ];
+        person.donations = { EUR: '500' };
+        person.intervals.push({ from: base, to: base + minute, kind: 'chat_proxy' });
+        person.intervals.push({ from: base + 3 * minute, to: base + 4 * minute, kind: 'chat_proxy' });
+      }
+      if (person.name === 'Talkative Viewer') {
+        person.donations = { RUB: '22800' };
+        person.accounts = [{ source: 'twitch', name: 'Talkative Twitch' }];
+      }
+    }
+    await route.fulfill({ response, json: data });
+  });
+}
+
 test(
   'stream audience ranks silent minutes, selects exact minute members, and supports touch and keyboard',
   { timeout: 60000 },
@@ -78,25 +101,7 @@ test(
       page.setDefaultTimeout(10000);
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.route('**/api/v1/analytics?*', async (route) => {
-        const response = await route.fetch(),
-          data = await response.json();
-        for (const person of data.audience ?? []) {
-          if (person.name === 'Silent Viewer') {
-            person.accounts = [
-              { source: 'twitch', name: 'Silent Twitch' },
-              { source: 'youtube', name: 'Silent YouTube' },
-            ];
-            person.donations = { EUR: '500' };
-            person.intervals.push({ from: base, to: base + minute, kind: 'chat_proxy' });
-          }
-          if (person.name === 'Talkative Viewer') {
-            person.donations = { RUB: '22800' };
-            person.accounts = [{ source: 'twitch', name: 'Talkative Twitch' }];
-          }
-        }
-        await route.fulfill({ response, json: data });
-      });
+      await addLinkedAccounts(page, base, minute);
       await goto(page, app.bootstrap());
       await page.getByRole('button', { name: 'Стримы', exact: true }).click();
       await page.locator(`[data-session-id="${first}"]`).locator('.stream-open').click();
@@ -190,6 +195,13 @@ test(
       }
       assert.equal(await detail.getByRole('button', { name: 'Silent Viewer', exact: true }).count(), 1);
       assert.equal(await detail.getByRole('button', { name: 'Talkative Viewer', exact: true }).count(), 1);
+      const mixed = detail.getByRole('button', { name: 'Silent Viewer', exact: true });
+      const twitch = detail.getByRole('button', { name: 'Talkative Viewer', exact: true });
+      assert.equal(
+        await mixed.evaluate((el) => el.classList.contains('twitch') || el.classList.contains('youtube')),
+        false,
+      );
+      assert.equal(await twitch.evaluate((el) => getComputedStyle(el).color), 'rgb(169, 112, 255)');
       assert.equal(await detail.getByRole('button', { name: 'Other Stream Viewer', exact: true }).count(), 0);
       await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
       await bars.nth(5).focus();
@@ -202,6 +214,12 @@ test(
       assert.ok((await detail.textContent()).includes('нет данных'));
       assert.equal(await detail.getByRole('button', { name: 'Silent Viewer', exact: true }).count(), 0);
       await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+      await page.getByLabel('Показатель графика стрима').selectOption('youtubeViewers');
+      await bars.nth(3).click();
+      await detail.waitFor();
+      assert.equal(await mixed.evaluate((el) => getComputedStyle(el).color), 'rgb(255, 89, 89)');
+      await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+      await page.getByLabel('Показатель графика стрима').selectOption('twitchViewers');
       await page.setViewportSize({ width: 390, height: 844 });
       assert.equal(await page.locator('.stream-feed').count(), 0);
       assert.equal(

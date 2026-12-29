@@ -38,6 +38,14 @@ test('both bot modes agree across cached stream, daily, category and clock chart
     assert.equal(all.timeline[0]!.viewers, 6);
     assert.equal(all.timeline[0]!.botViewers, 2);
     assert.equal(clean.timeline[0]!.viewers, 4);
+    for (const [options, report] of [
+      [{ ...q, excludedLogins: false }, all],
+      [q, clean],
+    ] as const) {
+      const point = s.viewersPreview(options).timeline[0]!;
+      assert.equal(point.viewers, report.timeline[0]!.viewers);
+      assert.equal(point.botViewers, report.timeline[0]!.botViewers);
+    }
     assert.equal(all.summary.messages, 5);
     assert.equal(clean.summary.messages, 3);
     assert.equal(s.sessions(id)[0]!.viewerMean, 4);
@@ -99,6 +107,8 @@ test('StreamElements on YouTube is a chatbot, while ordinary YouTube users stay 
     assert.equal(all.timeline[0]!.botYoutubeMessages ?? 0, 0);
     assert.equal(all.timeline[0]!.botYoutubeViewers ?? 0, 0);
     const clean = s.analytics({ fromMs: at, toMs: at + minute, sessionId: id, youtubeAccount: 'yt-owner' });
+    const preview = s.viewersPreview({ fromMs: at, toMs: at + minute, sessionId: id, youtubeAccount: 'yt-owner' });
+    assert.equal(preview.timeline[0]!.youtubeViewers, clean.timeline[0]!.youtubeViewers);
     assert.deepEqual(
       clean.audience.map((p) => p.name),
       ['Viewer'],

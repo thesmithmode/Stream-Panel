@@ -9,6 +9,57 @@ import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { navigate, refreshData } from '../helpers/navigation.mjs';
 
+async function openColdStream(page, id) {
+  let release;
+  let gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let previews = 0;
+  const handler = async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/v1/changes') await gate;
+    if (url.pathname === '/api/v1/analytics' && url.searchParams.get('session') === id) {
+      if (url.searchParams.get('streamPreview') === 'viewers') previews++;
+      else await gate;
+    }
+    await route.continue();
+  };
+  await page.route('**/api/v1/**', handler);
+  try {
+    const checked = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/changes');
+    await navigate(page, 'Стримы');
+    const open = page.locator(`[data-session-id="${id}"] .stream-open`);
+    await open.waitFor();
+    release();
+    await checked;
+    await page.waitForFunction(() => !document.querySelector('.heading-profile select').disabled);
+    gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const start = performance.now();
+    await open.click();
+    await page.locator('.series-panel .chart-bar').first().click();
+    const detail = page.locator('.bar-detail');
+    await detail.getByText('Загружаем участников…').waitFor();
+    console.log(JSON.stringify({ coldChartInteractiveMs: Math.round(performance.now() - start) }));
+    const fullReport = page.waitForResponse(async (response) => {
+      const url = new URL(response.url());
+      if (url.pathname !== '/api/v1/analytics' || url.searchParams.get('session') !== id) return false;
+      const report = await response.json().catch(() => null);
+      return response.ok() && report && !report.preparing && !report.streamPreview;
+    });
+    release();
+    await fullReport;
+    await detail.getByText(/Нет сохранённых персональных сигналов/).waitFor();
+    await page.locator('.stream-facts').waitFor();
+    await page.waitForFunction(() => !document.querySelector('.heading-profile select').disabled);
+    assert.equal(previews, 1);
+  } finally {
+    release();
+    await page.unroute('**/api/v1/**', handler);
+  }
+}
+
 test(
   'cached screens and profiles render before delayed revalidation without forcing unchanged reports',
   { timeout: 90000 },
@@ -65,17 +116,7 @@ test(
         if (profile !== 'ruslan') await page.getByLabel('Профиль', { exact: true }).selectOption(profile);
         await page.locator('.channel-metrics').waitFor();
         await page.waitForFunction(() => !document.querySelector('.heading-profile select').disabled);
-        await navigate(page, 'Стримы');
-        const fullReport = page.waitForResponse(async (response) => {
-          const url = new URL(response.url());
-          if (url.pathname !== '/api/v1/analytics' || url.searchParams.get('session') !== ids[profile]) return false;
-          const report = await response.json().catch(() => null);
-          return response.ok() && report && !report.preparing && !report.streamPreview;
-        });
-        await page.locator(`[data-session-id="${ids[profile]}"] .stream-open`).click();
-        await page.locator('.trend-plot svg').waitFor();
-        await fullReport;
-        await page.waitForFunction(() => !document.querySelector('.heading-profile select').disabled);
+        await openColdStream(page, ids[profile]);
         await navigate(page, 'Аналитика');
         await page.locator('.growth-plot').waitFor();
         await page.waitForFunction(
