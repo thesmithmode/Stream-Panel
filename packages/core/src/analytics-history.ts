@@ -3,8 +3,8 @@ import { sessionReport } from './analytics-history-session-report.js';
 import { recordMetrics } from './analytics-history-record-metrics.js';
 import { prepareStreams } from './analytics-history-prepare.js';
 import { rollingMembership } from './analytics-history-membership.js';
-import { cachedHistory } from './analytics-history-cached.js';
-import { historyAddress } from './analytics-history-address.js';
+import { cachedHistory, advanceHistoryJob, publishHistory, type HistoryJob } from './analytics-history-cached.js';
+import { historyAddress, validateHistoryOptions } from './analytics-history-address.js';
 import { foldHistory } from './analytics-history-tree-fold.js';
 import { finalizePeople } from './analytics-history-finalize-people.js';
 import { assembleAggregate, collectAggregateInsights } from './analytics-history-aggregate-result.js';
@@ -12,7 +12,7 @@ import { mergePeople, mergeCategories, mergeHours, mergeClockBuckets } from './a
 import { AnalyticsHistoryBackground } from './analytics-history-background.js';
 import { AnalyticsHistoryStreamCache, type HistoryCachePolicy } from './analytics-history-stream-cache.js';
 import { clockBuckets as calculateClockBuckets } from './analytics-history-clock.js';
-import { clockResult, reportPage, reportProjection } from './analytics-history-presentation.js';
+import { reportPage, reportProjection } from './analytics-history-presentation.js';
 import type {
   Session,
   Report,
@@ -26,7 +26,7 @@ import type {
 } from './analytics-history-presentation.js';
 export type { ClockBucket } from './analytics-history-presentation.js';
 import { analyticsPresentationSchema } from './change-revisions.js';
-import { classifyCore, normalizeCoreOptions } from './core-classification.js';
+import { classifyCore } from './core-classification.js';
 import { HistoryTree } from './history-tree.js';
 import { analyticsStreamCacheSchema } from './schema.js';
 import { StreamFacts } from './stream-facts.js';
@@ -38,10 +38,9 @@ import { AnalyticsReportCache } from './analytics-report-cache.js';
 import { HistoryTimeline } from './history-timeline.js';
 import { LiveStreamReportCache } from './live-stream-report-cache.js';
 import type Database from 'better-sqlite3';
-import { createHash } from 'node:crypto';
 import { ReportMemory } from './report-memory.js';
 import { performance } from 'node:perf_hooks';
-import { audienceAnalytics, analyticsMetadata, validateAnalyticsOptions, type AnalyticsOptions } from './analytics.js';
+import { audienceAnalytics, analyticsMetadata, type AnalyticsOptions } from './analytics.js';
 /** Incremental, derived closed-stream reports. Facts and public event IDs are untouched. */
 export class AnalyticsHistory {
   private readonly backgroundJobs: AnalyticsHistoryBackground;
@@ -63,16 +62,7 @@ export class AnalyticsHistory {
     return this.completed.bytes;
   }
   private readonly projections = new ReportMemory<Report>(16, 8 * 1024 * 1024, 4 * 1024 * 1024);
-  private readonly jobs = new Map<
-    string,
-    {
-      iterator: Generator<Progress, Report, void>;
-      touchedAt: number;
-      workspace: AnalyticsWorkspace<Person>;
-      liveRevision: string;
-      validation: Report;
-    }
-  >();
+  private readonly jobs = new Map<string, HistoryJob>();
   private pruneJobs(now = Date.now()) {
     for (const [key, job] of this.jobs)
       if (now - job.touchedAt > 300000) {
@@ -297,15 +287,7 @@ export class AnalyticsHistory {
   private resolve(options: AnalyticsOptions, historical: boolean, clockOnly = false): Report | ClockResponse {
     this.checkCacheBudget();
     // Validate filters without loading audience facts on a completed-cache hit.
-    if (
-      !Number.isSafeInteger(options.fromMs) ||
-      options.fromMs < 0 ||
-      !Number.isSafeInteger(options.toMs) ||
-      options.toMs <= options.fromMs
-    )
-      throw new Error('INVALID_ANALYTICS_FILTER');
-    validateAnalyticsOptions(options);
-    options = normalizeCoreOptions(options);
+    options = validateHistoryOptions(options);
     const { sessions, live, canonical, fingerprint, liveRevision } = historyAddress(
       {
         addresses: this.addresses,
@@ -351,71 +333,34 @@ export class AnalyticsHistory {
     // Fixed cutoffs may run concurrently. A moving request advances its cutoff
     // while polling, so finish the snapshot that started its preparation.
     const jobKey = live && !options.movingEnd ? fingerprint + ':' + options.toMs : fingerprint;
-    let job = this.jobs.get(jobKey);
-    if (!job) {
-      // Each browser/filter keeps its own progress, with a bounded LRU budget.
-      while (this.jobs.size >= 4) {
-        const key = this.jobs.keys().next().value!;
-        this.jobs.get(key)!.workspace.dispose();
-        this.jobs.delete(key);
-      }
+    const { job, next } = advanceHistoryJob(this.jobs, jobKey, now, () => {
       const validation = analyticsMetadata(options);
       const workspace = new AnalyticsWorkspace<Person>(this.db);
-      job = {
+      return {
         iterator: this.aggregate(options, sessions, validation, workspace),
         touchedAt: now,
         workspace,
         liveRevision,
         validation,
       };
-    }
-    this.jobs.delete(jobKey);
-    this.jobs.set(jobKey, job);
-    job.touchedAt = now;
-    const validation = job.validation;
-    let next: IteratorResult<Progress, Report>;
-    try {
-      next = job.iterator.next();
-    } catch (error) {
-      this.jobs.delete(jobKey);
-      job.workspace.dispose();
-      throw error;
-    }
+    });
     if (!next.done)
       return clockOnly
-        ? { filters: validation.filters, ...next.value, stage: 'aggregate' }
-        : { ...validation, ...next.value, stage: 'aggregate' };
-    this.jobs.delete(jobKey);
-    next.value.clockRevision = fingerprint;
-    try {
-      const value = clockOnly
-        ? clockResult(next.value, job.workspace, options)
-        : reportPage(next.value, job.workspace, options);
-      if (!live && historical && (this.cachePolicy.availableBytes?.() ?? Infinity) >= 1024 * 1024 * 1024) {
-        const { fromMs, toMs, ...scopeOptions } = canonical;
-        const period =
-          options.fromMs === 0
-            ? 'all'
-            : ([7, 30].find((days) => options.toMs - options.fromMs === days * 86400000) ?? [fromMs, toMs]);
-        const scope = createHash('sha256')
-          .update(
-            JSON.stringify([
-              Object.fromEntries(Object.entries(scopeOptions).sort(([a], [b]) => a.localeCompare(b))),
-              period,
-            ]),
-          )
-          .digest('hex');
-        this.reportCache.save(fingerprint, scope, next.value, job.workspace, !this.backgroundJobs.background);
-      }
-      this.completed.set(fingerprint, next.value, { workspace: job.workspace, liveRevision: job.liveRevision });
-      // A caller can finish its snapshot after a write. Do not publish
-      // that page under the newer revision seen by the last polling request.
-      return clockOnly ? value : output(value as Report, job.liveRevision);
-    } catch (error) {
-      job.workspace.dispose();
-      throw error;
-    }
+        ? { filters: job.validation.filters, ...next.value, stage: 'aggregate' }
+        : { ...job.validation, ...next.value, stage: 'aggregate' };
+    return publishHistory(
+      {
+        completed: this.completed,
+        reportCache: this.reportCache,
+        availableBytes: () => this.cachePolicy.availableBytes?.() ?? Infinity,
+        background: () => this.backgroundJobs.background,
+      },
+      { options, canonical, historical, clockOnly, live, fingerprint, output },
+      job,
+      next.value,
+    );
   }
+
   private *aggregate(
     options: AnalyticsOptions,
     sessions: Session[],

@@ -52,9 +52,10 @@ test('following existence checks do not load event history', () => {
   const store = new StreamStore(':memory:');
   try {
     const id = String(store.createPerson('Viewer').id);
-    (store as any).queries.events = () => {
+    store['queries']['eventsQuery'].events = () => {
       throw Error('UNEXPECTED_EVENT_HISTORY_READ');
     };
+    assert.throws(() => store.person(id), /UNEXPECTED_EVENT_HISTORY_READ/);
     assert.deepEqual(store.personFollowing(id), []);
     assert.throws(() => store.personFollowing('missing'), /PERSON_NOT_FOUND/);
   } finally {

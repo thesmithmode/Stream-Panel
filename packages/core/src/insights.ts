@@ -141,6 +141,173 @@ function tallyMoney(money: Money, p: InsightPerson) {
     money.set(currency, row);
   }
 }
+type LocalTime = { day: string; hour: number; date: string; minute: number };
+function slotKnown(report: Report, s: Stream, key: string, minutes: number, local: (at: number) => LocalTime) {
+  return (
+    s.known &&
+    report.timeline.filter((p) => {
+      const l = local(p.at);
+      return p.presenceKnown && `${l.day}:${l.hour}` === key;
+    }).length /
+      minutes >=
+      0.8
+  );
+}
+function addInsightSlots(
+  slots: Map<string, Slot>,
+  local: (at: number) => LocalTime,
+  report: Report,
+  s: Stream,
+  timeline: Report['timeline'],
+  eligible: Map<string, { minutes: number; byDate: Map<string, number> }>,
+  donorSlots: Map<string, Set<string>>,
+  namedDonors: Set<string>,
+  e: InsightEvidence,
+) {
+  const closed = s.closed,
+    slotKeys = s.slots;
+  const knownSlots = new Set<string>();
+  for (const key of slotKeys) {
+    const [day, hour] = key.split(':'),
+      h = Number(hour),
+      { minutes, byDate } = eligible.get(key)!;
+    const known = slotKnown(report, s, key, minutes, local);
+    const row = slots.get(key) ?? {
+      key,
+      label: `${day} ${String(h).padStart(2, '0')}:00–${String((h + 1) % 24).padStart(2, '0')}:00`,
+      visits: 0,
+      known: 0,
+      viewerSum: 0,
+      viewerMinutes: 0,
+      minutes: 0,
+      donorVisits: 0,
+      donors: [],
+      dates: [],
+      evidence: [],
+    };
+    if (closed) {
+      row.visits++;
+      row.known += Number(known);
+      row.minutes += minutes;
+      append(row.evidence, e);
+      for (const [date, dateMinutes] of byDate)
+        if (dateMinutes >= 15 && !row.dates.includes(date)) append(row.dates, date, 4);
+    }
+    // Use only full combined-platform samples, never sums with a missing platform.
+    const points = timeline.filter((p) => {
+      const l = local(p.at);
+      return `${l.day}:${l.hour}` === key;
+    });
+    if (closed && points.length / minutes >= 0.8) {
+      row.viewerSum += points.reduce((n, p) => n + p.viewers!, 0);
+      row.viewerMinutes += points.length;
+    }
+    if (closed && donorSlots.has(key)) {
+      row.donorVisits++;
+      for (const person of donorSlots.get(key)!)
+        if (namedDonors.has(person) && !row.donors.includes(person)) row.donors.push(person);
+    }
+    if (known) knownSlots.add(key);
+    slots.set(key, row);
+  }
+  return knownSlots;
+}
+function addClosedPerson(
+  p: Report['audience'][number],
+  row: InsightPerson,
+  s: Stream,
+  windows: Report['activityWindows'],
+  streamCount: number,
+  present: boolean,
+  donated: boolean,
+  e: InsightEvidence,
+) {
+  const closed = s.closed;
+  if (closed && present) {
+    if (row.firstIndex < 0) {
+      row.firstIndex = streamCount - 1;
+      const at = Math.min(...p.intervals.map((i) => i.from), ...p.messageMinutes.map((m) => m.at));
+      row.firstCategory = windows.find((w) => at >= w.from && at < w.to)?.categoryId ?? '';
+    } else if (streamCount - 1 - row.firstIndex <= 3) row.returned = true;
+  }
+  if (closed) {
+    if (p.messages >= 5) {
+      row.chatVisits = (row.chatVisits ?? 0) + 1;
+      row.chatEvidence ??= [];
+      append(row.chatEvidence, e);
+    }
+    if (donated) {
+      row.supportEvidence ??= [];
+      append(row.supportEvidence, e);
+    }
+    row.visits += Number(present);
+    row.observed += p.observedMinutes;
+    row.messages += p.messages;
+    row.donorVisits += Number(donated);
+    row.silent += Number(p.observedMinutes >= 30 && p.messages === 0 && s.known);
+    for (const [currency, n] of Object.entries(p.donations))
+      row.money[currency] = (BigInt(row.money[currency] ?? '0') + BigInt(n)).toString();
+  }
+}
+function addKnownPerson(
+  localTime: (at: number) => LocalTime,
+  p: Report['audience'][number],
+  row: InsightPerson,
+  s: Stream,
+  windows: Report['activityWindows'],
+  knownSlots: Set<string>,
+  donorSlots: Map<string, Set<string>>,
+  e: InsightEvidence,
+) {
+  const minuteAt = (at: number) => localTime(at).minute;
+  if (knownSlots.size) {
+    // A viewer's visits are the same for every candidate hour. Bucket once,
+    // rather than walking the entire visit history again for each hour.
+    const observedBySlot = new Map<string, number>(),
+      wroteIn = new Set<string>();
+    for (const span of p.intervals) {
+      if (span.kind !== 'observed') continue;
+      for (let at = span.from; at < span.to;) {
+        const local = localTime(at),
+          end = localBucketEnd(at, span.to, local.minute, 60, minuteAt),
+          key = `${local.day}:${local.hour}`;
+        observedBySlot.set(key, (observedBySlot.get(key) ?? 0) + (end - at) / 60000);
+        at = end;
+      }
+    }
+    for (const message of p.messageMinutes) {
+      const local = localTime(message.at);
+      wroteIn.add(`${local.day}:${local.hour}`);
+    }
+    for (const key of knownSlots) {
+      if ((observedBySlot.get(key) ?? 0) >= 15 || wroteIn.has(key)) {
+        hit(row.slots, key, e);
+        if (donorSlots.get(key)?.has(p.id)) row.slots[key]!.donorVisits = (row.slots[key]!.donorVisits ?? 0) + 1;
+      }
+    }
+  }
+  addKnownPersonCategories(p, row, s, windows, e);
+}
+function addKnownPersonCategories(
+  p: Report['audience'][number],
+  row: InsightPerson,
+  s: Stream,
+  windows: Report['activityWindows'],
+  e: InsightEvidence,
+) {
+  for (const key of s.categories) {
+    const spans = windows.filter((w) => w.categoryId === key);
+    const minutes = p.intervals
+      .filter((i) => i.kind === 'observed')
+      .reduce(
+        (n, i) =>
+          n + spans.reduce((m, w) => m + Math.max(0, Math.min(i.to, w.to) - Math.max(i.from, w.from)) / 60000, 0),
+        0,
+      );
+    if (minutes >= 5 || p.messageMinutes.some((m) => spans.some((w) => m.at >= w.from && m.at < w.to)))
+      hit(row.categories, key, e);
+  }
+}
 /** Only already-computed stream reports are consumed. Per-person state is held in the
  * existing file-backed workspace. Donation timestamps use one indexed stream query.
  * No new permanent facts are written. */
@@ -184,7 +351,28 @@ export class InsightAccumulator {
     this.clocks.clear();
     const stream = report.streamComparison[0];
     if (!stream || !stream.durationMs) return;
-    const windows = report.activityWindows;
+    const { s, timeline } = this.createStream(report, stream, chatComplete);
+    this.streams.push(s);
+    this.addRestarts(report, s);
+    const { donorSlots, namedDonors } = this.donorSlots(report, tips);
+    const eligible = this.eligibleSlots(report.activityWindows);
+    s.slots = [...eligible].filter(([, slot]) => slot.minutes >= 15).map(([key]) => key);
+    const e = evidence(s);
+    const knownSlots = addInsightSlots(
+      this.slots,
+      (at) => this.local(at),
+      report,
+      s,
+      timeline,
+      eligible,
+      donorSlots,
+      namedDonors,
+      e,
+    );
+    this.addCategories(report, s, timeline, chatComplete, e);
+    this.addPeople(report, s, knownSlots, donorSlots, e);
+  }
+  private createStream(report: Report, stream: Report['streamComparison'][number], chatComplete: boolean) {
     const viewerMetric = stream.viewers[report.filters.source === 'all' ? 'all' : report.filters.source];
     const duration = stream.durationMs / 60000,
       knownMinutes = report.timeline.filter((p) => p.presenceKnown && !p.isBreak).length;
@@ -213,10 +401,9 @@ export class InsightAccumulator {
       slots: [],
       restarts: [],
     };
-    // Current broadcasts can supply a focus comparison but never prove recurring absences.
-    const closed = s.closed,
-      minuteAt = (at: number) => this.local(at).minute;
-    this.streams.push(s);
+    return { s, timeline };
+  }
+  private addRestarts(report: Report, s: Stream) {
     const beforePause = (at: number) =>
       report.audience.filter((p) =>
         p.intervals.some((i) => i.kind === 'observed' && i.from < at && i.to > at - 5 * 60000),
@@ -230,6 +417,9 @@ export class InsightAccumulator {
         if (before.length >= 3 && s.end >= pause.to + 15 * 60000)
           s.restarts.push({ before: before.length, returned: returned.length, at: pause.to });
       }
+  }
+  private donorSlots(report: Report, tips: { personId: string; at: number }[]) {
+    const windows = report.activityWindows;
     const donorSlots = new Map<string, Set<string>>();
     const donorIds = new Set(
         report.audience.filter((p) => Object.values(p.donations).some((n) => BigInt(n) > 0n)).map((p) => p.id),
@@ -243,8 +433,11 @@ export class InsightAccumulator {
       ids.add(tip.personId);
       donorSlots.set(key, ids);
     }
-    const e = evidence(s),
-      eligible = new Map<string, { minutes: number; byDate: Map<string, number> }>();
+    return { donorSlots, namedDonors };
+  }
+  private eligibleSlots(windows: Report['activityWindows']) {
+    const minuteAt = (at: number) => this.local(at).minute;
+    const eligible = new Map<string, { minutes: number; byDate: Map<string, number> }>();
     for (const w of windows)
       for (let at = w.from; at < w.to;) {
         const local = this.local(at),
@@ -257,68 +450,17 @@ export class InsightAccumulator {
         eligible.set(key, slot);
         at = end;
       }
-    const slotKeys = [...eligible].filter(([, slot]) => slot.minutes >= 15).map(([key]) => key);
-    s.slots = slotKeys;
-    const knownSlots = new Set<string>();
-    for (const key of slotKeys) {
-      const [day, hour] = key.split(':'),
-        h = Number(hour),
-        { minutes, byDate } = eligible.get(key)!;
-      const row = this.slots.get(key) ?? {
-        key,
-        label: `${day} ${String(h).padStart(2, '0')}:00–${String((h + 1) % 24).padStart(2, '0')}:00`,
-        visits: 0,
-        known: 0,
-        viewerSum: 0,
-        viewerMinutes: 0,
-        minutes: 0,
-        donorVisits: 0,
-        donors: [],
-        dates: [],
-        evidence: [],
-      };
-      if (closed) {
-        row.visits++;
-        row.known += Number(
-          s.known &&
-            report.timeline.filter((p) => {
-              const l = this.local(p.at);
-              return p.presenceKnown && `${l.day}:${l.hour}` === key;
-            }).length /
-              minutes >=
-              0.8,
-        );
-        row.minutes += minutes;
-        append(row.evidence, e);
-        for (const [date, dateMinutes] of byDate)
-          if (dateMinutes >= 15 && !row.dates.includes(date)) append(row.dates, date, 4);
-      }
-      // Use only full combined-platform samples, never sums with a missing platform.
-      const points = timeline.filter((p) => {
-        const l = this.local(p.at);
-        return `${l.day}:${l.hour}` === key;
-      });
-      if (closed && points.length / minutes >= 0.8) {
-        row.viewerSum += points.reduce((n, p) => n + p.viewers!, 0);
-        row.viewerMinutes += points.length;
-      }
-      if (closed && donorSlots.has(key)) {
-        row.donorVisits++;
-        for (const person of donorSlots.get(key)!)
-          if (namedDonors.has(person) && !row.donors.includes(person)) row.donors.push(person);
-      }
-      if (
-        s.known &&
-        report.timeline.filter((p) => {
-          const l = this.local(p.at);
-          return p.presenceKnown && `${l.day}:${l.hour}` === key;
-        }).length /
-          minutes >=
-          0.8
-      )
-        knownSlots.add(key);
-      this.slots.set(key, row);
-    }
+    return eligible;
+  }
+  private addCategories(
+    report: Report,
+    s: Stream,
+    timeline: Report['timeline'],
+    chatComplete: boolean,
+    e: InsightEvidence,
+  ) {
+    const closed = s.closed,
+      windows = report.activityWindows;
     for (const c of report.categories) {
       if (!c.id || c.minutes < 15) continue;
       const row = this.categories.get(c.id) ?? {
@@ -347,6 +489,16 @@ export class InsightAccumulator {
       }
       this.categories.set(c.id, row);
     }
+  }
+  private addPeople(
+    report: Report,
+    s: Stream,
+    knownSlots: Set<string>,
+    donorSlots: Map<string, Set<string>>,
+    e: InsightEvidence,
+  ) {
+    const closed = s.closed,
+      windows = report.activityWindows;
     for (const p of report.audience) {
       const present = p.observedMinutes >= 5 || p.messages > 0,
         donated = Object.values(p.donations).some((n) => BigInt(n) > 0n);
@@ -370,71 +522,8 @@ export class InsightAccumulator {
       };
       row.name = p.name;
       row.sources = [...new Set([...row.sources, ...p.sources])];
-      if (closed && present) {
-        if (row.firstIndex < 0) {
-          row.firstIndex = this.streams.length - 1;
-          const at = Math.min(...p.intervals.map((i) => i.from), ...p.messageMinutes.map((m) => m.at));
-          row.firstCategory = windows.find((w) => at >= w.from && at < w.to)?.categoryId ?? '';
-        } else if (this.streams.length - 1 - row.firstIndex <= 3) row.returned = true;
-      }
-      if (closed) {
-        if (p.messages >= 5) {
-          row.chatVisits = (row.chatVisits ?? 0) + 1;
-          row.chatEvidence ??= [];
-          append(row.chatEvidence, e);
-        }
-        if (donated) {
-          row.supportEvidence ??= [];
-          append(row.supportEvidence, e);
-        }
-        row.visits += Number(present);
-        row.observed += p.observedMinutes;
-        row.messages += p.messages;
-        row.donorVisits += Number(donated);
-        row.silent += Number(p.observedMinutes >= 30 && p.messages === 0 && s.known);
-        for (const [currency, n] of Object.entries(p.donations))
-          row.money[currency] = (BigInt(row.money[currency] ?? '0') + BigInt(n)).toString();
-      }
-      if (closed && s.known) {
-        if (knownSlots.size) {
-          // A viewer's visits are the same for every candidate hour. Bucket once,
-          // rather than walking the entire visit history again for each hour.
-          const observedBySlot = new Map<string, number>(),
-            wroteIn = new Set<string>();
-          for (const span of p.intervals) {
-            if (span.kind !== 'observed') continue;
-            for (let at = span.from; at < span.to;) {
-              const local = this.local(at),
-                end = localBucketEnd(at, span.to, local.minute, 60, minuteAt),
-                key = `${local.day}:${local.hour}`;
-              observedBySlot.set(key, (observedBySlot.get(key) ?? 0) + (end - at) / 60000);
-              at = end;
-            }
-          }
-          for (const message of p.messageMinutes) {
-            const local = this.local(message.at);
-            wroteIn.add(`${local.day}:${local.hour}`);
-          }
-          for (const key of knownSlots) {
-            if ((observedBySlot.get(key) ?? 0) >= 15 || wroteIn.has(key)) {
-              hit(row.slots, key, e);
-              if (donorSlots.get(key)?.has(p.id)) row.slots[key]!.donorVisits = (row.slots[key]!.donorVisits ?? 0) + 1;
-            }
-          }
-        }
-        for (const key of s.categories) {
-          const spans = windows.filter((w) => w.categoryId === key);
-          const minutes = p.intervals
-            .filter((i) => i.kind === 'observed')
-            .reduce(
-              (n, i) =>
-                n + spans.reduce((m, w) => m + Math.max(0, Math.min(i.to, w.to) - Math.max(i.from, w.from)) / 60000, 0),
-              0,
-            );
-          if (minutes >= 5 || p.messageMinutes.some((m) => spans.some((w) => m.at >= w.from && m.at < w.to)))
-            hit(row.categories, key, e);
-        }
-      }
+      addClosedPerson(p, row, s, windows, this.streams.length, present, donated, e);
+      if (closed && s.known) addKnownPerson((at) => this.local(at), p, row, s, windows, knownSlots, donorSlots, e);
       row.recent.push({
         sessionId: s.id,
         at: s.at,

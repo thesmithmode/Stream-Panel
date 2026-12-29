@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import type { AnalyticsOptions } from './analytics.js';
-import type { Report, Person, ClockResponse } from './analytics-history-presentation.js';
+import type { Report, Person, ClockResponse, Progress } from './analytics-history-presentation.js';
 import { AnalyticsWorkspace } from './analytics-workspace.js';
 import type { AnalyticsReportCache } from './analytics-report-cache.js';
 import type { ReportMemory } from './report-memory.js';
@@ -125,4 +126,89 @@ export function cachedHistory(context: Context, input: Input): Report | ClockRes
   if (cached) return memoryHit(context, input, cached);
   const saved = !live && historical ? context.reportCache.get(fingerprint) : undefined;
   if (saved) return savedHit(context, input, saved);
+}
+
+export type HistoryJob = {
+  iterator: Generator<Progress, Report, void>;
+  touchedAt: number;
+  workspace: AnalyticsWorkspace<Person>;
+  liveRevision: string;
+  validation: Report;
+};
+
+export function advanceHistoryJob(
+  jobs: Map<string, HistoryJob>,
+  jobKey: string,
+  now: number,
+  create: () => HistoryJob,
+) {
+  let job = jobs.get(jobKey);
+  if (!job) {
+    // Each browser/filter keeps its own progress, with a bounded LRU budget.
+    while (jobs.size >= 4) {
+      const key = jobs.keys().next().value!;
+      jobs.get(key)!.workspace.dispose();
+      jobs.delete(key);
+    }
+    job = create();
+  }
+  jobs.delete(jobKey);
+  jobs.set(jobKey, job);
+  job.touchedAt = now;
+  let next: IteratorResult<Progress, Report>;
+  try {
+    next = job.iterator.next();
+  } catch (error) {
+    jobs.delete(jobKey);
+    job.workspace.dispose();
+    throw error;
+  }
+  if (next.done) jobs.delete(jobKey);
+  return { job, next };
+}
+
+type PublishContext = {
+  completed: Memory;
+  reportCache: AnalyticsReportCache<Report>;
+  availableBytes: () => number;
+  background: () => boolean;
+};
+type PublishInput = {
+  options: AnalyticsOptions;
+  canonical: AnalyticsOptions;
+  historical: boolean;
+  clockOnly: boolean;
+  live: boolean;
+  fingerprint: string;
+  output: (value: Report, revision?: string) => Report;
+};
+function reportScope(options: AnalyticsOptions, canonical: AnalyticsOptions) {
+  const { fromMs, toMs, ...scopeOptions } = canonical;
+  const period =
+    options.fromMs === 0
+      ? 'all'
+      : ([7, 30].find((days) => options.toMs - options.fromMs === days * 86400000) ?? [fromMs, toMs]);
+  return createHash('sha256')
+    .update(
+      JSON.stringify([Object.fromEntries(Object.entries(scopeOptions).sort(([a], [b]) => a.localeCompare(b))), period]),
+    )
+    .digest('hex');
+}
+export function publishHistory(context: PublishContext, input: PublishInput, job: HistoryJob, report: Report) {
+  const { options, canonical, historical, clockOnly, live, fingerprint, output } = input;
+  report.clockRevision = fingerprint;
+  try {
+    const value = clockOnly ? clockResult(report, job.workspace, options) : reportPage(report, job.workspace, options);
+    if (!live && historical && context.availableBytes() >= 1024 * 1024 * 1024) {
+      const scope = reportScope(options, canonical);
+      context.reportCache.save(fingerprint, scope, report, job.workspace, !context.background());
+    }
+    context.completed.set(fingerprint, report, { workspace: job.workspace, liveRevision: job.liveRevision });
+    // A caller can finish its snapshot after a write. Do not publish
+    // that page under the newer revision seen by the last polling request.
+    return clockOnly ? value : output(value as Report, job.liveRevision);
+  } catch (error) {
+    job.workspace.dispose();
+    throw error;
+  }
 }

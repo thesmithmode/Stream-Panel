@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import type { AnalyticsOptions } from './analytics.js';
+import { validateAnalyticsOptions, type AnalyticsOptions } from './analytics.js';
+import { normalizeCoreOptions } from './core-classification.js';
 import type { Session } from './analytics-history-presentation.js';
 export type HistoryAddress = {
   sessions: Session[];
@@ -96,4 +97,16 @@ export function historyAddress(context: Context, options: AnalyticsOptions, hist
     context.addresses.set(addressKey, { sessions, canonical, fingerprint, liveRevision });
   }
   return { sessions, live, canonical, fingerprint, liveRevision };
+}
+
+export function validateHistoryOptions(options: AnalyticsOptions): AnalyticsOptions {
+  if (
+    !Number.isSafeInteger(options.fromMs) ||
+    options.fromMs < 0 ||
+    !Number.isSafeInteger(options.toMs) ||
+    options.toMs <= options.fromMs
+  )
+    throw new Error('INVALID_ANALYTICS_FILTER');
+  validateAnalyticsOptions(options);
+  return normalizeCoreOptions(options);
 }
