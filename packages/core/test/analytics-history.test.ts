@@ -505,6 +505,41 @@ test('cached money, platform inference and core rules match raw analytics after 
   }
 });
 
+test('history without disk cache reads one live snapshot for both audience and timeline passes', (t) => {
+  const now = base + 3 * minute;
+  t.mock.method(Date, 'now', () => now);
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'live-history', base, 'platform', base);
+    s.ingest({
+      source: 'twitch',
+      accountId: 'owner',
+      externalId: 'live-message',
+      type: 'chat.message',
+      actor: { externalId: 'viewer', displayName: 'Viewer' },
+      occurredAtMs: base + minute,
+      receivedAtMs: base + minute,
+      sourceTime: null,
+      timeQuality: 'provider',
+      transport: 'eventsub',
+      payload: { count: 1 },
+    });
+    const history = new AnalyticsHistory(logicalReadDatabase(s['db']), { maxTotalBytes: 0 });
+    const reads = t.mock.method(history, 'streamReport');
+    const report = ready(history, { ...options, toMs: now });
+    assert.equal(reads.mock.callCount(), 1);
+    assert.equal(reads.mock.calls[0]!.arguments[0].sessionId, id);
+    assert.equal(report.summary.messages, 1);
+    assert.equal(report.streamComparison[0].id, id);
+    assert.equal(
+      report.timeline.reduce((sum: number, row: { messages: number }) => sum + row.messages, 0),
+      1,
+    );
+  } finally {
+    s.close();
+  }
+});
+
 test('derived analytics skip persistence at storage/size bounds and recover without changing facts', () => {
   const s = new StreamStore(':memory:');
   try {
