@@ -48,10 +48,14 @@ async function checkPlatformColors(page, bars, detail, mixed) {
   );
   assert.equal(await label.innerText(), 'Twitch · YouTube · оценка');
   await selector.selectOption('youtubeViewers');
-  await bars.first().click();
-  assert.equal(await color(mixed), 'rgb(255, 89, 89)');
-  assert.equal(await label.innerText(), 'YouTube · оценка');
-  assert.equal(await twitch.count(), 0);
+  for (const index of [0, 3]) {
+    await bars.nth(index).click();
+    await detail.waitFor();
+    assert.equal(await color(mixed), 'rgb(255, 89, 89)');
+    assert.equal(await label.innerText(), 'YouTube · оценка');
+    assert.equal(await twitch.count(), 0);
+    await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+  }
   await selector.selectOption('twitchViewers');
 }
 
@@ -81,7 +85,8 @@ test(
       });
       await app.db.call('recordPoll', first, 'a', {
         startedAtMs: base + 5 * minute,
-        completedAtMs: base + 6 * minute,
+        // Five distinct minutes: Twitch 0–2 and 5, YouTube 0 and 3.
+        completedAtMs: base + 5 * minute + 1000,
         status: 'complete',
         userIds: ['silent'],
       });
@@ -232,12 +237,6 @@ test(
       assert.ok((await detail.textContent()).includes('нет данных'));
       assert.equal(await detail.getByRole('button', { name: 'Silent Viewer', exact: true }).count(), 0);
       await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
-      await page.getByLabel('Показатель графика стрима').selectOption('youtubeViewers');
-      await bars.nth(3).click();
-      await detail.waitFor();
-      assert.equal(await mixed.evaluate((el) => getComputedStyle(el).color), 'rgb(255, 89, 89)');
-      await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
-      await page.getByLabel('Показатель графика стрима').selectOption('twitchViewers');
       await page.setViewportSize({ width: 390, height: 844 });
       assert.equal(await page.locator('.stream-feed').count(), 0);
       assert.equal(

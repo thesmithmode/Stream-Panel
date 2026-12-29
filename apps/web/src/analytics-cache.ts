@@ -133,7 +133,7 @@ export function clearAnalyticsCache() {
   overviewSnapshots.clear();
   clearSubscriberCache();
 }
-type StreamLoad = { preview?: (value: any) => void; waitForVersion: () => Promise<void> };
+type StreamLoad = { preview: ((value: any) => void) | undefined; waitForVersion: () => Promise<void> };
 async function fetchAnalyticsReport(profile: string, q: URLSearchParams, signal: AbortSignal, stream?: StreamLoad) {
   const request = new URLSearchParams(q);
   request.delete('_period');
