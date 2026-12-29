@@ -16,20 +16,23 @@ import type { Configuration } from '../src/config.js';
 import type { StoreClient } from '../src/db.js';
 
 type Live = { id: string; chat?: string };
+const collectionState = (base: number) => ({
+  at: base,
+  subscriberCountAt: base as number | null,
+  live: [{ id: 'live', chat: 'chat' }] as Live[],
+  ended: new Set<string>(),
+  notLive: new Set<string>(),
+  messages: 1,
+  floor: 60000,
+  chatError: 0,
+  offlineAt: '',
+  backgroundError: false,
+});
+
 /** A YouTube channel fixture with an in-memory store, a manual clock and per-resource call logs. */
 const fixture = (options: { chatOnly?: boolean; manyPages?: boolean } = {}) => {
   const base = Date.parse('2026-11-20T08:00:00Z');
-  const state = {
-    at: base,
-    live: [{ id: 'live', chat: 'chat' }] as Live[],
-    ended: new Set<string>(),
-    notLive: new Set<string>(),
-    messages: 1,
-    floor: 60000,
-    chatError: 0,
-    offlineAt: '',
-    backgroundError: false,
-  };
+  const state = collectionState(base);
   const calls: { path: string; params: URLSearchParams; at: number }[] = [],
     quota: [string, string, number, number, number][] = [],
     messages: [string, unknown[]][] = [];
@@ -49,7 +52,7 @@ const fixture = (options: { chatOnly?: boolean; manyPages?: boolean } = {}) => {
         quota.push(args as [string, string, number, number, number]);
         return true;
       }
-      if (method === 'youtubeData') return { snapshots, messages: [], subscriberCountAt: base };
+      if (method === 'youtubeData') return { snapshots, messages: [], subscriberCountAt: state.subscriberCountAt };
       if (method === 'youtubeSnapshot') {
         snapshots[args[1]] = { data: args[2], updatedAt: args[3] };
         return null;
@@ -154,6 +157,24 @@ const fixture = (options: { chatOnly?: boolean; manyPages?: boolean } = {}) => {
   };
   return { base, state, calls, quota, messages, snapshots, yt, count, run };
 };
+
+test('a connection with legacy metadata checks the missing subscriber count once and starts fresh after stop', async () => {
+  const { yt, state, count } = fixture();
+  state.subscriberCountAt = null;
+  const statisticsReads = () => count('channels', (call) => call.params.get('part') === 'statistics');
+  try {
+    await yt.collectOnce();
+    assert.equal(statisticsReads(), 1);
+    state.at += 60_000;
+    await yt.collectOnce();
+    assert.equal(statisticsReads(), 1);
+    await yt.stop();
+    await yt.collectOnce();
+    assert.equal(statisticsReads(), 2);
+  } finally {
+    await yt.stop();
+  }
+});
 
 test('local quota accounting charges Google units: chat reads cost 5, list reads cost 1, within 9000/3000 daily budgets', async () => {
   assert.equal(youtubeUnitCost('liveChat/messages'), 5);

@@ -37,6 +37,75 @@ const donation: EventInput = {
   payload: { amountMinor: '1234', currency: 'RUB' },
 };
 
+test('a stream summary counts linked event identities once each without duplicating their person', () => {
+  const store = new StreamStore(':memory:');
+  try {
+    const stream = store.startSession('channel-1', 'summary', 60_000, 'platform', 60_000);
+    const target = store.ingest(base).personId!;
+    store.ingest({ ...base, externalId: 'message-again' });
+    const source = store.ingest({
+      ...base,
+      externalId: 'message-other',
+      actor: { externalId: 'user-2', displayName: 'Another' },
+    }).personId!;
+    store.ingest({
+      ...base,
+      externalId: 'message-bot',
+      actor: { externalId: 'bot-1', displayName: 'CustomBot' },
+    });
+    store.endSession(stream, 120_000);
+    assert.equal(store.summary(stream, ['custombot']).uniquePersons, 2);
+    store.merge(source, target, store.personRevision(source), store.personRevision(target), 65_000);
+    const summary = store.summary(stream, ['custombot']);
+    assert.equal(summary.messages, 3);
+    assert.equal(summary.uniquePersons, 1);
+    assert.equal(summary.uniqueIdentities, 2);
+    assert.equal(store.summary(stream, false).uniqueIdentities, 3);
+  } finally {
+    store.close();
+  }
+});
+
+test('summary preserves empty complete polls, skips partial polls and counts each observed viewer once', () => {
+  const store = new StreamStore(':memory:');
+  try {
+    const stream = store.startSession('channel-1', 'summary-polls', 60_000, 'platform', 60_000);
+    store.ingest(base);
+    store.ingest({
+      ...base,
+      externalId: 'message-bot',
+      actor: { externalId: 'bot-1', displayName: 'CustomBot' },
+    });
+    store.ingest({
+      ...base,
+      externalId: 'message-service',
+      actor: { externalId: 'service-1', displayName: 'StreamElements' },
+    });
+    const poll = (completedAtMs: number, userIds: string[], status: 'complete' | 'partial' = 'complete') =>
+      store.recordPoll(stream, 'channel-1', { startedAtMs: completedAtMs - 1_000, completedAtMs, status, userIds });
+    poll(61_000, ['user-1', 'bot-1']);
+    poll(121_000, []);
+    poll(181_000, ['partial-only'], 'partial');
+    poll(241_000, ['bot-1', 'service-1']);
+    poll(301_000, ['user-1']);
+    store.endSession(stream, 360_000);
+    const summary = store.summary(stream, ['custombot']);
+    assert.deepEqual(summary.chattersOverTime, [
+      { atMs: 61_000, chatters: 1 },
+      { atMs: 121_000, chatters: 0 },
+      { atMs: 241_000, chatters: 0 },
+      { atMs: 301_000, chatters: 1 },
+    ]);
+    assert.equal(summary.uniquePersonsObserved, 1);
+    assert.equal(summary.uniqueIdentitiesObserved, 1);
+    const unfiltered = store.summary(stream, false);
+    assert.equal(unfiltered.uniquePersonsObserved, 2);
+    assert.equal(unfiltered.uniqueIdentitiesObserved, 2);
+  } finally {
+    store.close();
+  }
+});
+
 test('money has exact cents, large integers and separate currencies', () => {
   assert.equal(moneyToMinor('0.29', 'RUB'), '29');
   assert.equal(moneyToMinor('123.4', 'USD'), '12340');

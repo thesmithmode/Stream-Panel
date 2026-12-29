@@ -1,14 +1,25 @@
 import { historyProjection } from './analytics-history-projection-cache.js';
-import { sessionReport } from './analytics-history-session-report.js';
+import { sessionReport, legacyStreamReader } from './analytics-history-session-report.js';
 import { recordMetrics } from './analytics-history-record-metrics.js';
 import { prepareStreams } from './analytics-history-prepare.js';
 import { rollingMembership } from './analytics-history-membership.js';
 import { cachedHistory, advanceHistoryJob, publishHistory, type HistoryJob } from './analytics-history-cached.js';
 import { historyAddress, validateHistoryOptions } from './analytics-history-address.js';
-import { foldHistory } from './analytics-history-tree-fold.js';
+import { foldHistory, foldedCoreReport } from './analytics-history-tree-fold.js';
 import { finalizePeople } from './analytics-history-finalize-people.js';
-import { assembleAggregate, collectAggregateInsights } from './analytics-history-aggregate-result.js';
-import { mergePeople, mergeCategories, mergeHours, mergeClockBuckets } from './analytics-history-legacy-merge.js';
+import {
+  assembleAggregate,
+  collectAggregateInsights,
+  foldedStreamComparison,
+  updateStreamComparison,
+} from './analytics-history-aggregate-result.js';
+import {
+  mergePeople,
+  mergeCategories,
+  mergeHours,
+  mergeClockBuckets,
+  addLegacyInsights,
+} from './analytics-history-legacy-merge.js';
 import { AnalyticsHistoryBackground } from './analytics-history-background.js';
 import { AnalyticsHistoryStreamCache, type HistoryCachePolicy } from './analytics-history-stream-cache.js';
 import { clockBuckets as calculateClockBuckets } from './analytics-history-clock.js';
@@ -26,7 +37,6 @@ import type {
 } from './analytics-history-presentation.js';
 export type { ClockBucket } from './analytics-history-presentation.js';
 import { analyticsPresentationSchema } from './change-revisions.js';
-import { classifyCore } from './core-classification.js';
 import { HistoryTree } from './history-tree.js';
 import { analyticsStreamCacheSchema } from './schema.js';
 import { StreamFacts } from './stream-facts.js';
@@ -388,27 +398,7 @@ export class AnalyticsHistory {
     const people = workspace.people,
       selectedStreams = fold.selectedStreams,
       sample = fold.sample;
-    if (options.membershipOnly) {
-      const preferences = new Map(
-        (
-          this.statement('SELECT person_id,manual_core FROM person_preferences').all() as {
-            person_id: string;
-            manual_core: number | null;
-          }[]
-        ).map((p) => [p.person_id, p.manual_core]),
-      );
-      const coreRoster = fold.people
-        .filter((p) => {
-          const override = preferences.get(p.id);
-          return override == null
-            ? fold.selectedStreams >= 12 &&
-                classifyCore(p.coreAttendanceCount, fold.selectedStreams, options.regularThresholdPercent ?? 80, null)
-            : override === 1;
-        })
-        .map((p) => p.id)
-        .sort();
-      return { ...validation, coreRoster, summary: { ...validation.summary, streams: fold.selectedStreams } };
-    }
+    if (options.membershipOnly) return foldedCoreReport((sql) => this.statement(sql), options, validation, fold);
     for (const person of fold.people) people.set(person.id, person);
     for (const [id, people] of fold.categoryPeople) for (const person of people) workspace.categoryPerson(id, person);
     const categoryRows = new Map(fold.categories.map((c) => [c.id, c])),
@@ -423,17 +413,7 @@ export class AnalyticsHistory {
     const { summary, composition } = yield* this.finalizePeople(options, selectedStreams, people, sessions.length);
     const daily = new HistoryTimeline(timezone, people);
     daily.append(fold.daily);
-    const seen = new Set<string>();
-    const streams = fold.streams.map(({ row, visitors }) => {
-      const newInPeriod = visitors.filter((id) => !seen.has(id)).length;
-      visitors.forEach((id) => seen.add(id));
-      return {
-        ...row,
-        core: visitors.filter((id) => people.get(id)?.core).length,
-        newInPeriod,
-        returning: visitors.length - newInPeriod,
-      };
-    });
+    const streams = foldedStreamComparison(fold, people);
     this.checkWorkspace(workspace);
     this.tree.collect(
       [...this.jobs.values()]
@@ -477,23 +457,15 @@ export class AnalyticsHistory {
     workspace: AnalyticsWorkspace<Person>,
   ): Generator<Progress, Report, void> {
     let sliceStart = performance.now();
-    const active = new Map<string, Report>(),
-      read = (session: Session) => {
-        if (session.ended_at_ms === null) {
-          let report = active.get(session.id);
-          if (!report) {
-            report = this.streamReport({ ...options, sessionId: session.id });
-            active.set(session.id, report);
-          }
-          return report;
-        }
-        let report = this.streamCache.cached(options, session, 0);
-        if (!report) {
-          report = this.build(options, session);
-          this.streamCache.save(options, session, 0, report, !this.backgroundJobs.background);
-        }
-        return report;
-      };
+    const read = legacyStreamReader(
+      {
+        cache: this.streamCache,
+        streamReport: (input) => this.streamReport(input),
+        build: (input, session) => this.build(input, session),
+        background: () => this.backgroundJobs.background,
+      },
+      options,
+    );
     let processed = 0;
     const people = workspace.people,
       streams: Stream[] = [],
@@ -510,20 +482,7 @@ export class AnalyticsHistory {
     for (const session of sessions) {
       const report = read(session);
       sample = report;
-      if (insightBuilder) {
-        const start = report.activityWindows[0]?.from ?? session.started_at_ms,
-          end = report.activityWindows.at(-1)?.to ?? start;
-        const recording = this.statement('SELECT recording_started_at_ms AS start FROM sessions WHERE id=?').get(
-          session.id,
-        ) as { start: number };
-        const gaps = this.statement(
-          "SELECT 1 FROM collection_gaps WHERE source IN('twitch','youtube') AND started_at_ms<? AND coalesce(ended_at_ms,?)>? LIMIT 1",
-        ).get(end, end, start);
-        const tips = this.statement(
-          "SELECT i.person_id AS personId,e.occurred_at_ms AS at FROM event_sessions es CROSS JOIN effective_events e ON e.id=es.event_id JOIN identities i ON i.id=e.identity_id WHERE es.session_id=? AND e.type='donation' AND e.occurred_at_ms>=? AND e.occurred_at_ms<?",
-        ).all(session.id, start, end) as { personId: string; at: number }[];
-        insightBuilder.add(report, recording.start <= start && !gaps, tips);
-      }
+      if (insightBuilder) addLegacyInsights((sql) => this.statement(sql), insightBuilder, report, session);
       mergeClockActivity(report.activityClock, activityClock);
       if (report.summary.streams) selectedStreams++;
       for (const category of report.availableCategories) categories.set(category.id, category);
@@ -550,14 +509,7 @@ export class AnalyticsHistory {
       const report = read(session),
         stream = streamsById.get(session.id);
       daily.add(report);
-      if (stream) {
-        const visitors = report.audience
-          .filter((person) => person.attendanceSessionIds.length)
-          .map((person) => person.id);
-        stream.core = visitors.filter((id) => people.get(id)?.core).length;
-        stream.newInPeriod = visitors.filter((id) => people.firstVisit(id)).length;
-        stream.returning = visitors.length - stream.newInPeriod;
-      }
+      if (stream) updateStreamComparison(stream, report, people);
       this.checkWorkspace(workspace);
       processed++;
       if (performance.now() - sliceStart > 250) {

@@ -651,10 +651,15 @@ export class InsightAccumulator {
     const { focus } = history;
     const relevant = !focus || p.recent.some((v) => v.sessionId === focus.id),
       proof = p.recent.map((v) => ({ sessionId: v.sessionId, at: v.at, label: v.label }));
-    yield* this.personHabitCards(p, relevant, proof, history.eligibleSince, cards);
-    yield* this.personTrendCards(p, relevant, history, cards);
+    yield* this.silentRegularCards(p, relevant, proof, history.eligibleSince, cards);
+    yield* this.personScheduleCards(p, relevant, cards);
+    yield* this.personCategoryCards(p, relevant, cards);
+    yield* this.missingRegularCards(p, history, cards);
+    yield* this.becameSilentCards(p, relevant, history.qualifiedIds, cards);
+    yield* this.returnAfterGapCards(p, focus, cards);
+    yield* this.recurringContributionCards(p, history, cards);
   }
-  private *personHabitCards(
+  private *silentRegularCards(
     p: InsightPerson,
     relevant: boolean,
     proof: InsightEvidence[],
@@ -680,6 +685,12 @@ export class InsightAccumulator {
         proof,
         p.id,
       );
+  }
+  private *personScheduleCards(
+    p: InsightPerson,
+    relevant: boolean,
+    cards: HistoricalInsightCards,
+  ): Generator<InsightCard> {
     for (const [key, c] of Object.entries(p.slots)) {
       const slot = this.slots.get(key)!;
       if (!relevant || c.visits < 4 || slot.known < 5 || c.visits / slot.known < 0.8 || slot.dates.length < 3) continue;
@@ -701,6 +712,12 @@ export class InsightAccumulator {
         p.id,
       );
     }
+  }
+  private *personCategoryCards(
+    p: InsightPerson,
+    relevant: boolean,
+    cards: HistoricalInsightCards,
+  ): Generator<InsightCard> {
     for (const [key, c] of Object.entries(p.categories)) {
       const category = this.categories.get(key)!;
       const others = [...this.categories].filter(([k]) => k !== key),
@@ -730,10 +747,9 @@ export class InsightAccumulator {
         );
     }
   }
-  private *personTrendCards(
+  private *missingRegularCards(
     p: InsightPerson,
-    relevant: boolean,
-    { focus, closed, qualifiedIds, recent, earlier }: History,
+    { focus, recent, earlier }: History,
     cards: HistoricalInsightCards,
   ): Generator<InsightCard> {
     const last = p.recent.at(-1),
@@ -760,6 +776,13 @@ export class InsightAccumulator {
         recent.map(evidence),
         p.id,
       );
+  }
+  private *becameSilentCards(
+    p: InsightPerson,
+    relevant: boolean,
+    qualifiedIds: Set<string>,
+    cards: HistoricalInsightCards,
+  ): Generator<InsightCard> {
     const visits = p.recent.filter((v) => qualifiedIds.has(v.sessionId)),
       before = visits.slice(-6, -3),
       after = visits.slice(-3);
@@ -782,6 +805,12 @@ export class InsightAccumulator {
         visits.slice(-6).map((v) => ({ sessionId: v.sessionId, at: v.at, label: v.label })),
         p.id,
       );
+  }
+  private *returnAfterGapCards(
+    p: InsightPerson,
+    focus: Stream | undefined,
+    cards: HistoricalInsightCards,
+  ): Generator<InsightCard> {
     if (focus) {
       const current = p.recent.find((v) => v.sessionId === focus.id),
         prior = p.recent.filter((v) => v.at < focus.at).at(-1);
@@ -799,6 +828,12 @@ export class InsightAccumulator {
           p.id,
         );
     }
+  }
+  private *recurringContributionCards(
+    p: InsightPerson,
+    { focus, closed }: History,
+    cards: HistoricalInsightCards,
+  ): Generator<InsightCard> {
     const chatVisits = p.chatVisits ?? 0,
       proofs = { chat: p.chatEvidence ?? [], support: p.supportEvidence ?? [] };
     if (!focus && chatVisits >= 3 && chatVisits / Math.max(1, closed.length) >= 0.6)

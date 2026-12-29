@@ -30,8 +30,8 @@ export class AudienceBotExclusions {
   botJson(excludedBotLogins: readonly string[] | false = []): string {
     return JSON.stringify([...this.analyticsExclusions(excludedBotLogins)]);
   }
+}
 
-  notBotClause(alias = 'i'): string {
-    return `NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||${alias}.person_id OR ((value=${alias}.match_key OR value='person:'||${alias}.person_id) AND ${alias}.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`;
-  }
+export function notBotClause(alias = 'i'): string {
+  return `NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value='owner:'||${alias}.person_id OR ((value=${alias}.match_key OR value='person:'||${alias}.person_id) AND ${alias}.person_id NOT IN(SELECT person_id FROM human_people UNION SELECT person_id FROM manual_neutral_people)))`;
 }

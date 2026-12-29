@@ -4,6 +4,7 @@ import { audienceAnalytics, validateAnalyticsOptions, type AnalyticsOptions } fr
 import { normalizeCoreOptions } from './core-classification.js';
 import type { Report, Session, Person } from './analytics-history-presentation.js';
 import type { AnalyticsWorkspace } from './analytics-workspace.js';
+import type { AnalyticsHistoryStreamCache } from './analytics-history-stream-cache.js';
 import type { HistoryCachePolicy } from './analytics-history-stream-cache.js';
 import type { AnalyticsReportCache } from './analytics-report-cache.js';
 import type { ReportMemory } from './report-memory.js';
@@ -70,4 +71,30 @@ export function sessionReport(context: Context, options: AnalyticsOptions, cache
     context.reportCache.save(key, scope, value);
   context.completed.set(key, value);
   return context.facts.present(value, options);
+}
+
+type LegacyReaderContext = {
+  cache: AnalyticsHistoryStreamCache;
+  streamReport: (options: AnalyticsOptions) => Report;
+  build: (options: AnalyticsOptions, session: Session) => Report;
+  background: () => boolean;
+};
+export function legacyStreamReader(context: LegacyReaderContext, options: AnalyticsOptions) {
+  const active = new Map<string, Report>();
+  return (session: Session) => {
+    if (session.ended_at_ms === null) {
+      let report = active.get(session.id);
+      if (!report) {
+        report = context.streamReport({ ...options, sessionId: session.id });
+        active.set(session.id, report);
+      }
+      return report;
+    }
+    let report = context.cache.cached(options, session, 0);
+    if (!report) {
+      report = context.build(options, session);
+      context.cache.save(options, session, 0, report, !context.background());
+    }
+    return report;
+  };
 }

@@ -5,8 +5,6 @@ import { youtubeOfflineBackgroundInterval, youtubeSubscriberListInterval } from 
 import { YOUTUBE_VIDEO_PARTS } from './youtube-broadcasts.js';
 
 type Api = (resource: string, params: Record<string, string>, tokens: Tokens) => Promise<Record<string, any>>;
-type BackgroundRead = 'subscriberCount' | 'subscribers' | 'publications' | 'archivedVideos';
-
 function subscriberTotal(data: unknown) {
   const channelStats = object(object(data ?? {}).statistics ?? {}),
     count = Number(channelStats.subscriberCount);
@@ -14,14 +12,36 @@ function subscriberTotal(data: unknown) {
 }
 
 export class YouTubeBackgroundCollector {
+  private lastArchiveAttempt = 0;
+  private lastSubscribersAttempt = -Infinity;
+
   constructor(
     private readonly db: StorePort<'youtubeData' | 'youtubeSnapshot' | 'followingSnapshot' | 'gap'>,
     private readonly api: Api,
-    private readonly backgroundAttempts: Map<BackgroundRead, number>,
+    private readonly now: () => number,
     private readonly followersAt: (at: number) => void,
   ) {}
+  clear() {
+    this.lastArchiveAttempt = 0;
+    this.lastSubscribersAttempt = -Infinity;
+  }
+
+  shouldReadArchivedVideos({
+    cursor,
+    removed,
+    archivedIds,
+  }: {
+    cursor: Record<string, unknown>;
+    removed: string[];
+    archivedIds: string[];
+  }) {
+    const checkedAt = Number(cursor.checkedAt);
+    const lastCheck = Math.max(Number.isFinite(checkedAt) ? checkedAt : 0, this.lastArchiveAttempt);
+    return archivedIds.length > 0 && (removed.length > 0 || this.now() - lastCheck >= 21600000);
+  }
+
   async collectArchivedVideos(tokens: Tokens, ids: string[], valid: () => boolean, at: number) {
-    this.backgroundAttempts.set('archivedVideos', at);
+    this.lastArchiveAttempt = at;
     try {
       const videos: unknown[] = [];
       for (let offset = 0; offset < ids.length; offset += 50) {
@@ -86,10 +106,10 @@ export class YouTubeBackgroundCollector {
     const previous = await this.db.call('youtubeData', tokens.userId);
     const lastCheck = Math.max(
       previous.snapshots['cursor:followers']?.updatedAt ?? -Infinity,
-      this.backgroundAttempts.get('subscribers') ?? -Infinity,
+      this.lastSubscribersAttempt,
     );
     if (!valid() || at - lastCheck < (live ? youtubeSubscriberListInterval : youtubeOfflineBackgroundInterval)) return;
-    this.backgroundAttempts.set('subscribers', at);
+    this.lastSubscribersAttempt = at;
     try {
       const total = subscriberTotal(previous.snapshots.channel?.data);
       const result = await this.readSubscribers(tokens, valid);

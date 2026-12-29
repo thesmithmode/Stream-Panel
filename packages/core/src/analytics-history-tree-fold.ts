@@ -7,6 +7,7 @@ import type { AnalyticsHistoryStreamCache } from './analytics-history-stream-cac
 import type { HistoryTree } from './history-tree.js';
 import { streamFold, type HistoryFold } from './history-fold.js';
 import { InsightAccumulator } from './insights.js';
+import { classifyCore } from './core-classification.js';
 
 type Gap = { id: string; started_at_ms: number; ended_at_ms: number | null };
 type Context = {
@@ -116,4 +117,31 @@ export function* foldHistory(
     next = reduction.next();
   }
   return { fold: next.value, processed };
+}
+
+export function foldedCoreReport(
+  statement: (sql: string) => Database.Statement,
+  options: AnalyticsOptions,
+  validation: Report,
+  fold: HistoryFold,
+): Report {
+  const preferences = new Map(
+    (
+      statement('SELECT person_id,manual_core FROM person_preferences').all() as {
+        person_id: string;
+        manual_core: number | null;
+      }[]
+    ).map((p) => [p.person_id, p.manual_core]),
+  );
+  const coreRoster = fold.people
+    .filter((p) => {
+      const override = preferences.get(p.id);
+      return override == null
+        ? fold.selectedStreams >= 12 &&
+            classifyCore(p.coreAttendanceCount, fold.selectedStreams, options.regularThresholdPercent ?? 80, null)
+        : override === 1;
+    })
+    .map((p) => p.id)
+    .sort();
+  return { ...validation, coreRoster, summary: { ...validation.summary, streams: fold.selectedStreams } };
 }

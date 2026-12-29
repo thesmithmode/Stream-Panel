@@ -33,6 +33,26 @@ export { isDefinitiveTwitchAuthFailure, messageText, normalizeTwitch } from './t
 const baseScopes = ['user:read:chat', 'moderator:read:chatters', 'moderator:read:followers'];
 const optionalScopes = ['channel:read:subscriptions', 'bits:read'];
 
+function parseLiveStream(raw: unknown, accountId: string) {
+  const stream = object(raw);
+  const externalId = string(stream.id);
+  const startedAtMs = Date.parse(string(stream.started_at));
+  if (
+    !externalId ||
+    !Number.isFinite(startedAtMs) ||
+    (stream.user_id !== undefined && stream.user_id !== accountId) ||
+    (stream.type !== undefined && stream.type !== 'live')
+  )
+    throw new Error('INVALID_TWITCH_STREAM');
+  const login = string(stream.user_login);
+  const url = /^[a-zA-Z0-9_]{1,25}$/.test(login) ? `https://www.twitch.tv/${login}` : null;
+  return { stream, externalId, startedAtMs, url };
+}
+
+function hasActiveTwitchLink(links: Record<string, unknown>[], accountId: string) {
+  return links.some((link) => link.platform === 'twitch' && link.account_id === accountId && link.ended_at_ms === null);
+}
+
 export class TwitchConnection implements ProviderConnection {
   status: ConnectionStatus = {
     state: 'disconnected',
@@ -464,18 +484,7 @@ export class TwitchConnection implements ProviderConnection {
       const previousSession = this.sessionId;
       const observedAtMs = this.now();
       if (body.data.length) {
-        const stream = object(body.data[0]);
-        const externalId = string(stream.id);
-        const startedAtMs = Date.parse(string(stream.started_at));
-        if (
-          !externalId ||
-          !Number.isFinite(startedAtMs) ||
-          (stream.user_id !== undefined && stream.user_id !== accountId) ||
-          (stream.type !== undefined && stream.type !== 'live')
-        )
-          throw new Error('INVALID_TWITCH_STREAM');
-        const login = string(stream.user_login);
-        const url = /^[a-zA-Z0-9_]{1,25}$/.test(login) ? `https://www.twitch.tv/${login}` : null;
+        const { stream, externalId, startedAtMs, url } = parseLiveStream(body.data[0], accountId);
         const sessionId = await this.db.call(
           'observePlatformStream',
           'twitch',
@@ -510,14 +519,8 @@ export class TwitchConnection implements ProviderConnection {
         if (!current()) return;
         const links = active ? await this.db.call('platformStreams', String(active.id)) : [];
         if (!current()) return;
-        this.platformLive = links.some(
-          (link) => link.platform === 'twitch' && link.account_id === accountId && link.ended_at_ms === null,
-        );
-        this.sessionId = links.some(
-          (link) => link.platform === 'twitch' && link.account_id === accountId && link.ended_at_ms === null,
-        )
-          ? String(active!.id)
-          : null;
+        this.platformLive = hasActiveTwitchLink(links, accountId);
+        this.sessionId = this.platformLive ? String(active!.id) : null;
       }
       if (this.sessionId !== previousSession) {
         this.chatters.clear();

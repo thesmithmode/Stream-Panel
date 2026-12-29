@@ -13,7 +13,7 @@ export class ChannelOverview {
   constructor(
     private readonly reads: Database.Database,
     private readonly queries: Pick<AudienceQueries, 'botJson' | 'notBotClause'>,
-    private readonly records: ChannelRecords,
+    private readonly records: Pick<ChannelRecords, 'read'>,
     private readonly summary: AudienceQueries['summary'],
   ) {
     this.overviewActivity = new AnalyticsReportCache(reads);

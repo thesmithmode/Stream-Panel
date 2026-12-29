@@ -155,6 +155,26 @@ function formatSession(
   };
 }
 
+function validatePlatformMissing(
+  platform: 'twitch' | 'youtube',
+  accountId: string,
+  presentIds: string[],
+  observedAtMs: number,
+): void {
+  if (
+    (platform !== 'twitch' && platform !== 'youtube') ||
+    typeof accountId !== 'string' ||
+    !accountId.trim() ||
+    accountId.length > 256 ||
+    !Array.isArray(presentIds) ||
+    presentIds.length > 1000 ||
+    presentIds.some((id) => typeof id !== 'string' || !id.trim() || id.length > 256) ||
+    new Set(presentIds).size !== presentIds.length
+  )
+    throw new Error('INVALID_PLATFORM_MISSING');
+  assertTimestamp(observedAtMs);
+}
+
 /** Owns broadcast lifecycle and event attribution on the shared profile connection. */
 export class StreamSessions {
   private readonly lifecycle: StreamSessionLifecycle;
@@ -299,18 +319,7 @@ export class StreamSessions {
     presentIds: string[],
     observedAtMs: number,
   ): boolean {
-    if (
-      (platform !== 'twitch' && platform !== 'youtube') ||
-      typeof accountId !== 'string' ||
-      !accountId.trim() ||
-      accountId.length > 256 ||
-      !Array.isArray(presentIds) ||
-      presentIds.length > 1000 ||
-      presentIds.some((id) => typeof id !== 'string' || !id.trim() || id.length > 256) ||
-      new Set(presentIds).size !== presentIds.length
-    )
-      throw new Error('INVALID_PLATFORM_MISSING');
-    assertTimestamp(observedAtMs);
+    validatePlatformMissing(platform, accountId, presentIds, observedAtMs);
     const present = new Set(presentIds);
     return this.db
       .transaction(() => {
@@ -359,22 +368,26 @@ export class StreamSessions {
             affected.add(link.session_id);
           } else pending = true;
         }
-        for (const sessionId of affected) {
-          const state = this.db
-            .prepare(
-              `
+        this.endMissingSessions(affected);
+        return pending;
+      })
+      .immediate();
+  }
+
+  private endMissingSessions(affected: Set<string>): void {
+    for (const sessionId of affected) {
+      const state = this.db
+        .prepare(
+          `
           SELECT MAX(ended_at_ms) AS ended_at_ms,
             SUM(CASE WHEN ended_at_ms IS NULL THEN 1 ELSE 0 END) AS open_links
           FROM platform_streams WHERE session_id=?
         `,
-            )
-            .get(sessionId) as { ended_at_ms: number | null; open_links: number };
-          if (state.open_links === 0 && state.ended_at_ms !== null)
-            this.lifecycle.endSessionInTransaction(sessionId, state.ended_at_ms, 'estimated');
-        }
-        return pending;
-      })
-      .immediate();
+        )
+        .get(sessionId) as { ended_at_ms: number | null; open_links: number };
+      if (state.open_links === 0 && state.ended_at_ms !== null)
+        this.lifecycle.endSessionInTransaction(sessionId, state.ended_at_ms, 'estimated');
+    }
   }
 
   attachPlatformStream(
@@ -452,48 +465,9 @@ export class StreamSessions {
           const confirmed = confirmedPresentIds ?? (platform === 'twitch' ? [externalId] : undefined);
           if (confirmed && !this.supersedeProviderLinks(platform, accountId, externalId, observedAtMs, confirmed))
             return null;
-          const active = this.db
-            .prepare(
-              `
-          SELECT s.id,s.started_at_ms FROM sessions s
-          WHERE s.kind='platform' AND s.ended_at_ms IS NULL
-            AND EXISTS (SELECT 1 FROM platform_streams p WHERE p.session_id=s.id AND p.ended_at_ms IS NULL)
-          ORDER BY s.started_at_ms DESC,s.id DESC LIMIT 1
-        `,
-            )
-            .get() as { id: string; started_at_ms: number } | undefined;
-          if (startedAtMs <= observedAtMs && active && observedAtMs >= active.started_at_ms) sessionId = active.id;
-          else {
-            // Do not close or reuse an unrelated open session for this provider account.
-            const occupied = this.db
-              .prepare('SELECT 1 FROM sessions WHERE account_id=? AND ended_at_ms IS NULL LIMIT 1')
-              .get(accountId);
-            const streamId = `${platform}:${externalId}`;
-            const prior = this.db
-              .prepare('SELECT 1 FROM sessions WHERE account_id=? AND stream_id=? LIMIT 1')
-              .get(accountId, streamId);
-            if (occupied || prior) return null;
-            const recent = this.db
-              .prepare(
-                `SELECT s.id FROM sessions s
-            WHERE s.kind='platform' AND s.ended_at_ms IS NOT NULL
-              AND s.started_at_ms<=? AND s.ended_at_ms<=? AND s.ended_at_ms>=?
-              AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)
-              AND EXISTS(SELECT 1 FROM platform_streams p WHERE p.session_id=s.id AND p.platform=? AND p.account_id=?)
-            ORDER BY s.ended_at_ms DESC,s.id DESC LIMIT 1`,
-              )
-              .get(startedAtMs, observedAtMs, startedAtMs - 60 * 60000, platform, accountId) as
-              { id: string } | undefined;
-            if (recent) {
-              sessionId = recent.id;
-              this.db.prepare("UPDATE sessions SET ended_at_ms=NULL,end_quality='unknown' WHERE id=?").run(sessionId);
-            } else {
-              sessionId = randomUUID();
-              this.db
-                .prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,NULL,'unknown')")
-                .run(sessionId, accountId, streamId, 'platform', startedAtMs, observedAtMs);
-            }
-          }
+          const selected = this.findOrCreateObservedSession(platform, accountId, externalId, startedAtMs, observedAtMs);
+          if (selected === null) return null;
+          sessionId = selected;
         }
         this.platformLinks.attachPlatformStreamInTransaction(
           sessionId,
@@ -509,6 +483,58 @@ export class StreamSessions {
         return sessionId;
       })
       .immediate();
+  }
+
+  private findOrCreateObservedSession(
+    platform: 'twitch' | 'youtube',
+    accountId: string,
+    externalId: string,
+    startedAtMs: number,
+    observedAtMs: number,
+  ): string | null {
+    let sessionId: string;
+    const active = this.db
+      .prepare(
+        `
+          SELECT s.id,s.started_at_ms FROM sessions s
+          WHERE s.kind='platform' AND s.ended_at_ms IS NULL
+            AND EXISTS (SELECT 1 FROM platform_streams p WHERE p.session_id=s.id AND p.ended_at_ms IS NULL)
+          ORDER BY s.started_at_ms DESC,s.id DESC LIMIT 1
+        `,
+      )
+      .get() as { id: string; started_at_ms: number } | undefined;
+    if (startedAtMs <= observedAtMs && active && observedAtMs >= active.started_at_ms) sessionId = active.id;
+    else {
+      // Do not close or reuse an unrelated open session for this provider account.
+      const occupied = this.db
+        .prepare('SELECT 1 FROM sessions WHERE account_id=? AND ended_at_ms IS NULL LIMIT 1')
+        .get(accountId);
+      const streamId = `${platform}:${externalId}`;
+      const prior = this.db
+        .prepare('SELECT 1 FROM sessions WHERE account_id=? AND stream_id=? LIMIT 1')
+        .get(accountId, streamId);
+      if (occupied || prior) return null;
+      const recent = this.db
+        .prepare(
+          `SELECT s.id FROM sessions s
+            WHERE s.kind='platform' AND s.ended_at_ms IS NOT NULL
+              AND s.started_at_ms<=? AND s.ended_at_ms<=? AND s.ended_at_ms>=?
+              AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)
+              AND EXISTS(SELECT 1 FROM platform_streams p WHERE p.session_id=s.id AND p.platform=? AND p.account_id=?)
+            ORDER BY s.ended_at_ms DESC,s.id DESC LIMIT 1`,
+        )
+        .get(startedAtMs, observedAtMs, startedAtMs - 60 * 60000, platform, accountId) as { id: string } | undefined;
+      if (recent) {
+        sessionId = recent.id;
+        this.db.prepare("UPDATE sessions SET ended_at_ms=NULL,end_quality='unknown' WHERE id=?").run(sessionId);
+      } else {
+        sessionId = randomUUID();
+        this.db
+          .prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,NULL,'unknown')")
+          .run(sessionId, accountId, streamId, 'platform', startedAtMs, observedAtMs);
+      }
+    }
+    return sessionId;
   }
 
   private supersedeProviderLinks(

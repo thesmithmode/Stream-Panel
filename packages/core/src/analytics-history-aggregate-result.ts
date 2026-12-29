@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import { performance } from 'node:perf_hooks';
 import type { AnalyticsOptions } from './analytics.js';
 import type { AnalyticsWorkspace } from './analytics-workspace.js';
+import type { HistoryFold } from './history-fold.js';
 import type { HistoryTimeline } from './history-timeline.js';
 import type { InsightAccumulator, InsightCard } from './insights.js';
 import type { ClockActivity } from './clock-activity.js';
@@ -140,4 +141,25 @@ export function assembleAggregate(input: AggregateInput): Report {
       options.category,
     ),
   };
+}
+
+export function foldedStreamComparison(fold: HistoryFold, people: AnalyticsWorkspace<Person>['people']): Stream[] {
+  const seen = new Set<string>();
+  return fold.streams.map(({ row, visitors }) => {
+    const newInPeriod = visitors.filter((id) => !seen.has(id)).length;
+    visitors.forEach((id) => seen.add(id));
+    return {
+      ...row,
+      core: visitors.filter((id) => people.get(id)?.core).length,
+      newInPeriod,
+      returning: visitors.length - newInPeriod,
+    };
+  });
+}
+
+export function updateStreamComparison(stream: Stream, report: Report, people: AnalyticsWorkspace<Person>['people']) {
+  const visitors = report.audience.filter((person) => person.attendanceSessionIds.length).map((person) => person.id);
+  stream.core = visitors.filter((id) => people.get(id)?.core).length;
+  stream.newInPeriod = visitors.filter((id) => people.firstVisit(id)).length;
+  stream.returning = visitors.length - stream.newInPeriod;
 }

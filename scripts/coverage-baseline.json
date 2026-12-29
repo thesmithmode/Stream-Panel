@@ -4509,11 +4509,17 @@
     },
     "packages/core/src/analytics-history-background.ts": {
       "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "linesSourceSha": "b66a1739e68d0e9eced7544989da25e385f4099b",
+      "linesWorkflowRunId": 52608852262,
+      "linesArtifactIds": [
+        18181298249,
+        18181913597
+      ],
       "lines": {
         "total": 142,
-        "covered": 128,
+        "covered": 142,
         "skipped": 0,
-        "pct": 90.14
+        "pct": 100
       },
       "branches": {
         "total": 36,
@@ -4635,11 +4641,17 @@
     },
     "packages/core/src/analytics-history-prepare.ts": {
       "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "linesSourceSha": "b66a1739e68d0e9eced7544989da25e385f4099b",
+      "linesWorkflowRunId": 52608852262,
+      "linesArtifactIds": [
+        18181298249,
+        18181913597
+      ],
       "lines": {
         "total": 54,
-        "covered": 51,
+        "covered": 54,
         "skipped": 0,
-        "pct": 94.44
+        "pct": 100
       },
       "branches": {
         "total": 14,

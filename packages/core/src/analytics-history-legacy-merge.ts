@@ -1,7 +1,9 @@
+import type Database from 'better-sqlite3';
+import type { InsightAccumulator } from './insights.js';
 import { coreSessions } from './core-classification.js';
 import { unionSpans } from './analytics.js';
 import type { AnalyticsWorkspace } from './analytics-workspace.js';
-import type { Report, Person, Category, Hour, ClockBucket } from './analytics-history-presentation.js';
+import type { Report, Person, Session, Category, Hour, ClockBucket } from './analytics-history-presentation.js';
 const sumMoney = (target: Record<string, string>, input: Record<string, string>) => {
   for (const [currency, amount] of Object.entries(input))
     target[currency] = (BigInt(target[currency] ?? '0') + BigInt(amount)).toString();
@@ -186,4 +188,24 @@ export function mergeClockBuckets(report: Report, clockRows: Map<string, ClockBu
     row.airtimeMs += bucket.airtimeMs;
     row.personTimeMs += bucket.personTimeMs;
   }
+}
+
+export function addLegacyInsights(
+  statement: (sql: string) => Database.Statement,
+  insightBuilder: InsightAccumulator,
+  report: Report,
+  session: Session,
+) {
+  const start = report.activityWindows[0]?.from ?? session.started_at_ms,
+    end = report.activityWindows.at(-1)?.to ?? start;
+  const recording = statement('SELECT recording_started_at_ms AS start FROM sessions WHERE id=?').get(session.id) as {
+    start: number;
+  };
+  const gaps = statement(
+    "SELECT 1 FROM collection_gaps WHERE source IN('twitch','youtube') AND started_at_ms<? AND coalesce(ended_at_ms,?)>? LIMIT 1",
+  ).get(end, end, start);
+  const tips = statement(
+    "SELECT i.person_id AS personId,e.occurred_at_ms AS at FROM event_sessions es CROSS JOIN effective_events e ON e.id=es.event_id JOIN identities i ON i.id=e.identity_id WHERE es.session_id=? AND e.type='donation' AND e.occurred_at_ms>=? AND e.occurred_at_ms<?",
+  ).all(session.id, start, end) as { personId: string; at: number }[];
+  insightBuilder.add(report, recording.start <= start && !gaps, tips);
 }

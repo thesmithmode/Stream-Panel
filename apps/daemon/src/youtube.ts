@@ -1,4 +1,3 @@
-import { youtubeSubscriberCountInterval } from './subscriber-cadence.js';
 import { YouTubeMetadataCollector } from './youtube-metadata.js';
 import { recordYouTubeViewers } from './youtube-viewers.js';
 import { YouTubeBackgroundCollector } from './youtube-background.js';
@@ -52,8 +51,6 @@ export function youtubeNextQuotaReset(at: number) {
 }
 const terminalAuth = new Set(['YOUTUBE_REFRESH_REJECTED', 'YOUTUBE_CLIENT_REJECTED', 'YOUTUBE_AUTH_REQUIRED']);
 export { YOUTUBE_CHAT_PACE } from './youtube-chat.js';
-type BackgroundRead = 'subscriberCount' | 'subscribers' | 'publications' | 'archivedVideos';
-type Snapshots = Record<string, { data: unknown; updatedAt: number }>;
 export class YouTubeConnection implements ProviderConnection {
   status: { state: string; account: string; detail: string; lastSyncAt?: number; lastFollowersAt?: number } = {
     state: 'disconnected',
@@ -72,12 +69,10 @@ export class YouTubeConnection implements ProviderConnection {
   private retryReason = '';
   private rateFailures = 0;
   private failures = 0;
-  private initialCountChecked = false;
   private readonly broadcastDiscovery: YouTubeBroadcastDiscovery;
   private readonly chatCollector: YouTubeChatCollector;
   private readonly backgroundCollector: YouTubeBackgroundCollector;
   private readonly metadataCollector: YouTubeMetadataCollector;
-  private readonly backgroundAttempts = new Map<BackgroundRead, number>();
   constructor(
     private config: ConfigurationPort,
     private db: YoutubeStore,
@@ -92,15 +87,11 @@ export class YouTubeConnection implements ProviderConnection {
       (resource, params, tokens) => this.api(resource, params, tokens),
       (url, tokens) => this.authorizedJson(url, tokens),
       this.now,
-      this.backgroundAttempts,
-      () => {
-        this.initialCountChecked = true;
-      },
     );
     this.backgroundCollector = new YouTubeBackgroundCollector(
       this.db,
       (resource, params, tokens) => this.api(resource, params, tokens),
-      this.backgroundAttempts,
+      this.now,
       (at) => {
         this.status.lastFollowersAt = at;
       },
@@ -429,17 +420,9 @@ export class YouTubeConnection implements ProviderConnection {
     const live = await this.broadcastDiscovery.liveState(tokens, valid);
     if (!live || !valid()) return 300000;
     const { broadcasts, reused } = live;
-    const countInterval = youtubeSubscriberCountInterval(broadcasts.length > 0);
     if (!(await this.chatCollector.collectEndedChats(tokens, broadcasts, snapshots, valid))) return 300000;
-    // Legacy channel metadata is not a subscriber-history observation. Start the
-    // history with a fresh API value instead of waiting on the old metadata age.
-    if (
-      !channelSnapshot &&
-      this.now() - (this.backgroundAttempts.get('subscriberCount') ?? -Infinity) >= countInterval &&
-      ((previous.subscriberCountAt === null && !this.initialCountChecked) ||
-        this.now() - (snapshots.channel?.updatedAt ?? 0) >= countInterval)
-    ) {
-      const counted = await this.subscriberCount(tokens, snapshots, valid);
+    if (!channelSnapshot && this.metadataCollector.shouldReadSubscriberCount(previous, broadcasts.length > 0)) {
+      const counted = await this.metadataCollector.subscriberCount(tokens, snapshots, valid);
       if (counted === null) return 300000;
       channelSnapshot = counted;
     }
@@ -466,14 +449,8 @@ export class YouTubeConnection implements ProviderConnection {
     if (!(await this.metadataCollector.collectReport(tokens, snapshots, valid))) return 300000;
     await this.backgroundCollector.collectSubscribers(tokens, valid, this.now(), broadcasts.length > 0);
     if (!valid()) return 300000;
-    const { cursor, removed, archivedIds } = archive;
-    const checkedAt = Number(cursor.checkedAt);
-    const lastArchiveCheck = Math.max(
-      Number.isFinite(checkedAt) ? checkedAt : 0,
-      this.backgroundAttempts.get('archivedVideos') ?? 0,
-    );
-    if (archivedIds.length && (removed.length || this.now() - lastArchiveCheck >= 21600000))
-      await this.backgroundCollector.collectArchivedVideos(tokens, archivedIds, valid, this.now());
+    if (this.backgroundCollector.shouldReadArchivedVideos(archive))
+      await this.backgroundCollector.collectArchivedVideos(tokens, archive.archivedIds, valid, this.now());
     if (!valid()) return 300000;
     await this.metadataCollector.collectPublications(tokens, snapshots, channelSnapshot, valid, broadcasts.length > 0);
     if (!valid()) return 300000;
@@ -486,25 +463,6 @@ export class YouTubeConnection implements ProviderConnection {
     };
     // Confirm an absent broadcast promptly before entering the idle discovery cadence.
     return Math.min(interval, pendingEnd && !broadcasts.length ? 180000 : 3600000);
-  }
-  /** A fresh subscriber count merged into the saved channel; `undefined` after a recorded gap, `null` when the connection changed. */
-  private async subscriberCount(
-    tokens: Tokens,
-    snapshots: Snapshots,
-    valid: () => boolean,
-  ): Promise<Record<string, unknown> | undefined | null> {
-    this.initialCountChecked = true;
-    this.backgroundAttempts.set('subscriberCount', this.now());
-    try {
-      const response = await this.api('channels', { part: 'statistics', id: tokens.userId }, tokens);
-      if (!valid()) return null;
-      const own = (Array.isArray(response.items) ? response.items : []).find((item: any) => item.id === tokens.userId);
-      if (!own || !own.statistics) throw new Error('INVALID_CHANNEL_COUNT');
-      return { ...object(snapshots.channel?.data ?? {}), ...own };
-    } catch {
-      if (valid()) await this.db.call('gap', 'youtube', 'subscriber_count_unavailable', this.now(), this.now());
-    }
-    return undefined;
   }
   /** Supplementary chat never creates sessions, viewer samples or analytical reports. */
   private async collectChatOnly(
@@ -608,14 +566,14 @@ export class YouTubeConnection implements ProviderConnection {
     for (const controller of this.requests) controller.abort();
     await this.running;
     this.running = undefined;
-    this.initialCountChecked = false;
     this.retryUntil = 0;
     this.retryReason = '';
     this.rateFailures = 0;
     this.failures = 0;
     this.broadcastDiscovery.clear();
     this.chatCollector.clear();
-    this.backgroundAttempts.clear();
+    this.metadataCollector.clear();
+    this.backgroundCollector.clear();
     this.status = { state: 'disconnected', account: '', detail: '' };
   }
   /** True only when a connected, authorized client has neither a running poll nor its next poll timer. */

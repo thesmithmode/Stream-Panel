@@ -3,21 +3,59 @@ import type { StorePort } from './store-contract.js';
 import { object, string } from './provider-values.js';
 import type { LiveState } from './youtube-broadcasts.js';
 import { collectYouTubePublications, YOUTUBE_PUBLICATION_INTERVAL_MS } from './youtube-publications.js';
-import { youtubeOfflineBackgroundInterval } from './subscriber-cadence.js';
+import { youtubeOfflineBackgroundInterval, youtubeSubscriberCountInterval } from './subscriber-cadence.js';
 
 type Snapshots = Record<string, { data: unknown; updatedAt: number }>;
-type BackgroundRead = 'subscriberCount' | 'subscribers' | 'publications' | 'archivedVideos';
 type Api = (resource: string, params: Record<string, string>, tokens: Tokens) => Promise<Record<string, any>>;
 
 export class YouTubeMetadataCollector {
+  private initialCountChecked = false;
+  private lastCountAttempt = -Infinity;
+  private lastPublicationFailure = -Infinity;
+
   constructor(
     private readonly db: StorePort<'youtubeSnapshot' | 'youtubePublications' | 'gap'>,
     private readonly api: Api,
     private readonly authorizedJson: (url: string, tokens: Tokens) => Promise<Record<string, any>>,
     private readonly now: () => number,
-    private readonly backgroundAttempts: Map<BackgroundRead, number>,
-    private readonly markInitialCount: () => void,
   ) {}
+
+  clear() {
+    this.initialCountChecked = false;
+    this.lastCountAttempt = -Infinity;
+    this.lastPublicationFailure = -Infinity;
+  }
+
+  /** Legacy channel metadata alone does not establish a subscriber-history observation. */
+  shouldReadSubscriberCount(previous: { subscriberCountAt: number | null; snapshots: Snapshots }, live: boolean) {
+    const interval = youtubeSubscriberCountInterval(live);
+    return (
+      this.now() - this.lastCountAttempt >= interval &&
+      ((previous.subscriberCountAt === null && !this.initialCountChecked) ||
+        this.now() - (previous.snapshots.channel?.updatedAt ?? 0) >= interval)
+    );
+  }
+
+  /** A fresh subscriber count merged into the saved channel; `undefined` after a recorded gap, `null` when the connection changed. */
+  async subscriberCount(
+    tokens: Tokens,
+    snapshots: Snapshots,
+    valid: () => boolean,
+  ): Promise<Record<string, unknown> | undefined | null> {
+    this.initialCountChecked = true;
+    this.lastCountAttempt = this.now();
+    try {
+      const response = await this.api('channels', { part: 'statistics', id: tokens.userId }, tokens);
+      if (!valid()) return null;
+      const own = (Array.isArray(response.items) ? response.items : []).find((item: any) => item.id === tokens.userId);
+      if (!own || !own.statistics) throw new Error('INVALID_CHANNEL_COUNT');
+      return { ...object(snapshots.channel?.data ?? {}), ...own };
+    } catch {
+      if (valid()) await this.db.call('gap', 'youtube', 'subscriber_count_unavailable', this.now(), this.now());
+    }
+    return undefined;
+  }
+
   /** Full channel metadata, read again every six hours. `null`: the connection changed meanwhile. */
   async channelMetadata(
     tokens: Tokens,
@@ -81,7 +119,7 @@ export class YouTubeMetadataCollector {
   ): Promise<number | null> {
     const observedAt = this.now();
     if (channelSnapshot) {
-      this.markInitialCount();
+      this.initialCountChecked = true;
       await this.db.call('youtubeSnapshot', tokens.userId, 'channel', channelSnapshot, observedAt);
     }
     if (valid() && (refreshedMetadata || !snapshots['cursor:channelMetadata']))
@@ -135,7 +173,7 @@ export class YouTubeMetadataCollector {
         valid,
         channel: channelSnapshot ?? object(snapshots.channel?.data ?? {}),
         snapshots,
-        lastAttemptAt: this.backgroundAttempts.get('publications') ?? -Infinity,
+        lastAttemptAt: this.lastPublicationFailure,
         intervalMs: live ? YOUTUBE_PUBLICATION_INTERVAL_MS : youtubeOfflineBackgroundInterval,
         api: (resource, params) => this.api(resource, params, tokens),
         types: (params) =>
@@ -147,7 +185,7 @@ export class YouTubeMetadataCollector {
         cursor: (key, data) => this.db.call('youtubeSnapshot', tokens.userId, key, data, this.now()),
       });
     } catch {
-      this.backgroundAttempts.set('publications', this.now());
+      this.lastPublicationFailure = this.now();
       if (valid()) await this.db.call('gap', 'youtube', 'publications_unavailable', this.now(), this.now());
     }
   }
