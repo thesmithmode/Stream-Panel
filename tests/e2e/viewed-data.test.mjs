@@ -6,6 +6,28 @@ import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { refreshData } from '../helpers/navigation.mjs';
 
+test('slow snapshot storage does not block authenticated history from loading', { timeout: 30000 }, async () => {
+  const app = await application();
+  let browser;
+  try {
+    await seed(app);
+    browser = await launchBrowser();
+    const page = await browser.newPage();
+    await page.addInitScript(() => {
+      const open = indexedDB.open.bind(indexedDB);
+      indexedDB.open = (name, version) => (name === 'stream-panel-viewed-data' ? {} : open(name, version));
+    });
+    const url = new URL(app.bootstrap());
+    url.searchParams.set('view', 'sessions');
+    await goto(page, url.href);
+    await page.locator('.stream-card').first().waitFor({ timeout: 10000 });
+    await saveCoverage(page);
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+});
+
 test(
   'a reopened panel restores viewed data after session validation and updates it in the background',
   { timeout: 60000 },

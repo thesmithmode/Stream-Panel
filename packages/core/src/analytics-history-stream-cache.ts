@@ -23,7 +23,8 @@ export class AnalyticsHistoryStreamCache {
   key(options: AnalyticsOptions, session: Session): string {
     const fields = {
       ...((options.regularThresholdPercent ?? 80) !== 80 ? { threshold: options.regularThresholdPercent } : {}),
-      format: 14, // Affected local-time buckets must not be served from old stream reports/folds.
+      // Only reports including bots need new partial-minute totals.
+      format: options.excludedLogins === false ? 15 : 14,
       ...(options.membershipOnly ? { membershipOnly: true } : {}),
       members: session.members ?? null,
       from: Math.max(options.fromMs, session.started_at_ms),

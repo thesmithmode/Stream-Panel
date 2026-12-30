@@ -1,3 +1,4 @@
+import { overviewMessageSchema } from './overview-message-schema.js';
 import { serviceAccountsSchema } from './service-accounts.js';
 import { botExclusionSet } from './bots.js';
 import { personBotSchema } from './person-bots.js';
@@ -694,5 +695,6 @@ export const schemaMigrations = [
   scopedCacheRevisionSchema,
   donorBindingRevisionSchema,
   publicationSourceSchema,
+  overviewMessageSchema,
 ] as const;
 export const CURRENT_SCHEMA_VERSION = schemaMigrations.length;

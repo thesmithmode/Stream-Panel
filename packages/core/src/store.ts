@@ -94,7 +94,7 @@ export class StreamStore {
         ...this.streams.sessions(id, 0, 1, bots)[0],
         ...this.history.recordMetrics(id, includeBots ? false : (JSON.parse(bots) as string[])),
       }));
-      this.overview = new ChannelOverview(this.reads, this.queries, records, (...args) => this.summary(...args));
+      this.overview = new ChannelOverview(this.reads, this.queries, records);
       this.reports = new StreamReports(this.reads, this.groups, this.streams, this.queries, this.history, this.bots);
       // Person = link umbrella. Collapse historical per-tip DA identity dupes.
       this.db

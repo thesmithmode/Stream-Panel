@@ -1,6 +1,5 @@
 import type Database from 'better-sqlite3';
-import { createHash } from 'node:crypto';
-import { AnalyticsReportCache } from './analytics-report-cache.js';
+import { OverviewActivity } from './overview-activity.js';
 import type { AudienceQueries } from './audience-queries.js';
 import type { ChannelRecords } from './channel-records.js';
 import { DonationFx } from './donation-fx.js';
@@ -8,19 +7,21 @@ import { donationTotals, maximumDonation } from './donation-statistics.js';
 import { windowsFromLinks } from './session-windows.js';
 
 export class ChannelOverview {
-  private readonly overviewActivity: AnalyticsReportCache<{ messages: number; attendees: number }>;
+  private readonly overviewActivity: OverviewActivity;
 
   constructor(
     private readonly reads: Database.Database,
-    private readonly queries: Pick<AudienceQueries, 'botJson' | 'notBotClause'>,
+    private readonly queries: Pick<AudienceQueries, 'botJson'>,
     private readonly records: Pick<ChannelRecords, 'read'>,
-    private readonly summary: AudienceQueries['summary'],
   ) {
-    this.overviewActivity = new AnalyticsReportCache(reads);
+    this.overviewActivity = new OverviewActivity(reads);
   }
 
   donationPeriodTotals(excludedBotLogins: readonly string[] | false = []) {
-    const excluded = this.queries.botJson(excludedBotLogins);
+    return this.totals(this.queries.botJson(excludedBotLogins));
+  }
+
+  private totals(excluded: string) {
     const now = Date.now();
     return {
       totals30: donationTotals(this.reads, now - 30 * 86400000, now, excluded),
@@ -35,31 +36,7 @@ export class ChannelOverview {
       )
       .all() as { id: string; start: number; end: number | null }[];
     const excluded = this.queries.botJson(excludedBotLogins);
-    const revision = this.reads.prepare("SELECT revision FROM ui_revisions WHERE domain='overviewAttendance'").get();
-    const scope = createHash('sha256')
-        .update('overview-attendance-v2:' + excluded)
-        .digest('hex'),
-      key = createHash('sha256')
-        .update(JSON.stringify([scope, revision]))
-        .digest('hex');
-    let activity = this.overviewActivity.get(key);
-    if (!activity) {
-      const summary = this.summary(undefined, excludedBotLogins);
-      const attendees = (
-        this.reads
-          .prepare(
-            `SELECT count(*) AS n FROM (
-        SELECT i.person_id FROM presence_members m JOIN presence_polls p ON p.id=m.poll_id JOIN identities i ON i.id=m.identity_id WHERE p.status='complete' AND ${this.queries.notBotClause('i')} AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=p.session_id)
-        UNION SELECT value FROM json_each(?)
-      )`,
-          )
-          .get(excluded, JSON.stringify((summary.participants as { personId: string }[]).map((p) => p.personId))) as {
-          n: number;
-        }
-      ).n;
-      activity = { messages: Number(summary.messages), attendees };
-      this.overviewActivity.save(key, scope, activity);
-    }
+    const activity = this.overviewActivity.read(excluded);
     const donations = (
       this.reads
         .prepare(
@@ -79,7 +56,7 @@ export class ChannelOverview {
       windowsBySession.set(link.session_id, list);
     }
     return {
-      ...this.donationPeriodTotals(excludedBotLogins),
+      ...this.totals(excluded),
       maximumDonation: maximumDonation(this.reads, excluded),
       pendingExchangeDonations: new DonationFx(this.reads).pendingCount(excluded),
       records: this.records.read(excluded, excludedBotLogins === false),

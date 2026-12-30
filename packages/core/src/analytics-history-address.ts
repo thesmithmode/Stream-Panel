@@ -49,7 +49,7 @@ function fingerprintFor(
   return createHash('sha256')
     .update(
       JSON.stringify([
-        10, // Completed/historical replies include the clock and insight results.
+        11, // Completed/historical replies include the clock and insight results.
         historical,
         Object.fromEntries(
           Object.entries({ ...canonical, toMs: live ? 'live' : canonical.toMs }).sort(([a], [b]) => a.localeCompare(b)),

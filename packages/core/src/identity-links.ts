@@ -344,11 +344,13 @@ export class IdentityLinks {
   }
 
   reconcileNicknameLinks(onlyKey?: string): void {
+    const filter = onlyKey === undefined ? '' : ' AND match_key=?';
     const donors = this.db
       .prepare(
-        "SELECT DISTINCT person_id,match_key FROM identities WHERE source='donationalerts' AND match_key!='' AND external_id!='anonymous:donor' AND account_id NOT LIKE 'manual:%' AND account_id NOT LIKE 'correction:%' AND (? IS NULL OR match_key=?)",
+        "SELECT DISTINCT person_id,match_key FROM identities WHERE source='donationalerts' AND match_key!='' AND external_id!='anonymous:donor' AND account_id NOT LIKE 'manual:%' AND account_id NOT LIKE 'correction:%'" +
+          filter,
       )
-      .all(onlyKey ?? null, onlyKey ?? null) as { person_id: string; match_key: string }[];
+      .all(...(onlyKey === undefined ? [] : [onlyKey])) as { person_id: string; match_key: string }[];
     for (const donor of donors) {
       if (this.db.prepare('SELECT 1 FROM donor_bindings WHERE name_key=?').get(donor.match_key)) continue;
       const protectedGroup = this.db

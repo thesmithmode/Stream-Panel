@@ -15,10 +15,16 @@ test('clock wire round-trips precise minute, missing values, zeros, bots and exa
       knownViewerTotal: 0,
       knownViewerDuration: 60000,
       partialViewerDuration: 0,
+      partialBotViewerTotal: 7,
     },
   ];
   const packed = packClockActivity(rows);
   assert.deepEqual(unpackClockActivity(JSON.parse(JSON.stringify(packed))), rows);
   assert.deepEqual(unpackClockActivity(packClockActivity([])), []);
   assert.ok(JSON.stringify(packed).length < JSON.stringify(rows).length);
+  const legacy = JSON.parse(JSON.stringify(packed)).map((row: unknown[]) => row.slice(0, 9));
+  assert.deepEqual(
+    unpackClockActivity(legacy),
+    rows.map(({ partialBotViewerTotal, ...row }) => row),
+  );
 });

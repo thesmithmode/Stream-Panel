@@ -847,9 +847,9 @@
         if (!alive) return;
         if (profile === authProfile) {
           status = auth;
-          const restoring = epoch;
-          await restoreViewedScreen(() => alive);
-          if (!alive || restoring !== epoch || authorization !== getAuthorizationRevision()) return;
+          void restoreViewedScreen(
+            () => alive && authorization === getAuthorizationRevision() && lastSuccessfulRefresh === null,
+          ).catch(() => {});
           authorized = true;
           loading = false;
         }

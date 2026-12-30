@@ -170,6 +170,29 @@ test('partial display pools only known minutes with a lower-bound marker and pre
   assert.equal(JSON.stringify([partial, full]), before);
 });
 
+test('bot viewer averages use the same partial-sample policy as viewer averages after merging', () => {
+  const full = clockActivity(
+    [{ at: base, viewers: 10, botViewers: 2 }],
+    [{ from: base, to: base + minute }],
+    'Europe/Moscow',
+  );
+  const partial = clockActivity(
+    [{ at: base, viewers: 5, botViewers: 2, viewersPartial: true }],
+    [{ from: base, to: base + minute }],
+    'Europe/Moscow',
+  );
+  for (const rows of [
+    [...full, ...partial],
+    mergeClockActivity([...full, ...partial]),
+    mergeClockActivity([...partial, ...full]),
+  ]) {
+    assert.equal(clockActivitySeries(rows, 'viewers', 60)[10]!.botValue, 2);
+    assert.equal(clockActivitySeries(rows, 'viewers', 60, 'all', true)[10]!.botValue, 2);
+    assert.equal(clockActivitySeries(rows, 'watchHours', 60)[10]!.botValue, 2 / 60);
+    assert.equal(clockActivitySeries(rows, 'watchHours', 60, 'all', true)[10]!.botValue, 4 / 60);
+  }
+});
+
 test('stream clock, hour drilldown and a real viewer profile agree through a mid-hour offset change', () => {
   const store = new StreamStore(':memory:');
   try {

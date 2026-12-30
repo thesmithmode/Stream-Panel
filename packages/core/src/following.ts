@@ -74,9 +74,9 @@ export function personFollowing(db: Database.Database, person: string, session: 
     let latest = state(polls[0], i.externalId, i.source);
     const follow = db
       .prepare(
-        `SELECT e.occurred_at_ms AS at,e.received_at_ms AS received FROM effective_events e JOIN identities i ON i.id=e.identity_id WHERE i.person_id=? AND e.source=? AND e.account_id=? AND e.type='follow' ORDER BY e.occurred_at_ms DESC LIMIT 1`,
+        `SELECT e.occurred_at_ms AS at,e.received_at_ms AS received FROM effective_events e JOIN identities i ON i.id=e.identity_id WHERE i.person_id=? AND i.external_id=? AND e.source=? AND e.account_id=? AND e.type='follow' ORDER BY e.occurred_at_ms DESC LIMIT 1`,
       )
-      .get(person, i.source, i.account) as { at: number; received: number } | undefined;
+      .get(person, i.externalId, i.source, i.account) as { at: number; received: number } | undefined;
     if (follow && follow.received > (latest.checkedAtMs ?? -1))
       latest = { status: true, checkedAtMs: follow.received, followedAtMs: follow.at };
     const knownDate = db
@@ -113,9 +113,9 @@ export function personFollowing(db: Database.Database, person: string, session: 
       historic = { status: true, checkedAtMs: followedDuringStreamMs, followedAtMs: followedDuringStreamMs };
     const liveFollows = db
       .prepare(
-        `SELECT e.received_at_ms AS at,e.occurred_at_ms AS followedAtMs FROM effective_events e JOIN identities identity ON identity.id=e.identity_id WHERE identity.person_id=? AND e.source=? AND e.account_id=? AND e.type='follow' ORDER BY e.received_at_ms`,
+        `SELECT e.received_at_ms AS at,e.occurred_at_ms AS followedAtMs FROM effective_events e JOIN identities identity ON identity.id=e.identity_id WHERE identity.person_id=? AND identity.external_id=? AND e.source=? AND e.account_id=? AND e.type='follow' ORDER BY e.received_at_ms`,
       )
-      .all(person, i.source, i.account) as { at: number; followedAtMs: number | null }[];
+      .all(person, i.externalId, i.source, i.account) as { at: number; followedAtMs: number | null }[];
     const changes = db
       .prepare(
         `WITH snapshots AS MATERIALIZED (

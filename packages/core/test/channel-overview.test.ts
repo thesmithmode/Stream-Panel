@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { OverviewActivity, overviewActivityQuery } from '../src/overview-activity.js';
+import { overviewMessageSchema } from '../src/overview-message-schema.js';
 import { StreamStore } from '../src/store.js';
 test('all-history overview has compact real totals and excludes breaks, deleted streams and bot participants', () => {
   const s = new StreamStore(':memory:');
@@ -27,11 +29,14 @@ test('all-history overview has compact real totals and excludes breaks, deleted 
       userNames: { bot: 'jeetbot' },
     });
     s.endSession(id, at + 3600000);
+    const compact = s.summary(id, [], false);
+    s.summary = () => {
+      throw Error('Opening overview must not build the detailed audience report');
+    };
     const data = s.channelOverview();
     assert.equal(data.streams, 1);
     assert.equal(data.durationMinutes, 60);
     assert.equal(data.messages, 1);
-    const compact = s.summary(id, [], false);
     assert.equal(compact.messages, 1);
     assert.equal('chattersOverTime' in compact, false);
     assert.equal(data.attendees, 2);
@@ -162,7 +167,7 @@ test('overview counts a repeated chatter and linked YouTube account once, while 
   }
 });
 
-test('late donations, notes and followers reuse the durable overview activity snapshot', () => {
+test('late donations, notes and followers reuse the durable overview activity snapshot', (t) => {
   const s = new StreamStore(':memory:');
   try {
     const at = Date.now() - 3600000,
@@ -171,9 +176,9 @@ test('late donations, notes and followers reuse the durable overview activity sn
     s.endSession(id, at + 60000);
     const person = String(s.createPerson('Donor').id),
       before = s.channelOverview();
-    (s as any).summary = () => {
+    t.mock.method(OverviewActivity.prototype, 'compute', () => {
       throw Error('Historical activity was reread');
-    };
+    });
     s.createPersonNote(person, 'note', at);
     s.followingSnapshot('twitch', 'owner', [], true, at);
     s.createDonation(
@@ -197,28 +202,110 @@ test('late donations, notes and followers reuse the durable overview activity sn
   }
 });
 
-test('online-only updates reuse overview attendance while real presence changes invalidate it', () => {
+test('online-only updates reuse overview attendance while real presence changes invalidate it', (t) => {
   const s = new StreamStore(':memory:');
   try {
     const at = Date.now() - 3600000,
       id = s.startSession('owner', 'overview-cache', at, 'platform', at);
     s.streamSample(id, at, 'g', 'Game', '', 3);
-    let reads = 0;
-    const original = s.summary.bind(s);
-    s.summary = (...args: Parameters<typeof s.summary>) => {
-      reads++;
-      return original(...args);
-    };
+    const reads = t.mock.method(OverviewActivity.prototype, 'compute');
     const first = s.channelOverview();
-    assert.equal(reads, 1);
+    assert.equal(reads.mock.callCount(), 1);
     s.streamSample(id, at, 'g', 'Game', '', 9);
     const next = s.channelOverview();
-    assert.equal(reads, 1);
+    assert.equal(reads.mock.callCount(), 1);
     assert.equal(next.attendees, first.attendees);
     assert.equal(next.records.peakOnline?.value, 8);
     s.recordPoll(id, 'owner', { startedAtMs: at, completedAtMs: at + 60000, status: 'complete', userIds: ['viewer'] });
     assert.equal(s.channelOverview().attendees, 1);
-    assert.equal(reads, 2);
+    assert.equal(reads.mock.callCount(), 2);
+  } finally {
+    s.close();
+  }
+});
+
+test('overview looks up presence by identity without scanning the membership history', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const plan = s['db'].prepare('EXPLAIN QUERY PLAN ' + overviewActivityQuery).all('[]', '[]', '[]') as {
+      detail: string;
+    }[];
+    assert.ok(
+      plan.some(({ detail }) => /SEARCH m .*identity_key=\?/.test(detail)),
+      JSON.stringify(plan),
+    );
+    assert.ok(!plan.some(({ detail }) => /^SCAN m\b/.test(detail)), JSON.stringify(plan));
+  } finally {
+    s.close();
+  }
+});
+
+test('overview follows YouTube moderation and channel role changes', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const message = {
+      id: 'm1',
+      snippet: { type: 'textMessageEvent', publishedAt: new Date().toISOString() },
+      authorDetails: { channelId: 'yt-viewer', displayName: 'Viewer' },
+    };
+    s.youtubeMessages('yt', 'chat', [message, message, { ...message, id: 'm2' }]);
+    const counts = () => {
+      const { messages, attendees } = s.channelOverview();
+      return [messages, attendees];
+    };
+    const revision = () => s['db'].prepare("SELECT revision FROM ui_revisions WHERE domain='analyticsActivity'").get();
+    const before = revision();
+    assert.deepEqual(counts(), [2, 1]);
+    s.youtubeSnapshot('yt', 'collectionRole', 'secondary');
+    const secondary = revision();
+    assert.notDeepEqual(secondary, before);
+    s.youtubeSnapshot('yt', 'collectionRole', 'secondary');
+    assert.deepEqual(revision(), secondary);
+    assert.deepEqual(counts(), [0, 0]);
+    s.youtubeSnapshot('yt', 'collectionRole', 'primary');
+    assert.notDeepEqual(revision(), secondary);
+    assert.deepEqual(counts(), [2, 1]);
+    s.youtubeSnapshot('yt', 'collectionRole', 'secondary');
+    assert.deepEqual(counts(), [0, 0]);
+    s['db'].prepare("DELETE FROM youtube_snapshots WHERE key='collectionRole'").run();
+    assert.deepEqual(counts(), [2, 1]);
+    s['db'].prepare("UPDATE youtube_messages SET payload_json='{}' WHERE id='m2'").run();
+    assert.deepEqual(counts(), [1, 1]);
+    s['db'].prepare("DELETE FROM youtube_messages WHERE id='m1'").run();
+    assert.deepEqual(counts(), [0, 0]);
+  } finally {
+    s.close();
+  }
+});
+
+test('overview backfills local messages and keeps counts correct through edits and deletes', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const at = Date.now();
+    for (const originChannelId of ['owner', 'other'])
+      s.ingest({
+        source: 'twitch',
+        accountId: 'owner',
+        externalId: originChannelId,
+        type: 'chat.message',
+        actor: { externalId: 'viewer', displayName: 'Viewer' },
+        occurredAtMs: at,
+        receivedAtMs: at,
+        sourceTime: null,
+        timeQuality: 'provider',
+        transport: 'eventsub',
+        payload: { originChannelId },
+      });
+    const db = s['db'];
+    db.exec('DELETE FROM overview_message_counts');
+    db.exec(overviewMessageSchema);
+    assert.equal(s.channelOverview().messages, 1);
+    db.prepare("UPDATE events SET payload_json='{}' WHERE external_id='other'").run();
+    assert.equal(s.channelOverview().messages, 2);
+    db.prepare("DELETE FROM events WHERE type='chat.message'").run();
+    const after = s.channelOverview();
+    assert.equal(after.messages, 0);
+    assert.equal(after.attendees, 0);
   } finally {
     s.close();
   }

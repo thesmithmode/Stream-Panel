@@ -15,11 +15,17 @@ interface IdentityRow {
 type IngestResult = { inserted: boolean; identityId: string | null; personId: string | null };
 type Actor = NonNullable<EventInput['actor']>;
 
-export const priorModerationQuery = `SELECT 1 FROM events WHERE source='twitch' AND account_id=?
-        AND type IN ('chat.message_delete','chat.clear','chat.clear_user_messages') AND (
-          (type='chat.message_delete' AND json_extract(payload_json,'$.targetMessageId')=?) OR
-          (occurred_at_ms>=? AND (type='chat.clear' OR
-          (type='chat.clear_user_messages' AND json_extract(payload_json,'$.targetUserId')=?)))) LIMIT 1`;
+export const priorModerationQuery = `SELECT 1 FROM events m WHERE m.source='twitch' AND m.account_id=?
+        AND m.type IN ('chat.message_delete','chat.clear','chat.clear_user_messages') AND (
+          (m.type='chat.message_delete' AND json_extract(m.payload_json,'$.targetMessageId')=?) OR
+          (coalesce(m.occurred_at_ms,m.received_at_ms)>=? AND ?>=coalesce(
+            (SELECT s.started_at_ms FROM sessions s WHERE s.account_id=m.account_id
+             AND s.started_at_ms<=coalesce(m.occurred_at_ms,m.received_at_ms)
+             AND (s.ended_at_ms IS NULL OR s.ended_at_ms>coalesce(m.occurred_at_ms,m.received_at_ms))
+             ORDER BY s.started_at_ms DESC LIMIT 1),
+            max(0,coalesce(m.occurred_at_ms,m.received_at_ms)-21600000)) AND
+          (m.type='chat.clear' OR
+          (m.type='chat.clear_user_messages' AND json_extract(m.payload_json,'$.targetUserId')=?)))) LIMIT 1`;
 
 /** Validates and atomically records deduplicated facts; collaborators share this connection. */
 export class EventIngestion {
@@ -335,7 +341,7 @@ export class EventIngestion {
     if (event.source === 'twitch' && event.type === 'chat.message') {
       const deletion = this.db
         .prepare(priorModerationQuery)
-        .get(event.accountId, event.externalId, event.occurredAtMs, event.actor?.externalId ?? '');
+        .get(event.accountId, event.externalId, event.occurredAtMs, event.occurredAtMs, event.actor?.externalId ?? '');
       if (deletion)
         this.db
           .prepare("UPDATE events SET payload_json=json_set(payload_json,'$.redacted',1) WHERE id=?")

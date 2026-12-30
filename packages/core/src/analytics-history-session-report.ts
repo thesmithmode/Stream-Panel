@@ -52,7 +52,7 @@ export function sessionReport(context: Context, options: AnalyticsOptions, cache
     'regularThresholdPercent',
   ] as const;
   const scope =
-    'session-v5:' +
+    (canonical.excludedLogins === false ? 'session-v6:' : 'session-v5:') +
     createHash('sha256')
       .update(JSON.stringify(factualKeys.map((key) => [key, canonical[key] ?? null])))
       .digest('hex');

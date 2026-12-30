@@ -1,8 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
 import { StreamStore } from '../src/store.js';
 import { eventKey, daDonorExternalId } from '../src/domain.js';
+import { IdentityLinks } from '../src/identity-links.js';
+import { schemaV1, schemaV3 } from '../src/schema.js';
 const at = Date.UTC(2026, 9, 11, 12);
+test('keyed nickname reconciliation uses an equality lookup on the match key index', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(schemaV1 + schemaV3);
+    let query = '';
+    const observed = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            query = sql;
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    new IdentityLinks(observed, () => 0).reconcileNicknameLinks('viewer');
+    const bindings = Array.from({ length: (query.match(/\?/g) ?? []).length }, () => 'viewer');
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + query).all(...bindings) as { detail: string }[];
+    assert.ok(
+      plan.some((row) => /SEARCH identities USING INDEX identities_match \(match_key=\?\)/.test(row.detail)),
+      JSON.stringify(plan),
+    );
+  } finally {
+    db.close();
+  }
+});
 const tip = (id: string, name = 'Chekist007') => ({
   source: 'donationalerts' as const,
   accountId: 'da',
