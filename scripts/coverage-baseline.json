@@ -5184,6 +5184,52 @@
         "skipped": 0,
         "pct": 100
       }
+    },
+    "packages/core/src/overview-activity.ts": {
+      "sourceSha": "635aa2967e0ceb08fed678ade43e8a7783dd33b6",
+      "workflowRunId": 52643618296,
+      "artifactIds": [18196976039, 18196178759, 18196671082],
+      "lines": {
+        "total": 57,
+        "covered": 57,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/overview-message-schema.ts": {
+      "sourceSha": "635aa2967e0ceb08fed678ade43e8a7783dd33b6",
+      "workflowRunId": 52643618296,
+      "artifactIds": [18196976039, 18196178759, 18196671082],
+      "lines": {
+        "total": 41,
+        "covered": 41,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
     }
   }
 }

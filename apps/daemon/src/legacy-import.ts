@@ -14,6 +14,18 @@ const auxiliary = [
     [...schema.matchAll(/CREATE (VIEW|TRIGGER) (?:IF NOT EXISTS )?(\w+)/g)].map((m) => ({ type: m[1]!, name: m[2]! })),
   ),
 ];
+const derivedDataTriggers = [
+  'presence_poll_keys_insert',
+  'presence_identity_keys_insert',
+  'presence_poll_keys_delete',
+  'presence_identity_keys_delete',
+  'count_events_insert',
+  'count_events_update',
+  'count_events_delete',
+  'count_youtube_messages_insert',
+  'count_youtube_messages_update',
+  'count_youtube_messages_delete',
+].map((name) => 'p_ruslan_' + name);
 async function exists(path: string) {
   try {
     await access(path);
@@ -75,17 +87,11 @@ export async function migrateLegacy(source: string, destination: string) {
         ),
       );
       const actualTables = allTables.filter((name) => existing.has(name));
-      const keyTriggers = [
-        'presence_poll_keys_insert',
-        'presence_identity_keys_insert',
-        'presence_poll_keys_delete',
-        'presence_identity_keys_delete',
-      ].map((name) => 'p_ruslan_' + name);
       const recreate = db
         .prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name IN(SELECT value FROM json_each(?))")
-        .all(JSON.stringify(keyTriggers)) as { name: string; sql: string }[];
+        .all(JSON.stringify(derivedDataTriggers)) as { name: string; sql: string }[];
       db.transaction(() => {
-        // Copy permanent keys verbatim, without allocating replacements during fact import.
+        // Copy permanent keys and message counts verbatim, without deriving duplicates during fact import.
         for (const trigger of recreate) db.exec(`DROP TRIGGER "${trigger.name}"`);
         for (const object of auxiliary) db.exec(`DROP ${object.type} IF EXISTS "${object.name}"`);
         // The shared account-group queue is refilled by the profile's identity triggers while importing.

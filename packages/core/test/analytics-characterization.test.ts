@@ -28,6 +28,43 @@ const stable = (value: unknown) =>
   );
 const hash = (value: unknown) => createHash('sha256').update(stable(value)).digest('hex');
 
+// Unlike the frozen ingestion facts, the overview is derived. Check every row
+// against the original messages independently of the migration and its triggers.
+function checkOverviewCounts(db: Database.Database) {
+  const expected = db
+    .prepare(
+      `SELECT 'twitch' AS platform, account_id, coalesce(identity_id,'') AS actor, count(*) AS n
+         FROM events WHERE type='chat.message'
+           AND coalesce(json_extract(payload_json,'$.originChannelId'),account_id)=account_id
+         GROUP BY account_id, coalesce(identity_id,'')
+       UNION ALL
+       SELECT 'youtube', account_id, author_id, count(*) FROM youtube_messages
+         WHERE json_extract(payload_json,'$.snippet.type') IN ('textMessageEvent','superChatEvent','superStickerEvent')
+         GROUP BY account_id, author_id
+       ORDER BY 1,2,3`,
+    )
+    .all();
+  assert.deepEqual(
+    db.prepare('SELECT * FROM overview_message_counts ORDER BY platform,account_id,actor').all(),
+    expected,
+  );
+}
+
+function checkCharacterization(results: Record<string, string>) {
+  if (process.env.STREAM_PANEL_WRITE_CHARACTERIZATION) {
+    writeFileSync(golden, JSON.stringify(results, null, 1) + '\n');
+    return;
+  }
+  const expected = JSON.parse(readFileSync(golden, 'utf8')) as Record<string, string>;
+  assert.deepEqual(Object.keys(results), Object.keys(expected), 'the characterized cases changed');
+  const changed = Object.keys(expected).filter((label) => results[label] !== expected[label]);
+  assert.deepEqual(
+    changed.map((label) => ({ label, expected: expected[label], actual: results[label] })),
+    [],
+    'analytics output changed',
+  );
+}
+
 test('analytics, insights and ingestion outputs match the recorded characterization', () => {
   const crypto = createRequire(import.meta.url)('node:crypto') as { randomUUID: () => string };
   const realUuid = crypto.randomUUID,
@@ -188,10 +225,11 @@ test('analytics, insights and ingestion outputs match the recorded characterizat
         return [...merged.find()];
       });
     }
+    checkOverviewCounts(reads);
     // Ingestion: every stored fact, in insertion order.
     for (const { name } of reads
       .prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'analytics_%' ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'analytics_%' AND name<>'overview_message_counts' ORDER BY name",
       )
       .all() as { name: string }[]) {
       // Every column orders the rows, so the dump does not depend on rowids or on the query plan.
@@ -202,13 +240,7 @@ test('analytics, insights and ingestion outputs match the recorded characterizat
         .join(',');
       run(`table ${name}`, () => reads.prepare(`SELECT * FROM "${name}" ORDER BY ${columns}`).all());
     }
-    if (process.env.STREAM_PANEL_WRITE_CHARACTERIZATION) {
-      writeFileSync(golden, JSON.stringify(results, null, 1) + '\n');
-      return;
-    }
-    const expected = JSON.parse(readFileSync(golden, 'utf8')) as Record<string, string>;
-    assert.deepEqual(Object.keys(results), Object.keys(expected), 'the characterized cases changed');
-    for (const label of Object.keys(expected)) assert.equal(results[label], expected[label], label);
+    checkCharacterization(results);
   } finally {
     store.close();
     crypto.randomUUID = realUuid;

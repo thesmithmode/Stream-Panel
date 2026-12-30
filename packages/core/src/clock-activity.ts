@@ -95,30 +95,21 @@ export function clockActivity(
   }
   return [...rows.values()];
 }
+function mergeViewerExposure(prior: ClockActivity, row: ClockActivity) {
+  prior.knownViewerTotal =
+    (prior.knownViewerTotal ?? prior.totals[0] ?? 0) + (row.knownViewerTotal ?? row.totals[0] ?? 0);
+  prior.knownViewerDuration =
+    (prior.knownViewerDuration ?? prior.durations[0] ?? 0) + (row.knownViewerDuration ?? row.durations[0] ?? 0);
+  prior.partialViewerDuration = (prior.partialViewerDuration ?? 0) + (row.partialViewerDuration ?? 0);
+  if (row.partialBotViewerTotal !== undefined)
+    prior.partialBotViewerTotal = (prior.partialBotViewerTotal ?? 0) + row.partialBotViewerTotal;
+}
 export function mergeClockActivity(rows: ClockActivity[], merged = new Map<string, ClockActivity>()): ClockActivity[] {
   for (const row of rows) {
     const key = `${row.day}:${row.minute}`,
       prior = merged.get(key);
     if (prior) {
-      for (const field of [
-        'knownViewerTotal',
-        'knownViewerDuration',
-        'partialViewerDuration',
-        'partialBotViewerTotal',
-      ] as const)
-        prior[field] =
-          (prior[field] ??
-            (field === 'knownViewerTotal'
-              ? (prior.totals[0] ?? 0)
-              : field === 'knownViewerDuration'
-                ? (prior.durations[0] ?? 0)
-                : 0)) +
-          (row[field] ??
-            (field === 'knownViewerTotal'
-              ? (row.totals[0] ?? 0)
-              : field === 'knownViewerDuration'
-                ? (row.durations[0] ?? 0)
-                : 0));
+      mergeViewerExposure(prior, row);
       row.totals.forEach((n, i) => (prior.totals[i] = (prior.totals[i] ?? 0) + n));
       prior.botTotals ??= Array(clockMetrics.length).fill(0);
       row.botTotals?.forEach((n, i) => (prior.botTotals![i] = (prior.botTotals![i] ?? 0) + n));
@@ -237,18 +228,21 @@ export type PackedClockActivity = [
   (number | null)?,
 ];
 export function packClockActivity(rows: ClockActivity[]): PackedClockActivity[] {
-  return rows.map((row) => [
-    row.day,
-    row.minute,
-    row.totals,
-    row.durations,
-    row.botTotals ?? null,
-    row.donationAmounts ?? null,
-    row.knownViewerTotal ?? null,
-    row.knownViewerDuration ?? null,
-    row.partialViewerDuration ?? null,
-    row.partialBotViewerTotal ?? null,
-  ]);
+  return rows.map((row) => {
+    const packed: PackedClockActivity = [
+      row.day,
+      row.minute,
+      row.totals,
+      row.durations,
+      row.botTotals ?? null,
+      row.donationAmounts ?? null,
+      row.knownViewerTotal ?? null,
+      row.knownViewerDuration ?? null,
+      row.partialViewerDuration ?? null,
+    ];
+    if (row.partialBotViewerTotal != null) packed[9] = row.partialBotViewerTotal;
+    return packed;
+  });
 }
 export function unpackClockActivity(rows: PackedClockActivity[]): ClockActivity[] {
   return rows.map(
