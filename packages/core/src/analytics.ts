@@ -647,7 +647,7 @@ function applyBotPresence({
   selection,
   frame,
   activity,
-}: AnalyticsContext) {
+}: Pick<AnalyticsContext, 'options' | 'scope' | 'layout' | 'selection' | 'frame' | 'activity'>) {
   const botPresence = new Map<string, Map<number, Set<string>>>();
   for (const row of activity) {
     if (!botPeople.has(row.person)) continue;
@@ -854,7 +854,10 @@ function collectYoutubeChat(
   }
 }
 /** Materializes the selected recording interval, including empty samples and gaps; returns elapsed minutes per minute. */
-function materializeSelection({ selection, frame }: AnalyticsContext): Map<number, number> {
+function materializeSelection({
+  selection,
+  frame,
+}: Pick<AnalyticsContext, 'selection' | 'frame'>): Map<number, number> {
   const elapsedMinutes = new Map<number, number>();
   for (const segment of selection.segments)
     for (let at = Math.floor(segment.from / 60000) * 60000; at < segment.to; at += 60000) {
@@ -1115,7 +1118,7 @@ function applyViewerSamples({
   layout: { samples, platformsBySession },
   selection,
   frame,
-}: AnalyticsContext) {
+}: Pick<AnalyticsContext, 'scope' | 'layout' | 'selection' | 'frame'>) {
   for (const sample of samples)
     if (selection.contains(sample.session_id, sample.observed_at_ms)) {
       const point = frame.minute(sample.observed_at_ms);
@@ -1184,7 +1187,10 @@ function addCategoryTimeline(
     }
   }
 }
-function markBreaks({ scope: { from, to }, frame }: AnalyticsContext, breaks: { from: number; to: number }[]) {
+function markBreaks(
+  { scope: { from, to }, frame }: Pick<AnalyticsContext, 'scope' | 'frame'>,
+  breaks: { from: number; to: number }[],
+) {
   for (const span of breaks)
     for (
       let at = Math.ceil(Math.max(from, span.from) / 60000) * 60000;
@@ -1424,6 +1430,49 @@ function compareStreams(
       };
     });
 }
+export function viewersPreview(db: Database.Database, options: AnalyticsOptions) {
+  const scope = analyticsScope(db, options);
+  const layout = streamLayout(db, scope);
+  const { breaks, selection } = selectSegments(scope, layout);
+  const frame = new AudienceFrame(scope.botPeople);
+  const activity = scope.botPeople.size
+    ? readActivityInput(
+        db,
+        scope.sessions.map((session) => session.id),
+        scope.to,
+        options.youtubeAccount,
+        scope.window,
+        scope.botPeople,
+      )
+    : [];
+  const context = { options, scope, layout, selection, frame, activity };
+  applyBotPresence(context);
+  materializeSelection(context);
+  applyViewerSamples(context);
+  markBreaks(context, breaks);
+  return {
+    streamPreview: true as const,
+    viewersOnly: true as const,
+    preparing: true as const,
+    filters: analyticsMetadata({ ...options, fromMs: scope.from, toMs: scope.to }).filters,
+    timeline: [...frame.timeline.values()].sort((a, b) => a.at - b.at).map(viewerPoint),
+  };
+}
+
+function viewerPoint(point: TimelinePoint) {
+  return {
+    at: point.at,
+    viewers: point.viewers,
+    twitchViewers: point.twitchViewers,
+    youtubeViewers: point.youtubeViewers,
+    viewersPartial: point.viewersPartial,
+    isBreak: point.isBreak,
+    botViewers: point.botViewers,
+    botTwitchViewers: point.botTwitchViewers,
+    botYoutubeViewers: point.botYoutubeViewers,
+  };
+}
+
 export function audienceAnalytics(db: Database.Database, options: AnalyticsOptions) {
   const scope = analyticsScope(db, options);
   const {

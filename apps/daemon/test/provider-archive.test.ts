@@ -104,12 +104,10 @@ test('YouTube archives final metadata in bounded batches and isolates failed or 
       );
     };
     const yt = new YouTubeConnection(config, db, 'https://panel.test/callback', 'ruslan', request, () => at);
-    const runtime = yt as unknown as {
-      collectArchivedVideos(tokens: any, ids: string[], valid: () => boolean, at: number): Promise<void>;
-    };
+    const collector = yt['backgroundCollector'];
     try {
-      await runtime.collectArchivedVideos(
-        config.value.youtube,
+      await collector.collectArchivedVideos(
+        config.value.youtube!,
         Array.from({ length: 101 }, (_, i) => `video-${i}`),
         () => valid,
         at,

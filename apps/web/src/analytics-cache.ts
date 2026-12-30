@@ -92,12 +92,25 @@ function reportScope(q: URLSearchParams) {
   const session = q.get('session');
   return session ? 'stream:' + session : q.get('_period') === 'all' ? 'liveReport' : 'report';
 }
-function key(profile: string, q: URLSearchParams) {
+export function streamQuery(session: string) {
+  return new URLSearchParams({ session, source: 'all', category: '', timezone: 'Europe/Moscow' });
+}
+// The first chart read can start before /changes supplies the stream's initial version.
+export function bindStreamVersion(profile: string, session: string) {
+  const q = streamQuery(session);
+  const old = key(profile, q, '');
+  const id = key(profile, q);
+  const entry = reports.get(old);
+  if (!entry || old === id || reports.has(id)) return;
+  reports.delete(old);
+  reports.set(id, entry);
+}
+function key(profile: string, q: URLSearchParams, server = getServerRevision(profile, reportScope(q))) {
   return JSON.stringify([
     snapshotKey(profile, q),
     ['7', '30'].includes(q.get('_period') ?? '') ? [q.get('from'), q.get('to')] : null,
     getDataRevision(profile),
-    getServerRevision(profile, reportScope(q)),
+    server,
   ]);
 }
 export function cachedAnalytics(profile: string, q: URLSearchParams) {
@@ -120,12 +133,46 @@ export function clearAnalyticsCache() {
   overviewSnapshots.clear();
   clearSubscriberCache();
 }
+type StreamLoad = { preview: ((value: any) => void) | undefined; waitForVersion: () => Promise<void> };
+async function fetchAnalyticsReport(profile: string, q: URLSearchParams, signal: AbortSignal, stream?: StreamLoad) {
+  const request = new URLSearchParams(q);
+  request.delete('_period');
+  if (request.get('panel') === 'time') request.set('clockWire', '1');
+  if (request.get('panel') === 'audience') request.set('followingCompact', '1');
+  const checkFilters = (value: any) => {
+    if (value.filters && ['category', 'source', 'timezone'].some((field) => value.filters[field] !== q.get(field)))
+      throw new Error('Сервер вернул данные для других фильтров. Повторите обновление.');
+  };
+  let waitForVersion = stream?.waitForVersion;
+  let preview = stream?.preview && q.has('session') && !cachedAnalytics(profile, q);
+  const result = await analyticsReport(async (signal) => {
+    if (preview) request.set('streamPreview', 'viewers');
+    else if (waitForVersion) {
+      // Only the preview may predate the version used to cache the full report.
+      await waitForVersion();
+      waitForVersion = undefined;
+      signal.throwIfAborted();
+    }
+    const value = await api<ReturnType<StreamStore['analytics']>>(`analytics?${request}`, undefined, signal, profile);
+    if (preview) {
+      preview = false;
+      request.delete('streamPreview');
+      if (value.streamPreview === true) {
+        checkFilters(value);
+        stream?.preview?.(value);
+      }
+    }
+    return value;
+  }, signal);
+  checkFilters(result);
+  return result;
+}
 export function loadAnalytics(
   profile: string,
   q: URLSearchParams,
   force = false,
   signal?: AbortSignal,
-  onStreamPreview?: (value: any) => void,
+  stream?: StreamLoad,
 ) {
   if (signal?.aborted) return Promise.reject(signal.reason);
   const id = key(profile, q),
@@ -148,29 +195,7 @@ export function loadAnalytics(
   snapshotWriters.set(snapshot, writer);
   const persist = viewedWrite(profile, 'report:' + snapshot);
   entry.task = (async () => {
-    const request = new URLSearchParams(q);
-    request.delete('_period');
-    if (request.get('panel') === 'time') request.set('clockWire', '1');
-    if (request.get('panel') === 'audience') request.set('followingCompact', '1');
-    const checkFilters = (value: any) => {
-      if (value.filters && ['category', 'source', 'timezone'].some((field) => value.filters[field] !== q.get(field)))
-        throw new Error('Сервер вернул данные для других фильтров. Повторите обновление.');
-    };
-    let preview = onStreamPreview && q.has('session') && !cachedAnalytics(profile, q);
-    const result = await analyticsReport(async (signal) => {
-      if (preview) request.set('streamPreview', '1');
-      const value = await api<ReturnType<StreamStore['analytics']>>(`analytics?${request}`, undefined, signal, profile);
-      if (preview) {
-        preview = false;
-        request.delete('streamPreview');
-        if (value.streamPreview === true) {
-          checkFilters(value);
-          onStreamPreview?.(value);
-        }
-      }
-      return value;
-    }, entry.controller.signal);
-    checkFilters(result);
+    const result = await fetchAnalyticsReport(profile, q, entry.controller.signal, stream);
     entry.pending = false;
     entry.value = result;
     const current =
@@ -189,7 +214,7 @@ export function loadAnalytics(
   })()
     .catch((error) => {
       persist?.(undefined, false);
-      if (reports.get(id) === entry) reports.delete(id);
+      for (const [k, item] of reports) if (item === entry) reports.delete(k);
       throw error;
     })
     .finally(() => {

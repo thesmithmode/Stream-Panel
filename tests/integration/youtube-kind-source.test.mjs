@@ -5,6 +5,7 @@ import { collectYouTubePublications } from '../../dist/apps/daemon/src/youtube-p
 import Database from 'better-sqlite3';
 import { SubscriberHistory } from '../../dist/packages/core/src/subscriber-history.js';
 import { migrateDatabase } from '../../dist/packages/core/src/database-migrations.js';
+import { CURRENT_SCHEMA_VERSION, schemaMigrations } from '../../dist/packages/core/src/schema.js';
 
 for (const confirmed of [false, true]) {
   test(`duration changes ${confirmed ? 'preserve Analytics classification' : 'update the estimate'}`, async () => {
@@ -61,10 +62,11 @@ for (const confirmed of [false, true]) {
 test('legacy kinds survive migration and estimates until Analytics confirms them', () => {
   const db = new Database(':memory:');
   try {
-    db.exec(`CREATE TABLE youtube_publications(account_id TEXT NOT NULL,video_id TEXT NOT NULL,title TEXT NOT NULL,published_at_ms INTEGER NOT NULL,kind TEXT NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(account_id,video_id)) WITHOUT ROWID;
-      INSERT INTO youtube_publications VALUES ('owner','v','Old',1000,'video',2000);`);
-    db.pragma('user_version=40');
+    for (const sql of schemaMigrations.slice(0, 40)) db.exec(sql);
+    assert.equal(db.pragma('user_version', { simple: true }), 40);
+    db.exec("INSERT INTO youtube_publications VALUES ('owner','v','Old',1000,'video',2000)");
     migrateDatabase(db);
+    assert.equal(db.pragma('user_version', { simple: true }), CURRENT_SCHEMA_VERSION);
     const history = new SubscriberHistory(db);
     const item = { id: 'v', title: 'New', publishedAt: 1000, kind: 'shorts' };
     const read = () => db.prepare('SELECT kind,kind_source,title FROM youtube_publications').get();

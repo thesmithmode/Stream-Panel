@@ -4,6 +4,21 @@ import assert from 'node:assert/strict';
 import { application, seed } from '../helpers/application.mjs';
 import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
+async function checkRefreshDefaults(page) {
+  await withRefresh(page, async () => {
+    const refresh = page.getByRole('dialog', { name: 'Обновление данных', exact: true });
+    assert.equal(await refresh.getByRole('button', { name: /Автообновление/ }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await refresh.getByLabel('Интервал автообновления').inputValue(), '60');
+    assert.deepEqual(
+      await refresh
+        .getByLabel('Интервал автообновления')
+        .locator('option')
+        .evaluateAll((es) => es.map((e) => e.value)),
+      ['60', '300', '900'],
+    );
+  });
+}
+
 test(
   'phone stream reads stay bounded and manual/timed refresh update counters, chart and selected minute detail',
   { timeout: 60000 },
@@ -19,32 +34,22 @@ test(
       page.setDefaultTimeout(6000);
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
-      let analyticsReads = 0;
+      let analyticsReads = 0,
+        previewReads = 0;
       page.on('request', (r) => {
-        if (new URL(r.url()).pathname === '/api/v1/analytics' && new URL(r.url()).searchParams.has('session'))
-          analyticsReads++;
+        const url = new URL(r.url());
+        if (url.pathname !== '/api/v1/analytics' || !url.searchParams.has('session')) return;
+        if (url.searchParams.get('streamPreview') === 'viewers') previewReads++;
+        else analyticsReads++;
       });
       await goto(page, app.bootstrap());
-      await withRefresh(page, async () => {
-        const refresh = page.getByRole('dialog', { name: 'Обновление данных', exact: true });
-        assert.equal(
-          await refresh.getByRole('button', { name: /Автообновление/ }).getAttribute('aria-pressed'),
-          'true',
-        );
-        assert.equal(await refresh.getByLabel('Интервал автообновления').inputValue(), '60');
-        assert.deepEqual(
-          await refresh
-            .getByLabel('Интервал автообновления')
-            .locator('option')
-            .evaluateAll((es) => es.map((e) => e.value)),
-          ['60', '300', '900'],
-        );
-      });
+      await checkRefreshDefaults(page);
       await page.getByRole('button', { name: 'Стримы', exact: true }).click();
       await page.locator('.stream-open').click();
       const metric = (name) => page.locator('.stream-kpis > div').filter({ hasText: name }).locator('strong');
       await metric('Пик зрителей').getByText('3', { exact: true }).waitFor();
       await page.waitForTimeout(400);
+      assert.equal(previewReads, 1);
       assert.equal(analyticsReads, 1, 'rendering results must not initiate another analytics read');
       const message = async (n) =>
         app.db.call('ingest', {
@@ -66,6 +71,7 @@ test(
       await metric('Сообщения').getByText('9', { exact: true }).waitFor();
       await metric('Пик зрителей').getByText('20', { exact: true }).waitFor();
       assert.equal(analyticsReads, 2);
+      assert.equal(previewReads, 1, 'refresh keeps the chart until the updated report arrives');
       await page.getByRole('button', { name: '1 мин', exact: true }).click();
       await page.getByLabel('Показатель графика стрима').selectOption('messages');
       await page
@@ -121,6 +127,7 @@ test(
       await metric('Сообщения').getByText('12', { exact: true }).waitFor();
       await metric('Пик зрителей').getByText('40', { exact: true }).waitFor();
       assert.equal(analyticsReads, before + 1);
+      assert.equal(previewReads, 1);
       assert.equal(await page.locator('.stream-feed').count(), 0);
       assert.deepEqual(errors, []);
       assert.equal(await page.title(), 'Stream Panel');

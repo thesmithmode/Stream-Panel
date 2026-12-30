@@ -4338,6 +4338,898 @@
         "skipped": 0,
         "pct": 100
       }
+    },
+    "apps/daemon/src/twitch-chatters.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 106,
+        "covered": 106,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 50,
+        "covered": 45,
+        "skipped": 0,
+        "pct": 90
+      },
+      "functions": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/twitch-subscriptions.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 60,
+        "covered": 60,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 13,
+        "covered": 12,
+        "skipped": 0,
+        "pct": 92.3
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/youtube-background.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 108,
+        "covered": 108,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 70,
+        "covered": 69,
+        "skipped": 0,
+        "pct": 98.57
+      },
+      "functions": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/youtube-chat.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 184,
+        "covered": 184,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 114,
+        "covered": 110,
+        "skipped": 0,
+        "pct": 96.49
+      },
+      "functions": {
+        "total": 10,
+        "covered": 10,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/youtube-metadata.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 154,
+        "covered": 154,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 75,
+        "covered": 74,
+        "skipped": 0,
+        "pct": 98.66
+      },
+      "functions": {
+        "total": 11,
+        "covered": 11,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "apps/daemon/src/youtube-viewers.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 55,
+        "covered": 55,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 36,
+        "covered": 35,
+        "skipped": 0,
+        "pct": 97.22
+      },
+      "functions": {
+        "total": 2,
+        "covered": 2,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-address.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 112,
+        "covered": 112,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 35,
+        "covered": 35,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 4,
+        "covered": 4,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-aggregate-result.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 143,
+        "covered": 143,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 31,
+        "covered": 26,
+        "skipped": 0,
+        "pct": 83.87
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-background.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "linesSourceSha": "b66a1739e68d0e9eced7544989da25e385f4099b",
+      "linesWorkflowRunId": 52608852262,
+      "linesArtifactIds": [18181298249, 18181913597],
+      "lines": {
+        "total": 142,
+        "covered": 142,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 36,
+        "covered": 34,
+        "skipped": 0,
+        "pct": 94.44
+      },
+      "functions": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-cached.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 214,
+        "covered": 207,
+        "skipped": 0,
+        "pct": 96.72
+      },
+      "branches": {
+        "total": 64,
+        "covered": 60,
+        "skipped": 0,
+        "pct": 93.75
+      },
+      "functions": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-clock.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 52,
+        "covered": 52,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 22,
+        "covered": 22,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-finalize-people.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 178,
+        "covered": 178,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 52,
+        "covered": 50,
+        "skipped": 0,
+        "pct": 96.15
+      },
+      "functions": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-legacy-merge.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 189,
+        "covered": 184,
+        "skipped": 0,
+        "pct": 97.35
+      },
+      "branches": {
+        "total": 40,
+        "covered": 31,
+        "skipped": 0,
+        "pct": 77.5
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-membership.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 94,
+        "covered": 92,
+        "skipped": 0,
+        "pct": 97.87
+      },
+      "branches": {
+        "total": 34,
+        "covered": 32,
+        "skipped": 0,
+        "pct": 94.11
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-prepare.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "linesSourceSha": "b66a1739e68d0e9eced7544989da25e385f4099b",
+      "linesWorkflowRunId": 52608852262,
+      "linesArtifactIds": [18181298249, 18181913597],
+      "lines": {
+        "total": 54,
+        "covered": 54,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 14,
+        "covered": 12,
+        "skipped": 0,
+        "pct": 85.71
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-presentation.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 180,
+        "covered": 175,
+        "skipped": 0,
+        "pct": 97.22
+      },
+      "branches": {
+        "total": 76,
+        "covered": 72,
+        "skipped": 0,
+        "pct": 94.73
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-projection-cache.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 71,
+        "covered": 71,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 24,
+        "covered": 24,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 4,
+        "covered": 4,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-record-metrics.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 49,
+        "covered": 49,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 18,
+        "covered": 18,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-session-report.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 73,
+        "covered": 73,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 26,
+        "covered": 22,
+        "skipped": 0,
+        "pct": 84.61
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-stream-cache.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 132,
+        "covered": 126,
+        "skipped": 0,
+        "pct": 95.45
+      },
+      "branches": {
+        "total": 53,
+        "covered": 48,
+        "skipped": 0,
+        "pct": 90.56
+      },
+      "functions": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/analytics-history-tree-fold.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 119,
+        "covered": 119,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 33,
+        "covered": 33,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/audience-directory.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 172,
+        "covered": 172,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 42,
+        "covered": 41,
+        "skipped": 0,
+        "pct": 97.61
+      },
+      "functions": {
+        "total": 10,
+        "covered": 10,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/audience-query-bots.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 37,
+        "covered": 37,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/audience-query-events.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 151,
+        "covered": 151,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 60,
+        "covered": 60,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 7,
+        "covered": 7,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/audience-query-people.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 192,
+        "covered": 192,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 85,
+        "covered": 82,
+        "skipped": 0,
+        "pct": 96.47
+      },
+      "functions": {
+        "total": 8,
+        "covered": 8,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/audience-query-presence.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 148,
+        "covered": 148,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 39,
+        "covered": 39,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 8,
+        "covered": 8,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/audience-query-summary.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 53,
+        "covered": 53,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 11,
+        "covered": 11,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/audience-query-youtube.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 56,
+        "covered": 56,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 17,
+        "covered": 17,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/channel-overview.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 101,
+        "covered": 101,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 11,
+        "covered": 11,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/collection-log.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 49,
+        "covered": 49,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 21,
+        "covered": 21,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/follower-storage.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 123,
+        "covered": 122,
+        "skipped": 0,
+        "pct": 99.18
+      },
+      "branches": {
+        "total": 50,
+        "covered": 47,
+        "skipped": 0,
+        "pct": 94
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/insight-cards.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 338,
+        "covered": 337,
+        "skipped": 0,
+        "pct": 99.7
+      },
+      "branches": {
+        "total": 131,
+        "covered": 125,
+        "skipped": 0,
+        "pct": 95.41
+      },
+      "functions": {
+        "total": 12,
+        "covered": 12,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/insight-helpers.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 8,
+        "covered": 8,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 4,
+        "covered": 4,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/profile-changes.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 83,
+        "covered": 83,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 27,
+        "covered": 26,
+        "skipped": 0,
+        "pct": 96.29
+      },
+      "functions": {
+        "total": 7,
+        "covered": 7,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/profile-memberships.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 194,
+        "covered": 194,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 87,
+        "covered": 87,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 17,
+        "covered": 17,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/stream-observations.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 130,
+        "covered": 130,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 43,
+        "covered": 43,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/stream-reports.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 134,
+        "covered": 134,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 53,
+        "covered": 50,
+        "skipped": 0,
+        "pct": 94.33
+      },
+      "functions": {
+        "total": 11,
+        "covered": 11,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/stream-session-lifecycle.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 187,
+        "covered": 187,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 53,
+        "covered": 52,
+        "skipped": 0,
+        "pct": 98.11
+      },
+      "functions": {
+        "total": 8,
+        "covered": 8,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/stream-session-platform-links.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 175,
+        "covered": 173,
+        "skipped": 0,
+        "pct": 98.85
+      },
+      "branches": {
+        "total": 53,
+        "covered": 51,
+        "skipped": 0,
+        "pct": 96.22
+      },
+      "functions": {
+        "total": 7,
+        "covered": 7,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/youtube-storage.ts": {
+      "sourceSha": "2f7cbe4354828f4e517c2f189bbdd57bd5b28048",
+      "lines": {
+        "total": 204,
+        "covered": 204,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 91,
+        "covered": 89,
+        "skipped": 0,
+        "pct": 97.8
+      },
+      "functions": {
+        "total": 8,
+        "covered": 8,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/overview-activity.ts": {
+      "sourceSha": "635aa2967e0ceb08fed678ade43e8a7783dd33b6",
+      "workflowRunId": 52643618296,
+      "artifactIds": [18196976039, 18196178759, 18196671082],
+      "lines": {
+        "total": 57,
+        "covered": 57,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 6,
+        "covered": 6,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      }
+    },
+    "packages/core/src/overview-message-schema.ts": {
+      "sourceSha": "635aa2967e0ceb08fed678ade43e8a7783dd33b6",
+      "workflowRunId": 52643618296,
+      "artifactIds": [18196976039, 18196178759, 18196671082],
+      "lines": {
+        "total": 41,
+        "covered": 41,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 1,
+        "covered": 1,
+        "skipped": 0,
+        "pct": 100
+      }
     }
   }
 }

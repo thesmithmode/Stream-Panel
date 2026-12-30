@@ -4,12 +4,17 @@ export interface SignalParticipant {
   core?: boolean;
   intervals: { from: number; to: number; kind: string }[];
 }
-export function participantsAt(audience: SignalParticipant[], from: number, to: number) {
+export function participantsAt(
+  audience: SignalParticipant[],
+  from: number,
+  to: number,
+  source: 'all' | 'twitch' | 'youtube' = 'all',
+) {
   return audience
     .flatMap((person) => {
       const spans = person.intervals.filter((span) => span.from < to && span.to > from);
-      const observed = spans.some((span) => span.kind === 'observed');
-      const estimated = spans.some((span) => span.kind === 'chat_proxy');
+      const observed = source !== 'youtube' && spans.some((span) => span.kind === 'observed');
+      const estimated = source !== 'twitch' && spans.some((span) => span.kind === 'chat_proxy');
       return observed || estimated
         ? [{ id: person.id, name: person.name, core: person.core, observed, estimated }]
         : [];

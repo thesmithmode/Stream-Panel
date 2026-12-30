@@ -141,6 +141,87 @@ test('invalid baseline percentages fail closed', () => {
   );
 });
 
+// Combined coverage from workflow 52606582709, artifact 18180577898.
+const extractedModules = [
+  'apps/daemon/src/twitch-chatters.ts',
+  'apps/daemon/src/twitch-subscriptions.ts',
+  'apps/daemon/src/youtube-background.ts',
+  'apps/daemon/src/youtube-chat.ts',
+  'apps/daemon/src/youtube-metadata.ts',
+  'apps/daemon/src/youtube-viewers.ts',
+  'packages/core/src/analytics-history-address.ts',
+  'packages/core/src/analytics-history-aggregate-result.ts',
+  'packages/core/src/analytics-history-background.ts',
+  'packages/core/src/analytics-history-cached.ts',
+  'packages/core/src/analytics-history-clock.ts',
+  'packages/core/src/analytics-history-finalize-people.ts',
+  'packages/core/src/analytics-history-legacy-merge.ts',
+  'packages/core/src/analytics-history-membership.ts',
+  'packages/core/src/analytics-history-prepare.ts',
+  'packages/core/src/analytics-history-presentation.ts',
+  'packages/core/src/analytics-history-projection-cache.ts',
+  'packages/core/src/analytics-history-record-metrics.ts',
+  'packages/core/src/analytics-history-session-report.ts',
+  'packages/core/src/analytics-history-stream-cache.ts',
+  'packages/core/src/analytics-history-tree-fold.ts',
+  'packages/core/src/audience-directory.ts',
+  'packages/core/src/audience-query-bots.ts',
+  'packages/core/src/audience-query-events.ts',
+  'packages/core/src/audience-query-people.ts',
+  'packages/core/src/audience-query-presence.ts',
+  'packages/core/src/audience-query-summary.ts',
+  'packages/core/src/audience-query-youtube.ts',
+  'packages/core/src/channel-overview.ts',
+  'packages/core/src/collection-log.ts',
+  'packages/core/src/follower-storage.ts',
+  'packages/core/src/insight-cards.ts',
+  'packages/core/src/insight-helpers.ts',
+  'packages/core/src/profile-changes.ts',
+  'packages/core/src/profile-memberships.ts',
+  'packages/core/src/stream-observations.ts',
+  'packages/core/src/stream-reports.ts',
+  'packages/core/src/stream-session-lifecycle.ts',
+  'packages/core/src/stream-session-platform-links.ts',
+  'packages/core/src/youtube-storage.ts',
+].map((path) => [path, '2f7cbe4354828f4e517c2f189bbdd57bd5b28048']);
+
+// Only line counts were refreshed for the two unchanged modules after adding retry and warm-up tests.
+// The branch and function floors still come from the original combined report.
+test('history line measurements retain the original branch and function baselines', async () => {
+  const { files } = JSON.parse(
+    await readFile(new URL('../../scripts/coverage-baseline.json', import.meta.url), 'utf8'),
+  );
+  const lineUpdates = Object.entries(files).filter(([, entry]) => entry.linesSourceSha);
+  assert.deepEqual(
+    lineUpdates.map(([path, entry]) => [
+      path,
+      entry.linesSourceSha,
+      entry.lines.covered,
+      entry.lines.total,
+      entry.branches.pct,
+      entry.functions.pct,
+    ]),
+    [
+      [
+        'packages/core/src/analytics-history-background.ts',
+        'b66a1739e68d0e9eced7544989da25e385f4099b',
+        142,
+        142,
+        94.44,
+        100,
+      ],
+      [
+        'packages/core/src/analytics-history-prepare.ts',
+        'b66a1739e68d0e9eced7544989da25e385f4099b',
+        54,
+        54,
+        85.71,
+        100,
+      ],
+    ],
+  );
+});
+
 test('the measured snapshot and separately measured files pass the no-regression gate', async () => {
   const baseline = JSON.parse(await readFile(new URL('../../scripts/coverage-baseline.json', import.meta.url), 'utf8'));
   assert.equal(baseline.sourceSha, 'b32c6ba47ddf51d1eb4d20384a3eaf745858fbda');
@@ -189,6 +270,9 @@ test('the measured snapshot and separately measured files pass the no-regression
       ['apps/web/src/EmptyCalendarMonth.svelte', '86ad5638f9234ebb46c547f60997c7990f0d2a21'],
       // Combined coverage from workflow 51169170997, artifact 17594451923 (49/49, 39/40, 2/2).
       ['apps/web/src/person-option-labels.ts', '97e68000dec2723413d5e8242a1fef8ef858cb26'],
+      ...extractedModules,
+      ['packages/core/src/overview-activity.ts', '635aa2967e0ceb08fed678ade43e8a7783dd33b6'],
+      ['packages/core/src/overview-message-schema.ts', '635aa2967e0ceb08fed678ade43e8a7783dd33b6'],
     ],
   );
   assert.equal(baselineMap.files().length - supplemental.length, 200);

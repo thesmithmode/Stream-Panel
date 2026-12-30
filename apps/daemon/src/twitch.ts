@@ -1,4 +1,4 @@
-import { ChatterHealth } from './chatter-health.js';
+import { TwitchChatters } from './twitch-chatters.js';
 import WebSocket from 'ws';
 import type { ConfigurationPort, Tokens } from './config.js';
 import type { StorePort } from './store-contract.js';
@@ -15,7 +15,7 @@ type TwitchStore = StorePort<
   | 'streamSample'
   | 'updateChatterNames'
 >;
-import { collectChatters, type ChattersPage } from '../../../packages/core/src/chatters.js';
+import { subscribeTwitchEvents } from './twitch-subscriptions.js';
 import { collectTwitchFollowers } from './twitch-followers.js';
 
 import {
@@ -32,6 +32,26 @@ import { isDefinitiveTwitchAuthFailure, normalizeTwitch } from './twitch-events.
 export { isDefinitiveTwitchAuthFailure, messageText, normalizeTwitch } from './twitch-events.js';
 const baseScopes = ['user:read:chat', 'moderator:read:chatters', 'moderator:read:followers'];
 const optionalScopes = ['channel:read:subscriptions', 'bits:read'];
+
+function parseLiveStream(raw: unknown, accountId: string) {
+  const stream = object(raw);
+  const externalId = string(stream.id);
+  const startedAtMs = Date.parse(string(stream.started_at));
+  if (
+    !externalId ||
+    !Number.isFinite(startedAtMs) ||
+    (stream.user_id !== undefined && stream.user_id !== accountId) ||
+    (stream.type !== undefined && stream.type !== 'live')
+  )
+    throw new Error('INVALID_TWITCH_STREAM');
+  const login = string(stream.user_login);
+  const url = /^[a-zA-Z0-9_]{1,25}$/.test(login) ? `https://www.twitch.tv/${login}` : null;
+  return { stream, externalId, startedAtMs, url };
+}
+
+function hasActiveTwitchLink(links: Record<string, unknown>[], accountId: string) {
+  return links.some((link) => link.platform === 'twitch' && link.account_id === accountId && link.ended_at_ms === null);
+}
 
 export class TwitchConnection implements ProviderConnection {
   status: ConnectionStatus = {
@@ -59,8 +79,7 @@ export class TwitchConnection implements ProviderConnection {
   private reconnectAttempt = 0;
   private sessionId: string | null = null;
   private lastFollowersPollAt: number | null = null;
-  private lastSuccessfulPollAt: number | null = null;
-  private chatterHealth = new ChatterHealth();
+  private readonly chatters: TwitchChatters;
   private authGeneration = 0;
   private gapStart: number | null = null;
   private rateLimitedUntil = 0;
@@ -71,7 +90,14 @@ export class TwitchConnection implements ProviderConnection {
     private request: typeof fetch = fetch,
     private socketFactory: SocketFactory = (url, options) => new WebSocket(url, options),
     private now: () => number = Date.now,
-  ) {}
+  ) {
+    this.chatters = new TwitchChatters(
+      this.db,
+      (path, init) => this.api(path, init),
+      () => this.status,
+      this.now,
+    );
+  }
   private get token(): Tokens {
     if (!this.config.value.twitch) throw new Error('TWITCH_LOGIN_REQUIRED');
     return this.config.value.twitch;
@@ -389,7 +415,7 @@ export class TwitchConnection implements ProviderConnection {
               object(event.payload).originChannelId === this.token.userId &&
               event.occurredAtMs !== null
             )
-              this.chatterHealth.message(event.occurredAtMs);
+              this.chatters.message(event.occurredAtMs);
             this.status.lastEventAt = Date.now();
             if (event.type === 'stream.online' || event.type === 'stream.offline') await this.reconcile();
           }
@@ -419,56 +445,12 @@ export class TwitchConnection implements ProviderConnection {
     });
   }
   private async subscribe(sessionId: string): Promise<void> {
-    const id = this.token.userId;
-    const definitions: [string, string, Record<string, string>, string | null][] = [
-      ['channel.chat.message', '1', { broadcaster_user_id: id, user_id: id }, 'user:read:chat'],
-      ...['channel.chat.message_delete', 'channel.chat.clear', 'channel.chat.clear_user_messages'].map(
-        (type) =>
-          [type, '1', { broadcaster_user_id: id, user_id: id }, 'user:read:chat'] as [
-            string,
-            string,
-            Record<string, string>,
-            string,
-          ],
-      ),
-      ['channel.update', '2', { broadcaster_user_id: id }, null],
-      ['stream.online', '1', { broadcaster_user_id: id }, null],
-      ['stream.offline', '1', { broadcaster_user_id: id }, null],
-      ['channel.raid', '1', { to_broadcaster_user_id: id }, null],
-      ['channel.follow', '2', { broadcaster_user_id: id, moderator_user_id: id }, 'moderator:read:followers'],
-      ...['channel.subscribe', 'channel.subscription.gift', 'channel.subscription.message'].map(
-        (type) =>
-          [type, '1', { broadcaster_user_id: id }, 'channel:read:subscriptions'] as [
-            string,
-            string,
-            Record<string, string>,
-            string,
-          ],
-      ),
-      ['channel.cheer', '1', { broadcaster_user_id: id }, 'bits:read'],
-    ];
-    for (const [type, version, condition, scope] of definitions) {
-      if (scope && !this.token.scopes.includes(scope)) {
-        this.status.capabilities[type] = 'Нет разрешения';
-        continue;
-      }
-      try {
-        await this.api('eventsub/subscriptions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type,
-            version,
-            condition,
-            transport: { method: 'websocket', session_id: sessionId },
-          }),
-        });
-        this.status.capabilities[type] = 'включено';
-      } catch (error) {
-        this.status.capabilities[type] = error instanceof Error ? error.message : 'error';
-        if (type === 'channel.chat.message') throw error;
-      }
-    }
+    await subscribeTwitchEvents(
+      sessionId,
+      () => this.token,
+      () => this.status,
+      (path, init) => this.api(path, init),
+    );
   }
   private async collectFollowers(account: string, current: () => boolean, at: number) {
     this.lastFollowersPollAt = await collectTwitchFollowers({
@@ -502,18 +484,7 @@ export class TwitchConnection implements ProviderConnection {
       const previousSession = this.sessionId;
       const observedAtMs = this.now();
       if (body.data.length) {
-        const stream = object(body.data[0]);
-        const externalId = string(stream.id);
-        const startedAtMs = Date.parse(string(stream.started_at));
-        if (
-          !externalId ||
-          !Number.isFinite(startedAtMs) ||
-          (stream.user_id !== undefined && stream.user_id !== accountId) ||
-          (stream.type !== undefined && stream.type !== 'live')
-        )
-          throw new Error('INVALID_TWITCH_STREAM');
-        const login = string(stream.user_login);
-        const url = /^[a-zA-Z0-9_]{1,25}$/.test(login) ? `https://www.twitch.tv/${login}` : null;
+        const { stream, externalId, startedAtMs, url } = parseLiveStream(body.data[0], accountId);
         const sessionId = await this.db.call(
           'observePlatformStream',
           'twitch',
@@ -548,98 +519,15 @@ export class TwitchConnection implements ProviderConnection {
         if (!current()) return;
         const links = active ? await this.db.call('platformStreams', String(active.id)) : [];
         if (!current()) return;
-        this.platformLive = links.some(
-          (link) => link.platform === 'twitch' && link.account_id === accountId && link.ended_at_ms === null,
-        );
-        this.sessionId = links.some(
-          (link) => link.platform === 'twitch' && link.account_id === accountId && link.ended_at_ms === null,
-        )
-          ? String(active!.id)
-          : null;
+        this.platformLive = hasActiveTwitchLink(links, accountId);
+        this.sessionId = this.platformLive ? String(active!.id) : null;
       }
       if (this.sessionId !== previousSession) {
-        this.lastSuccessfulPollAt = null;
-        this.chatterHealth = new ChatterHealth();
+        this.chatters.clear();
       }
       if (!current()) return;
       if (this.platformLive && this.sessionId && this.token.scopes.includes('moderator:read:chatters')) {
-        const attemptedAtMs = this.now();
-        const unobservedFromMs = this.lastSuccessfulPollAt ?? attemptedAtMs;
-        try {
-          const users: { user_id: string; user_name: string }[] = [];
-          const sessionId = this.sessionId;
-          const abort = AbortSignal.timeout(30000);
-          const fetchPage = async (cursor: string | undefined, first = 1000) => {
-            if (!current()) throw new Error('TWITCH_AUTH_CANCELLED');
-            const page = object(
-              await this.api(
-                `chat/chatters?broadcaster_id=${accountId}&moderator_id=${accountId}&first=${first}${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`,
-                { signal: abort },
-              ),
-            ) as unknown as ChattersPage;
-            if (Array.isArray(page.data)) users.push(...page.data);
-            return page;
-          };
-          let poll = await collectChatters((cursor) => fetchPage(cursor), this.now);
-          if (!current()) return;
-          if (poll.status === 'complete' && poll.userIds.length === 0) this.chatterHealth.empty(poll.completedAtMs);
-          if (poll.userIds.length) this.chatterHealth.populated();
-          if (this.chatterHealth.recover(poll.completedAtMs)) {
-            // A different documented page size also checks a different cached URL.
-            // One additional sweep per five minutes, under the same deadline/rate limit.
-            poll = await collectChatters((cursor) => fetchPage(cursor, 100), this.now);
-            if (!current()) return;
-            if (poll.userIds.length) this.chatterHealth.populated();
-          }
-          const suspect = poll.userIds.length === 0 && this.chatterHealth.suspect(poll.completedAtMs);
-          if (suspect) {
-            poll.status = 'failed';
-            console.warn('TWITCH_CHATTERS_EMPTY_WITH_CHAT');
-          }
-          // Cover the interval from the previous successful poll (not one minute bucket).
-          const windowed = {
-            ...poll,
-            userNames: Object.fromEntries(users.map((user) => [user.user_id, user.user_name])),
-            startedAtMs:
-              this.lastSuccessfulPollAt !== null && poll.startedAtMs - this.lastSuccessfulPollAt <= 120000
-                ? Math.min(this.lastSuccessfulPollAt, poll.startedAtMs)
-                : poll.startedAtMs,
-          };
-          await this.db.call('recordPoll', sessionId, accountId, windowed);
-          if (!current()) return;
-          await this.db.call('updateChatterNames', accountId, users, Date.now());
-          if (!current()) return;
-          this.status.capabilities.presence = suspect
-            ? 'Twitch не передаёт список участников при активном чате; время недоступно'
-            : poll.status;
-          if (poll.status === 'complete') this.lastSuccessfulPollAt = poll.completedAtMs;
-          else {
-            this.lastSuccessfulPollAt = null;
-            await this.db.call(
-              'gap',
-              'twitch',
-              suspect
-                ? 'chatters_empty_with_chat'
-                : poll.status === 'failed'
-                  ? 'chatters_poll_failed'
-                  : 'chatters_poll_incomplete',
-              windowed.startedAtMs,
-              poll.completedAtMs,
-            );
-          }
-        } catch (error) {
-          if (!current()) return;
-          this.lastSuccessfulPollAt = null;
-          this.status.capabilities.presence = error instanceof Error ? error.message : 'chatters_error';
-          await this.db.call(
-            'gap',
-            'twitch',
-            'chatters_poll_failed',
-            unobservedFromMs,
-            Math.max(attemptedAtMs, this.now()),
-          );
-          // Isolate from EventSub — do not rethrow into start()/reconnect.
-        }
+        await this.chatters.collect(accountId, this.sessionId, current);
       }
       if (current()) {
         this.status.lastSyncAt = this.now();
@@ -699,8 +587,7 @@ export class TwitchConnection implements ProviderConnection {
     this.retry = this.tick = this.hourly = null;
     this.reconcileRequested = false;
     this.lastFollowersPollAt = null;
-    this.lastSuccessfulPollAt = null;
-    this.chatterHealth = new ChatterHealth();
+    this.chatters.clear();
     for (const socket of this.sockets) socket.close();
     this.sockets.clear();
     this.socket = null;

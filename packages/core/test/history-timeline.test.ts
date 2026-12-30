@@ -153,3 +153,25 @@ test('daily cohort totals deduplicate overlapping presence and separate core, fo
     store.close();
   }
 });
+test('daily unknown YouTube messages exclude bot messages', () => {
+  const { store, report } = fixture();
+  try {
+    report.activityWindows = [{ ...report.activityWindows[0]!, from: at, to: at + minute }];
+    report.timeline = [
+      {
+        ...report.timeline[0]!,
+        messages: 3,
+        twitchMessages: 0,
+        youtubeMessages: 3,
+        botMessages: 2,
+        botYoutubeMessages: 2,
+      },
+    ];
+    report.audience = [];
+    const h = new HistoryTimeline('UTC', new Map());
+    h.add(report);
+    assert.equal(h.values()[0]!.unknownYoutubeMessages, 1);
+  } finally {
+    store.close();
+  }
+});

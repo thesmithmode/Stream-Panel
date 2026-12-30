@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { schemaMigrations } from './schema.js';
+import { CURRENT_SCHEMA_VERSION, schemaMigrations } from './schema.js';
 
 // Only trusted schema identifiers are rewritten. Bound data and SQL string
 // literals are never rewritten. Each profile has its own tables, indexes,
@@ -62,4 +62,28 @@ export function profileView(db: Database.Database, profile: string): Database.Da
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+}
+
+// SQLite online backup API, not copying a live WAL database file.
+export async function backupProfileDatabase(db: Database.Database, path: string, profile?: string): Promise<void> {
+  await db.backup(path);
+  const snapshot = new Database(path, {
+    readonly: true,
+    fileMustExist: true,
+  });
+  try {
+    if (
+      snapshot.pragma('integrity_check', { simple: true }) !== 'ok' ||
+      (snapshot.pragma('foreign_key_check') as unknown[]).length ||
+      (profile
+        ? (
+            snapshot.prepare('SELECT version FROM sp_profile_schema WHERE profile=?').get(profile) as
+              { version: number } | undefined
+          )?.version
+        : snapshot.pragma('user_version', { simple: true })) !== CURRENT_SCHEMA_VERSION
+    )
+      throw new Error('BACKUP_VALIDATION_FAILED');
+  } finally {
+    snapshot.close();
+  }
 }

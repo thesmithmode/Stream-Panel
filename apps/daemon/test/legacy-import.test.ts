@@ -162,13 +162,8 @@ test('old schema is upgraded only in the copy and missing config is supported', 
   }
 });
 
-test('current schema import preserves notes, deleted donation audit, stream categories and source bytes', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sp-import-current-')),
-    source = join(root, 'old'),
-    dest = join(root, 'new');
-  await mkdir(source);
-  const path = join(source, 'data.sqlite'),
-    store = new StreamStore(path);
+function writeCurrentProfile(path: string) {
+  const store = new StreamStore(path);
   try {
     const person = store.ingest({
       source: 'twitch',
@@ -223,7 +218,25 @@ test('current schema import preserves notes, deleted donation audit, stream cate
     store.close();
   }
 
+  const sourceDb = new Database(path);
   try {
+    sourceDb.exec(`INSERT INTO youtube_messages VALUES
+    ('yt-1','channel','chat','viewer',1001,'{"snippet":{"type":"textMessageEvent"}}'),
+    ('yt-2','channel','chat','viewer',1002,'{"snippet":{"type":"superChatEvent"}}'),
+    ('yt-3','channel','chat','viewer',1003,'{"snippet":{"type":"other"}}')`);
+  } finally {
+    sourceDb.close();
+  }
+}
+
+test('current schema import preserves notes, deleted donation audit, stream categories and source bytes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sp-import-current-')),
+    source = join(root, 'old'),
+    dest = join(root, 'new');
+  await mkdir(source);
+  const path = join(source, 'data.sqlite');
+  try {
+    writeCurrentProfile(path);
     const sourceHash = () => createHash('sha256').update(readFileSync(path)).digest('hex');
     const before = sourceHash();
     const result = await migrateLegacy(source, dest);
@@ -248,6 +261,23 @@ test('current schema import preserves notes, deleted donation audit, stream cate
 
     const imported = new Database(join(dest, 'data.sqlite'));
     try {
+      const identity = imported
+        .prepare("SELECT identity_id FROM p_ruslan_events WHERE type='chat.message'")
+        .pluck()
+        .get();
+      assert.equal(typeof identity, 'string');
+      assert.equal(result.tables.overview_message_counts, 2);
+      const messageCounts = () =>
+        imported.prepare('SELECT * FROM p_ruslan_overview_message_counts ORDER BY platform').all();
+      assert.deepEqual(messageCounts(), [
+        { platform: 'twitch', account_id: 'channel', actor: identity, n: 1 },
+        { platform: 'youtube', account_id: 'channel', actor: 'viewer', n: 2 },
+      ]);
+      imported.prepare("DELETE FROM p_ruslan_youtube_messages WHERE id='yt-1'").run();
+      assert.deepEqual(messageCounts(), [
+        { platform: 'twitch', account_id: 'channel', actor: identity, n: 1 },
+        { platform: 'youtube', account_id: 'channel', actor: 'viewer', n: 1 },
+      ]);
       assert.equal((imported.prepare('SELECT body FROM p_ruslan_person_notes').get() as any).body, 'Keep this note');
       assert.equal((imported.prepare('SELECT deleted FROM p_ruslan_donation_corrections').get() as any).deleted, 1);
       assert.deepEqual(

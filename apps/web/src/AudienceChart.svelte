@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import TrendChart from './TrendChart.svelte';
   import Help from './Help.svelte';
+  import { platformClass } from './period';
   import { participantsAt, type SignalParticipant } from './chart-detail';
   import {
     chartSeries,
@@ -14,6 +15,7 @@
   let {
     points,
     audience,
+    participantStatus = '',
     metric = 'observed',
     resolution = $bindable(1),
     showRegulars = true,
@@ -25,6 +27,7 @@
   }: {
     points: ChartPoint[];
     audience: SignalParticipant[];
+    participantStatus?: string;
     metric?: ChartMetric;
     resolution?: number;
     showRegulars?: boolean;
@@ -53,12 +56,11 @@
   );
   const people = $derived(
     selected
-      ? participantsAt(audience, selected.at, selected.at + selected.width).filter((p) =>
-          metricSource(metric) === 'twitch' || metric === 'observed'
-            ? p.observed
-            : metricSource(metric) === 'youtube' || metric === 'estimated'
-              ? p.estimated
-              : true,
+      ? participantsAt(
+          audience,
+          selected.at,
+          selected.at + selected.width,
+          metric === 'observed' ? 'twitch' : metric === 'estimated' ? 'youtube' : metricSource(metric),
         )
       : [],
   );
@@ -150,19 +152,33 @@
         >{#if selected.unknownValue}<span>Статус подписки неизвестен: <strong>{selected.unknownValue}</strong></span
           >{/if}</div
       >{/if}
-    {#if !isMessageMetric(metric)}<p class="small muted">Люди из чата в этом интервале</p><ul
-        >{#each people as person}<li
-            ><button class="text-button" onclick={() => onPerson(person.id)}>{person.name}</button><span
-              >{person.observed ? 'Twitch' : ''}{person.observed && person.estimated ? ' · ' : ''}{person.estimated
-                ? 'YouTube · оценка'
-                : ''}</span
-            ></li
-          >{:else}<li class="muted">Нет сохранённых персональных сигналов в этом интервале.</li>{/each}</ul
-      >{/if}
+    {#if !isMessageMetric(metric)}<p class="small muted">Люди из чата в этом интервале</p>{#if participantStatus}<p
+          role="status">{participantStatus}</p
+        >{:else}<ul
+          >{#each people as person}<li
+              ><button
+                class={`text-button ${platformClass([person.observed ? 'twitch' : '', person.estimated ? 'youtube' : ''])}`}
+                onclick={() => onPerson(person.id)}>{person.name}</button
+              ><span
+                >{person.observed ? 'Twitch' : ''}{person.observed && person.estimated ? ' · ' : ''}{person.estimated
+                  ? 'YouTube · оценка'
+                  : ''}</span
+              ></li
+            >{:else}<li class="muted">Нет сохранённых персональных сигналов в этом интервале.</li>{/each}</ul
+        >{/if}{/if}
   </section>
 {/if}
 
 <style>
+  .bar-detail .text-button {
+    color: var(--text);
+  }
+  .twitch {
+    color: var(--twitch, #a970ff) !important;
+  }
+  .youtube {
+    color: var(--youtube, #ff5959) !important;
+  }
   .message-groups {
     margin-top: 12px;
   }

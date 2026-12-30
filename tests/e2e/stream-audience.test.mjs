@@ -7,6 +7,80 @@ import { launchBrowser } from '../helpers/browser.mjs';
 import { goto, saveCoverage } from '../helpers/browser-coverage.mjs';
 import { assertUiLayout } from '../helpers/ui-layout.mjs';
 
+async function addLinkedAccounts(page, base, minute) {
+  await page.route('**/api/v1/analytics?*', async (route) => {
+    const response = await route.fetch(),
+      data = await response.json();
+    for (const person of data.audience ?? []) {
+      if (person.name === 'Silent Viewer') {
+        person.accounts = [
+          { source: 'twitch', name: 'Silent Twitch' },
+          { source: 'youtube', name: 'Silent YouTube' },
+        ];
+        person.donations = { EUR: '500' };
+        person.intervals.push({ from: base, to: base + minute, kind: 'chat_proxy' });
+        person.intervals.push({ from: base + 3 * minute, to: base + 4 * minute, kind: 'chat_proxy' });
+      }
+      if (person.name === 'Talkative Viewer') {
+        person.donations = { RUB: '22800' };
+        person.accounts = [{ source: 'twitch', name: 'Talkative Twitch' }];
+      }
+    }
+    await route.fulfill({ response, json: data });
+  });
+}
+
+async function checkParticipantIntervals(rank) {
+  await rank.getByRole('button', { name: 'Интервалы Silent Viewer', exact: true }).click();
+  const intervals = rank.getByRole('region', { name: 'Интервалы Silent Viewer', exact: true });
+  assert.equal(
+    await intervals
+      .locator('.twitch')
+      .first()
+      .evaluate((el) => getComputedStyle(el).color),
+    'rgb(169, 112, 255)',
+  );
+  assert.equal(
+    await intervals
+      .locator('.youtube')
+      .first()
+      .evaluate((el) => getComputedStyle(el).color),
+    'rgb(255, 89, 89)',
+  );
+  for (const platform of ['Twitch', 'YouTube']) {
+    await intervals.getByText(`Пауза ${platform} · 2 мин`, { exact: true }).waitFor();
+  }
+}
+
+async function checkPlatformColors(page, bars, detail, mixed) {
+  const selector = page.getByLabel('Показатель графика стрима');
+  const twitch = detail.getByRole('button', { name: 'Talkative Viewer', exact: true });
+  const color = (button) => button.evaluate((el) => getComputedStyle(el).color);
+  const label = mixed.locator('..').locator('span');
+  assert.equal(await color(twitch), 'rgb(169, 112, 255)');
+  assert.equal(await color(mixed), 'rgb(169, 112, 255)');
+  assert.equal(await label.innerText(), 'Twitch');
+  assert.equal(await detail.getByRole('button', { name: 'Other Stream Viewer', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+  await selector.selectOption('viewers');
+  await bars.first().click();
+  assert.equal(
+    await mixed.evaluate((el) => el.classList.contains('twitch') || el.classList.contains('youtube')),
+    false,
+  );
+  assert.equal(await label.innerText(), 'Twitch · YouTube · оценка');
+  await selector.selectOption('youtubeViewers');
+  for (const index of [0, 3]) {
+    await bars.nth(index).click();
+    await detail.waitFor();
+    assert.equal(await color(mixed), 'rgb(255, 89, 89)');
+    assert.equal(await label.innerText(), 'YouTube · оценка');
+    assert.equal(await twitch.count(), 0);
+    await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+  }
+  await selector.selectOption('twitchViewers');
+}
+
 test(
   'stream audience ranks silent minutes, selects exact minute members, and supports touch and keyboard',
   { timeout: 60000 },
@@ -33,7 +107,8 @@ test(
       });
       await app.db.call('recordPoll', first, 'a', {
         startedAtMs: base + 5 * minute,
-        completedAtMs: base + 6 * minute,
+        // Five distinct minutes: Twitch 0–2 and 5, YouTube 0 and 3.
+        completedAtMs: base + 5 * minute + 1000,
         status: 'complete',
         userIds: ['silent'],
       });
@@ -78,25 +153,7 @@ test(
       page.setDefaultTimeout(10000);
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.route('**/api/v1/analytics?*', async (route) => {
-        const response = await route.fetch(),
-          data = await response.json();
-        for (const person of data.audience ?? []) {
-          if (person.name === 'Silent Viewer') {
-            person.accounts = [
-              { source: 'twitch', name: 'Silent Twitch' },
-              { source: 'youtube', name: 'Silent YouTube' },
-            ];
-            person.donations = { EUR: '500' };
-            person.intervals.push({ from: base, to: base + minute, kind: 'chat_proxy' });
-          }
-          if (person.name === 'Talkative Viewer') {
-            person.donations = { RUB: '22800' };
-            person.accounts = [{ source: 'twitch', name: 'Talkative Twitch' }];
-          }
-        }
-        await route.fulfill({ response, json: data });
-      });
+      await addLinkedAccounts(page, base, minute);
       await goto(page, app.bootstrap());
       await page.getByRole('button', { name: 'Стримы', exact: true }).click();
       await page.locator(`[data-session-id="${first}"]`).locator('.stream-open').click();
@@ -159,23 +216,7 @@ test(
       await rank.getByRole('button', { name: /^Время в чате/ }).click();
       assert.equal(await page.getByText('Последний замер:', { exact: false }).count(), 0);
       assert.equal(await page.getByRole('button', { name: 'Все донаты', exact: true }).count(), 0);
-      await rank.getByRole('button', { name: 'Интервалы Silent Viewer', exact: true }).click();
-      const intervals = rank.getByRole('region', { name: 'Интервалы Silent Viewer', exact: true });
-      assert.equal(
-        await intervals
-          .locator('.twitch')
-          .first()
-          .evaluate((el) => getComputedStyle(el).color),
-        'rgb(169, 112, 255)',
-      );
-      assert.equal(
-        await intervals
-          .locator('.youtube')
-          .first()
-          .evaluate((el) => getComputedStyle(el).color),
-        'rgb(255, 89, 89)',
-      );
-      await rank.getByText(/Пауза/).waitFor();
+      await checkParticipantIntervals(rank);
       await page.getByRole('tab', { name: 'Итоги', exact: true }).click();
       await page.getByRole('button', { name: '1 мин', exact: true }).click();
       await page.getByLabel('Показатель графика стрима').selectOption('twitchViewers');
@@ -188,19 +229,19 @@ test(
         await mkdir(evidence, { recursive: true });
         await page.screenshot({ path: join(evidence, 'stream-audience-desktop.png'), fullPage: true });
       }
-      assert.equal(await detail.getByRole('button', { name: 'Silent Viewer', exact: true }).count(), 1);
+      const mixed = detail.getByRole('button', { name: 'Silent Viewer', exact: true });
+      assert.equal(await mixed.count(), 1);
       assert.equal(await detail.getByRole('button', { name: 'Talkative Viewer', exact: true }).count(), 1);
-      assert.equal(await detail.getByRole('button', { name: 'Other Stream Viewer', exact: true }).count(), 0);
-      await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
+      await checkPlatformColors(page, bars, detail, mixed);
       await bars.nth(5).focus();
       await page.keyboard.press('Enter');
       await detail.waitFor();
-      assert.equal(await detail.getByRole('button', { name: 'Silent Viewer', exact: true }).count(), 1);
+      assert.equal(await mixed.count(), 1);
       assert.equal(await detail.getByRole('button', { name: 'Talkative Viewer', exact: true }).count(), 0);
       await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
       await bars.nth(3).click();
       assert.ok((await detail.textContent()).includes('нет данных'));
-      assert.equal(await detail.getByRole('button', { name: 'Silent Viewer', exact: true }).count(), 0);
+      assert.equal(await mixed.count(), 0);
       await page.getByRole('button', { name: 'Закрыть детализацию', exact: true }).click();
       await page.setViewportSize({ width: 390, height: 844 });
       assert.equal(await page.locator('.stream-feed').count(), 0);

@@ -33,6 +33,15 @@ export interface ClockActivity {
   knownViewerTotal?: number;
   knownViewerDuration?: number;
   partialViewerDuration?: number;
+  partialBotViewerTotal?: number;
+}
+function accumulateViewers(row: ClockActivity, point: Signal, duration: number) {
+  if (point.viewers == null) return;
+  row.knownViewerTotal = (row.knownViewerTotal ?? 0) + point.viewers * duration;
+  row.knownViewerDuration = (row.knownViewerDuration ?? 0) + duration;
+  if (!point.viewersPartial) return;
+  row.partialViewerDuration = (row.partialViewerDuration ?? 0) + duration;
+  if (point.botViewers) row.partialBotViewerTotal = (row.partialBotViewerTotal ?? 0) + point.botViewers * duration;
 }
 /** Preserve numerators and exposure so merging streams never averages averages. */
 export function clockActivity(
@@ -66,11 +75,7 @@ export function clockActivity(
       row = { day, minute, totals: Array(clockMetrics.length).fill(0), durations: Array(clockMetrics.length).fill(0) };
       rows.set(key, row);
     }
-    if (point.viewers != null) {
-      row.knownViewerTotal = (row.knownViewerTotal ?? 0) + point.viewers * duration;
-      row.knownViewerDuration = (row.knownViewerDuration ?? 0) + duration;
-      if (point.viewersPartial) row.partialViewerDuration = (row.partialViewerDuration ?? 0) + duration;
-    }
+    accumulateViewers(row, point, duration);
     if (point.donationAmounts)
       for (const [currency, amount] of Object.entries(point.donationAmounts)) {
         row.donationAmounts ??= {};
@@ -90,25 +95,21 @@ export function clockActivity(
   }
   return [...rows.values()];
 }
+function mergeViewerExposure(prior: ClockActivity, row: ClockActivity) {
+  prior.knownViewerTotal =
+    (prior.knownViewerTotal ?? prior.totals[0] ?? 0) + (row.knownViewerTotal ?? row.totals[0] ?? 0);
+  prior.knownViewerDuration =
+    (prior.knownViewerDuration ?? prior.durations[0] ?? 0) + (row.knownViewerDuration ?? row.durations[0] ?? 0);
+  prior.partialViewerDuration = (prior.partialViewerDuration ?? 0) + (row.partialViewerDuration ?? 0);
+  if (row.partialBotViewerTotal !== undefined)
+    prior.partialBotViewerTotal = (prior.partialBotViewerTotal ?? 0) + row.partialBotViewerTotal;
+}
 export function mergeClockActivity(rows: ClockActivity[], merged = new Map<string, ClockActivity>()): ClockActivity[] {
   for (const row of rows) {
     const key = `${row.day}:${row.minute}`,
       prior = merged.get(key);
     if (prior) {
-      for (const field of ['knownViewerTotal', 'knownViewerDuration', 'partialViewerDuration'] as const)
-        prior[field] =
-          (prior[field] ??
-            (field === 'knownViewerTotal'
-              ? (prior.totals[0] ?? 0)
-              : field === 'knownViewerDuration'
-                ? (prior.durations[0] ?? 0)
-                : 0)) +
-          (row[field] ??
-            (field === 'knownViewerTotal'
-              ? (row.totals[0] ?? 0)
-              : field === 'knownViewerDuration'
-                ? (row.durations[0] ?? 0)
-                : 0));
+      mergeViewerExposure(prior, row);
       row.totals.forEach((n, i) => (prior.totals[i] = (prior.totals[i] ?? 0) + n));
       prior.botTotals ??= Array(clockMetrics.length).fill(0);
       row.botTotals?.forEach((n, i) => (prior.botTotals![i] = (prior.botTotals![i] ?? 0) + n));
@@ -130,6 +131,17 @@ export function mergeClockActivity(rows: ClockActivity[], merged = new Map<strin
       });
   }
   return [...merged.values()];
+}
+function clockExposure(row: ClockActivity, index: number, includePartial: boolean) {
+  const known = includePartial && index === 0;
+  const total = row.totals[index] ?? 0;
+  const duration = row.durations[index] ?? 0;
+  return {
+    total: known ? (row.knownViewerTotal ?? total) : total,
+    duration: known ? (row.knownViewerDuration ?? duration) : duration,
+    botTotal: (row.botTotals?.[index] ?? 0) - (!known && index === 0 ? (row.partialBotViewerTotal ?? 0) : 0),
+    partial: known && (row.partialViewerDuration ?? 0) > 0,
+  };
 }
 export function clockActivitySeries(
   rows: ClockActivity[],
@@ -157,11 +169,11 @@ export function clockActivitySeries(
   for (const row of rows) {
     if (!matchesActivityDay(day, row.day)) continue;
     const bucket = buckets[Math.floor(row.minute / step)]!;
-    const known = includePartial && (watchMetric ?? metric) === 'viewers';
-    bucket.botTotal += row.botTotals?.[index] ?? 0;
-    bucket.total += known ? (row.knownViewerTotal ?? row.totals[index] ?? 0) : (row.totals[index] ?? 0);
-    bucket.duration += known ? (row.knownViewerDuration ?? row.durations[index] ?? 0) : (row.durations[index] ?? 0);
-    bucket.partial ||= known && (row.partialViewerDuration ?? 0) > 0;
+    const exposure = clockExposure(row, index, includePartial);
+    bucket.botTotal += exposure.botTotal;
+    bucket.total += exposure.total;
+    bucket.duration += exposure.duration;
+    bucket.partial ||= exposure.partial;
   }
   return buckets.map((b) => ({
     ...b,
@@ -213,30 +225,38 @@ export type PackedClockActivity = [
   number | null,
   number | null,
   number | null,
+  (number | null)?,
 ];
 export function packClockActivity(rows: ClockActivity[]): PackedClockActivity[] {
-  return rows.map((row) => [
-    row.day,
-    row.minute,
-    row.totals,
-    row.durations,
-    row.botTotals ?? null,
-    row.donationAmounts ?? null,
-    row.knownViewerTotal ?? null,
-    row.knownViewerDuration ?? null,
-    row.partialViewerDuration ?? null,
-  ]);
+  return rows.map((row) => {
+    const packed: PackedClockActivity = [
+      row.day,
+      row.minute,
+      row.totals,
+      row.durations,
+      row.botTotals ?? null,
+      row.donationAmounts ?? null,
+      row.knownViewerTotal ?? null,
+      row.knownViewerDuration ?? null,
+      row.partialViewerDuration ?? null,
+    ];
+    if (row.partialBotViewerTotal != null) packed[9] = row.partialBotViewerTotal;
+    return packed;
+  });
 }
 export function unpackClockActivity(rows: PackedClockActivity[]): ClockActivity[] {
-  return rows.map(([day, minute, totals, durations, bots, money, knownTotal, knownDuration, partialDuration]) => ({
-    day,
-    minute,
-    totals,
-    durations,
-    ...(bots === null ? {} : { botTotals: bots }),
-    ...(money === null ? {} : { donationAmounts: money }),
-    ...(knownTotal === null ? {} : { knownViewerTotal: knownTotal }),
-    ...(knownDuration === null ? {} : { knownViewerDuration: knownDuration }),
-    ...(partialDuration === null ? {} : { partialViewerDuration: partialDuration }),
-  }));
+  return rows.map(
+    ([day, minute, totals, durations, bots, money, knownTotal, knownDuration, partialDuration, partialBotTotal]) => ({
+      day,
+      minute,
+      totals,
+      durations,
+      ...(bots === null ? {} : { botTotals: bots }),
+      ...(money === null ? {} : { donationAmounts: money }),
+      ...(knownTotal === null ? {} : { knownViewerTotal: knownTotal }),
+      ...(knownDuration === null ? {} : { knownViewerDuration: knownDuration }),
+      ...(partialDuration === null ? {} : { partialViewerDuration: partialDuration }),
+      ...(partialBotTotal == null ? {} : { partialBotViewerTotal: partialBotTotal }),
+    }),
+  );
 }

@@ -42,7 +42,7 @@ export type ComparisonSettings = Pick<
 
 /** Compute all pairwise counts in one pass so switching baseline requires no other report or audience IDs on the client. */
 export function compareStreams(
-  history: AnalyticsHistory,
+  history: Pick<AnalyticsHistory, 'query'>,
   ids: string[],
   sessions: Record<string, unknown>[],
   settings: ComparisonSettings,

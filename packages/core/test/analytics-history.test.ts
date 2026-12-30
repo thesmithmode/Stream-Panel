@@ -7,6 +7,61 @@ import { AnalyticsWorkspace } from '../src/analytics-workspace.js';
 import { audienceAnalytics } from '../src/analytics.js';
 const base = Date.UTC(2026, 9, 1),
   minute = 60000;
+test('viewers preview matches viewer samples without building reports or rolling membership', (t) => {
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'viewer-preview', base, 'platform', base);
+    s.attachPlatformStream(id, 'youtube', 'yt-owner', 'video', base, base, null, '');
+    s.streamSample(id, base, 'game', 'Game', '', 11);
+    s.youtubeViewers(base, 4, id);
+    s.recordPoll(id, 'owner', {
+      startedAtMs: base,
+      completedAtMs: base + minute,
+      status: 'complete',
+      userIds: ['viewer'],
+    });
+    s.endSession(id, base + 3 * minute);
+    const q = { sessionId: id, fromMs: 0, toMs: base + 4 * minute, rollingCore: true, timezone: 'UTC' };
+    const expected = audienceAnalytics((s as any).reads, q).timeline.map(
+      ({ at, viewers, twitchViewers, youtubeViewers, viewersPartial, isBreak }) => ({
+        at,
+        viewers,
+        twitchViewers,
+        youtubeViewers,
+        viewersPartial,
+        isBreak,
+      }),
+    );
+    const history = (s as any).history;
+    t.mock.method(history, 'query', () => {
+      throw Error('full report');
+    });
+    const preview = s.viewersPreview(q);
+    assert.equal(preview.streamPreview, true);
+    assert.equal(preview.viewersOnly, true);
+    assert.equal(preview.preparing, true);
+    assert.equal('messages' in preview.timeline[0]!, false);
+    assert.deepEqual(
+      preview.timeline.map(({ at, viewers, twitchViewers, youtubeViewers, viewersPartial, isBreak }) => ({
+        at,
+        viewers,
+        twitchViewers,
+        youtubeViewers,
+        viewersPartial,
+        isBreak,
+      })),
+      expected,
+    );
+    const live = s.startSession('owner', 'viewer-preview-live', base + 5 * minute, 'platform', base + 5 * minute);
+    const liveOptions = { ...q, sessionId: live, toMs: base + 7 * minute };
+    s.streamSample(live, base + 5 * minute, 'game', 'Game', '', 4);
+    assert.equal(s.viewersPreview(liveOptions).timeline[0]!.twitchViewers, 3);
+    s.streamSample(live, base + 6 * minute, 'game', 'Game', '', 8);
+    assert.equal(s.viewersPreview(liveOptions).timeline[1]!.twitchViewers, 7);
+  } finally {
+    s.close();
+  }
+});
 test('live stream reports respect distinct cutoffs within the current second', (t) => {
   const now = base + minute + 900;
   t.mock.method(Date, 'now', () => now);
@@ -445,6 +500,41 @@ test('cached money, platform inference and core rules match raw analytics after 
     const live = s.startSession('owner', 'live', base + 9 * 86400000, 'platform', base + 9 * 86400000);
     assert.equal(ready(h, opts).summary.streams, 3);
     assert.equal(db.prepare('SELECT count(*) n FROM analytics_stream_cache WHERE session_id=?').get(live).n, 0);
+  } finally {
+    s.close();
+  }
+});
+
+test('history without disk cache reads one live snapshot for both audience and timeline passes', (t) => {
+  const now = base + 3 * minute;
+  t.mock.method(Date, 'now', () => now);
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'live-history', base, 'platform', base);
+    s.ingest({
+      source: 'twitch',
+      accountId: 'owner',
+      externalId: 'live-message',
+      type: 'chat.message',
+      actor: { externalId: 'viewer', displayName: 'Viewer' },
+      occurredAtMs: base + minute,
+      receivedAtMs: base + minute,
+      sourceTime: null,
+      timeQuality: 'provider',
+      transport: 'eventsub',
+      payload: { count: 1 },
+    });
+    const history = new AnalyticsHistory(logicalReadDatabase(s['db']), { maxTotalBytes: 0 });
+    const reads = t.mock.method(history, 'streamReport');
+    const report = ready(history, { ...options, toMs: now });
+    assert.equal(reads.mock.callCount(), 1);
+    assert.equal(reads.mock.calls[0]!.arguments[0].sessionId, id);
+    assert.equal(report.summary.messages, 1);
+    assert.equal(report.streamComparison[0].id, id);
+    assert.equal(
+      report.timeline.reduce((sum: number, row: { messages: number }) => sum + row.messages, 0),
+      1,
+    );
   } finally {
     s.close();
   }
@@ -1887,6 +1977,85 @@ test('rolling core is calculated from completed streams and ignores unrelated li
     s.endSession(live, at + 2 * minute);
     assert.equal(read().audience[0]?.core, true);
     assert.ok(rosterReads > 0);
+  } finally {
+    s.close();
+  }
+});
+
+test('preparing counts a live stream as ready without building or caching a closed-stream report', (t) => {
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'prepare-live', base, 'platform', base);
+    const history = (s as any).history as AnalyticsHistory;
+    const build = t.mock.method(history as any, 'build', () => {
+      throw new Error('live stream must not be baked');
+    });
+    assert.deepEqual(history.prepare({ fromMs: base, toMs: base + minute, sessionId: id }), {
+      preparing: false,
+      ready: 1,
+      total: 1,
+    });
+    assert.equal(build.mock.callCount(), 0);
+    assert.equal(
+      (s as any).db.prepare('SELECT count(*) n FROM analytics_stream_cache WHERE session_id=?').get(id).n,
+      0,
+    );
+  } finally {
+    s.close();
+  }
+});
+
+test('background jobs retry after backoff and remove the job after a successful report', (t) => {
+  let now = base + 10 * minute;
+  t.mock.method(Date, 'now', () => now);
+  const s = new StreamStore(':memory:');
+  try {
+    const id = s.startSession('owner', 'retry-report', base, 'platform', base);
+    s.endSession(id, base + minute);
+    const db = (s as any).db;
+    db.prepare('DELETE FROM analytics_jobs').run();
+    db.prepare('INSERT INTO analytics_jobs(session_id) VALUES(?)').run(id);
+    const history = (s as any).history;
+    const original = history.streamReport.bind(history);
+    let calls = 0;
+    t.mock.method(history, 'streamReport', (options: any) => {
+      calls++;
+      if (calls === 1) throw new Error('temporary report failure');
+      if (calls === 2) throw 'temporary non-error failure';
+      return original(options);
+    });
+    const options = { fromMs: base, toMs: base + 2 * minute };
+    const job = () => db.prepare('SELECT attempts,retry_at_ms,error FROM analytics_jobs WHERE session_id=?').get(id);
+
+    assert.throws(() => history.advanceOne(options), /temporary report failure/);
+    assert.deepEqual(job(), { attempts: 1, retry_at_ms: now + 2000, error: 'temporary report failure' });
+    assert.deepEqual(history.advanceOne(options), { pending: 0 });
+    assert.equal(calls, 1);
+    now += 2000;
+    assert.throws(
+      () => history.advanceOne(options),
+      (error: unknown) => error === 'temporary non-error failure',
+    );
+    assert.deepEqual(job(), { attempts: 2, retry_at_ms: now + 4000, error: 'ANALYTICS_JOB_FAILED' });
+    now += 4000;
+    assert.deepEqual(history.advanceOne(options), { pending: 0 });
+    assert.equal(calls, 3);
+    assert.equal(job(), undefined);
+  } finally {
+    s.close();
+  }
+});
+
+test('background processing removes a job whose session no longer exists', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const db = (s as any).db;
+    db.prepare('DELETE FROM analytics_jobs').run();
+    db.prepare('INSERT INTO analytics_jobs(session_id) VALUES(?)').run('missing-session');
+    const history = (s as any).history;
+    assert.deepEqual(history.advanceOne({ fromMs: base, toMs: base + minute }), { pending: 1 });
+    assert.equal(db.prepare('SELECT count(*) n FROM analytics_jobs').get().n, 0);
+    assert.deepEqual(history.advanceOne({ fromMs: base, toMs: base + minute }), { pending: 0 });
   } finally {
     s.close();
   }

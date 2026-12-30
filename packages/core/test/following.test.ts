@@ -112,6 +112,45 @@ test('EventSub follow beats an older poll and retains exact follow time after th
     s.close();
   }
 });
+test('a follow event belongs only to its identity after people are merged', () => {
+  const s = new StreamStore(':memory:');
+  try {
+    const stream = s.observePlatformStream('twitch', 'owner', 'one', at, at, null, 'Stream')!;
+    const first = event(s, 'first', 'chat.message', at);
+    const second = s.ingest({
+      source: 'twitch',
+      accountId: 'owner',
+      externalId: 'second',
+      type: 'chat.message',
+      actor: { externalId: 'other', displayName: 'Other' },
+      occurredAtMs: at,
+      receivedAtMs: at,
+      sourceTime: null,
+      timeQuality: 'provider',
+      transport: 'eventsub',
+      payload: { text: 'hi' },
+    }).personId!;
+    s.merge(second, first, s.personRevision(second), s.personRevision(first), at);
+    s.followingSnapshot('twitch', 'owner', [], true, at);
+    event(s, 'follow', 'follow', at + m);
+    s.endSession(stream, at + 2 * m);
+    const rows = s.personFollowing(first, stream);
+    const followed = rows.find((row) => row.externalId === 'viewer')!;
+    const other = rows.find((row) => row.externalId === 'other')!;
+    assert.equal(followed.status, true);
+    assert.equal(followed.followedDuringStreamMs, at + m);
+    assert.equal(other.status, false);
+    assert.equal(other.streamStatus, false);
+    assert.equal(other.followedDuringStreamMs, null);
+    assert.deepEqual(
+      other.history.map((entry) => entry.status),
+      [false],
+    );
+    assert.equal(s.followingAnalytics(stream).newFollowers[0]!.personId, first);
+  } finally {
+    s.close();
+  }
+});
 test('follower snapshots reject malformed input without overwriting existing raw history', () => {
   const s = new StreamStore(':memory:');
   try {

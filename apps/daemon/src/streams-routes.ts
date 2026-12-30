@@ -17,6 +17,7 @@ type Store = StorePort<
   | 'unmergeSessions'
   | 'analytics'
   | 'cachedStreamPreview'
+  | 'viewersPreview'
   | 'clockAudience'
   | 'channelOverview'
   | 'donationPeriodTotals'
@@ -33,6 +34,16 @@ type Store = StorePort<
   | 'streamMetadata'
   | 'summary'
 >;
+function validateStreamWindow(q: Record<string, unknown>) {
+  for (const field of ['streamFrom', 'streamTo', 'streamOffset', 'streamLimit'])
+    if (
+      q[field] !== undefined &&
+      (!Number.isSafeInteger(Number(q[field])) ||
+        Number(q[field]) < 0 ||
+        (field === 'streamLimit' && Number(q[field]) > 100))
+    )
+      throw Error('INVALID_ANALYTICS_FILTER');
+}
 export function registerStreamsRoutes(app: FastifyInstance, db: Store, configuration: ConfigurationPort) {
   const botsFor = (query: unknown) => analyticsBotLogins(object(query), configuration.value);
   app.post('/api/v1/followers/person', (request) => {
@@ -91,14 +102,7 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
       if (source !== 'all' && source !== 'twitch' && source !== 'youtube') throw new Error('INVALID_ANALYTICS_FILTER');
       if (coreRule !== 'either' && coreRule !== 'both' && coreRule !== 'frequency')
         throw new Error('INVALID_ANALYTICS_FILTER');
-      for (const field of ['streamFrom', 'streamTo', 'streamOffset', 'streamLimit'])
-        if (
-          q[field] !== undefined &&
-          (!Number.isSafeInteger(Number(q[field])) ||
-            Number(q[field]) < 0 ||
-            (field === 'streamLimit' && Number(q[field]) > 100))
-        )
-          throw Error('INVALID_ANALYTICS_FILTER');
+      validateStreamWindow(q);
       const now = Date.now();
       const options: AnalyticsOptions = {
         rollingCore: true,
@@ -152,6 +156,13 @@ export function registerStreamsRoutes(app: FastifyInstance, db: Store, configura
         ownerId: configuration.value.twitch?.userId ?? '',
         youtubeAccount: configuration.value.youtube?.userId ?? configuration.value.youtubeAccountId ?? '',
       };
+      if (
+        request.routeOptions.url === '/api/v1/analytics' &&
+        sessionId &&
+        !panel &&
+        string(q.streamPreview) === 'viewers'
+      )
+        return conditionalResponse(request, reply, await db.call('viewersPreview', options));
       const saved =
         options.streamPreview && request.routeOptions.url === '/api/v1/analytics'
           ? await db.call('cachedStreamPreview', options)

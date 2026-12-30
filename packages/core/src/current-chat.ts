@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { AudienceQueries } from './audience-queries.js';
+import type { AudienceQueries } from './audience-queries.js';
 import { unionSpans } from './analytics.js';
 
 export interface CurrentChatter {
@@ -33,7 +33,7 @@ export class CurrentChatQueries {
   private cache = new Map<string, CurrentChat>();
   constructor(
     private readonly db: Database.Database,
-    private readonly audience: AudienceQueries,
+    private readonly audience: Pick<AudienceQueries, 'botJson' | 'notBotClause'>,
   ) {}
   read(
     sessionId: string,

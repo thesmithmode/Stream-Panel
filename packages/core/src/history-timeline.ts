@@ -28,6 +28,9 @@ type MessageField =
   | 'followerMessages'
   | 'followerTwitchMessages'
   | 'followerYoutubeMessages';
+function unknownMessages(total: number, bots: number | undefined, regular: number, followers: number) {
+  return Math.max(0, total - (bots ?? 0) - regular - followers);
+}
 /** Daily means preserve duration weighting; message counts remain sums. */
 export class HistoryTimeline {
   private rows = new Map<number, DayRow>();
@@ -231,7 +234,7 @@ export class HistoryTimeline {
       }
     }
   }
-  values(): Report['timeline'] {
+  private roleCounts() {
     const roles = new Map<number, number[]>();
     for (const [id, cells] of this.personDays) {
       const person = this.people.get(id),
@@ -243,6 +246,10 @@ export class HistoryTimeline {
         values.forEach((n, i) => (row[offset + i]! += n));
       }
     }
+    return roles;
+  }
+  values(): Report['timeline'] {
+    const roles = this.roleCounts();
     return [...this.rows.values()]
       .sort((a, b) => a.at - b.at)
       .map((row) => {
@@ -296,20 +303,23 @@ export class HistoryTimeline {
                   ? ytN || 1
                   : n || 1);
         point.botViewers = (point.botTwitchViewers ?? 0) + (point.botYoutubeViewers ?? 0);
-        point.unknownMessages = Math.max(
-          0,
-          base.messages - (base.botMessages ?? 0) - base.regularMessages - base.followerMessages,
+        point.unknownMessages = unknownMessages(
+          base.messages,
+          base.botMessages,
+          base.regularMessages,
+          base.followerMessages,
         );
-        point.unknownTwitchMessages = Math.max(
-          0,
-          base.twitchMessages -
-            (base.botTwitchMessages ?? 0) -
-            base.regularTwitchMessages -
-            base.followerTwitchMessages,
+        point.unknownTwitchMessages = unknownMessages(
+          base.twitchMessages,
+          base.botTwitchMessages,
+          base.regularTwitchMessages,
+          base.followerTwitchMessages,
         );
-        point.unknownYoutubeMessages = Math.max(
-          0,
-          base.youtubeMessages - base.regularYoutubeMessages - base.followerYoutubeMessages,
+        point.unknownYoutubeMessages = unknownMessages(
+          base.youtubeMessages,
+          base.botYoutubeMessages,
+          base.regularYoutubeMessages,
+          base.followerYoutubeMessages,
         );
         return point;
       });

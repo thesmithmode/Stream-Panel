@@ -14,6 +14,7 @@ export const storeOperations = {
   donationPeriodTotals: 'cached',
   analytics: 'cached',
   cachedStreamPreview: 'read',
+  viewersPreview: 'read',
   clockAudience: 'cached',
   warmAnalytics: 'maintenance',
   advanceAnalytics: 'maintenance',

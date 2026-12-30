@@ -220,11 +220,9 @@ test('YouTube subscriber collection paginates and stores available subscribers w
       );
     };
     const c = new YouTubeConnection(config, db, 'https://panel.test/callback', 'ruslan', request, () => at);
-    const runtime = c as unknown as {
-      collectSubscribers(tokens: any, valid: () => boolean, at: number): Promise<void>;
-    };
+    const collector = c['backgroundCollector'];
     try {
-      await runtime.collectSubscribers(
+      await collector.collectSubscribers(
         tokens,
         () => {
           if (mode === 'cancel-final' && valid && requests === 2) {
@@ -234,6 +232,7 @@ test('YouTube subscriber collection paginates and stores available subscribers w
           return valid;
         },
         at,
+        false,
       );
       if (['ok', 'fallback', 'partial', 'cancel-store', 'negative-date'].includes(mode)) {
         assert.equal(writes[0][0], 'followingSnapshot');

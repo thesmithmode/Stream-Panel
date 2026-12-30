@@ -268,11 +268,13 @@ test('stream summary includes every platform participant, deduplicates linked pe
     let summary = s.summary(session);
     assert.equal(summary.messages, 4);
     assert.equal(summary.uniquePersons, 3);
+    assert.equal(summary.uniqueIdentities, 1);
     assert.equal((summary.participants as any[]).length, 3);
     s.merge('youtube:author', tw, s.personRevision('youtube:author'), s.personRevision(tw), at + minute);
     summary = s.summary(session);
     assert.equal(summary.messages, 4);
     assert.equal(summary.uniquePersons, 2);
+    assert.equal(summary.uniqueIdentities, 1);
     assert.equal((summary.participants as any[]).find((p) => p.personId === tw).messages, 3);
     assert.equal(s.summary().messages, 4);
     s.endSession(session, at + 3 * minute);

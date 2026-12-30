@@ -124,6 +124,57 @@ test('writes through another client invalidate long-lived analytics without cros
   }
 });
 
+test('default people pages use the analytical worker for files and observe new facts', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-people-lane-')),
+    file = new StoreClient(join(dir, 'data.sqlite')),
+    memory = new StoreClient(':memory:');
+  try {
+    await Promise.all([file.ready, memory.ready]);
+    for (const client of [file, memory]) {
+      const facts = (client as any).worker;
+      const post = t.mock.method(facts, 'postMessage');
+      assert.equal((await client.call('personsPage')).total, 0);
+      await client.call('createPerson', 'New person');
+      assert.equal((await client.call('personsPage')).total, 1);
+      assert.equal(
+        post.mock.calls.some((call: any) => call.arguments[0]?.method === 'personsPage'),
+        client === memory,
+      );
+      if (client === file) assert.notEqual((client as any).analyticsClient.worker, facts);
+      else assert.equal((client as any).analyticsClient, undefined);
+      post.mock.restore();
+    }
+  } finally {
+    await Promise.all([file.stop(), memory.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('viewers preview uses the analytical worker for files and the facts worker for memory', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sp-preview-lane-')),
+    file = new StoreClient(join(dir, 'data.sqlite')),
+    memory = new StoreClient(':memory:');
+  try {
+    await Promise.all([file.ready, memory.ready]);
+    const at = Date.now() - 60000;
+    for (const client of [file, memory]) {
+      const id = String(await client.call('startSession', 'owner', 'preview-lane', at, 'platform', at));
+      const facts = (client as any).worker;
+      const post = t.mock.method(facts, 'postMessage');
+      const result = await client.call('viewersPreview', { sessionId: id, fromMs: 0, toMs: Date.now() });
+      assert.equal(result.viewersOnly, true);
+      const sentToFacts = post.mock.calls.some((call: any) => call.arguments[0]?.method === 'viewersPreview');
+      assert.equal(sentToFacts, client === memory);
+      if (client === file) assert.notEqual((client as any).analyticsClient.worker, facts);
+      else assert.equal((client as any).analyticsClient, undefined);
+      post.mock.restore();
+    }
+  } finally {
+    await Promise.all([file.stop(), memory.stop()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a failed analytics worker recovers once for concurrent readers while collection stays available', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sp-analytics-recovery-')),
     path = join(dir, 'data.sqlite'),

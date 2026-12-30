@@ -157,7 +157,7 @@ export class StreamFacts {
     };
     const members = this.db.prepare('SELECT member_id FROM session_groups WHERE group_id=? ORDER BY member_id').all(id);
     const fields = {
-      format: 7,
+      format: q.excludedLogins === false ? 8 : 7,
       members,
       from: q.fromMs,
       to: q.toMs,

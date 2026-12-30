@@ -1,7 +1,13 @@
 <script lang="ts">
   import { screenVersion, refreshInterval, type Changes } from './refresh-policy';
-  import { setServerVersions, bumpReadRevision, getAuthorizationRevision, getDataRevision } from './api';
-  import { clearAnalyticsCache } from './analytics-cache';
+  import {
+    getServerRevision,
+    setServerVersions,
+    bumpReadRevision,
+    getAuthorizationRevision,
+    getDataRevision,
+  } from './api';
+  import { bindStreamVersion, clearAnalyticsCache } from './analytics-cache';
   import DonationTotal from './DonationTotal.svelte';
   import ComparisonPanel from './ComparisonPanel.svelte';
   import StreamHistory from './StreamHistory.svelte';
@@ -127,7 +133,12 @@
     connectionLost = $state(false),
     scopeMount = $state(0);
   let outdated = $state(false);
-  let refreshTask: { epoch: number; task: Promise<void>; controller: AbortController } | null = null;
+  let refreshTask: {
+    epoch: number;
+    versions: Promise<Changes>;
+    task: Promise<void>;
+    controller: AbortController;
+  } | null = null;
   const cache = new PanelCache<AuthStatus>();
   const screenScope = () => ({
     profile,
@@ -354,6 +365,51 @@
     ['connections', 'Интеграции'],
     ['settings', 'Настройки'],
   ] as const;
+  let reportRevision = $state(0);
+  async function waitForVersion() {
+    // Navigation starts refresh in the same tick as the new screen mounts.
+    await tick();
+    if (refreshTask?.epoch === epoch) await refreshTask.versions;
+    else if (!getServerRevision(profile, 'stream:' + sessionFilter)) await refresh();
+  }
+  function updateVersions(next: Changes, fresh: boolean) {
+    const scope = 'stream:' + sessionFilter;
+    const previous = getServerRevision(profile, scope);
+    setServerVersions(profile, next);
+    if (fresh && scopeReady) bumpReadRevision(profile);
+    if (tab !== 'stream') return;
+    if (!previous) bindStreamVersion(profile, sessionFilter);
+    if (fresh || (previous && previous !== getServerRevision(profile, scope))) reportRevision++;
+  }
+  function readHistory(
+    key: string,
+    path: string,
+    domain: string,
+    signal: AbortSignal,
+    fresh: boolean,
+    current: number,
+  ) {
+    const target = key === 'sessions' ? `sessions?${historyQuery()}` : path;
+    return screenData<HistoryResult | CalendarDay[]>(target, domain, signal, fresh, (cached) => {
+      if (current !== epoch) return;
+      if (key === 'calendar') calendarDays = cached as CalendarDay[];
+      else {
+        applySessions(cached as HistoryResult);
+        historyPending = false;
+      }
+    }).catch(() => null);
+  }
+  function startHistoryRead(current: number, signal: AbortSignal) {
+    if (tab !== 'sessions' || !historyPending || inCalendar() || !changes) return;
+    const domain = 'stream-history:' + screenVersion('sessions', '', changes);
+    const task = screenData<HistoryResult>(`sessions?${historyQuery()}`, domain, signal).catch(() => null);
+    void task.then((result) => {
+      if (current !== epoch || signal.aborted || !result || !historyPending) return;
+      applySessions(result);
+      historyPending = false;
+    });
+    return { domain, task };
+  }
   async function refresh(fresh = false, initialStatus?: AuthStatus, affectedPeople?: string[]) {
     const current = epoch;
     if (refreshTask?.epoch === current) {
@@ -365,6 +421,7 @@
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(new ConnectionError()), 12000);
     let pending = true;
+    let earlyHistory: ReturnType<typeof startHistoryRead>;
     if (
       !fresh &&
       !initialStatus &&
@@ -373,14 +430,13 @@
       !comparison.length &&
       ((tab === 'sessions' && historyPending) || (tab === 'stream' && !scopeReady))
     ) {
-      void restoreViewedScreen(() => pending && !controller.signal.aborted);
+      earlyHistory = startHistoryRead(current, controller.signal);
+      void restoreViewedScreen(() => pending && !controller.signal.aborted && (!earlyHistory || historyPending));
     }
+    const query = new URLSearchParams(sessionFilter ? { session: sessionFilter } : {});
+    const versions = api<Changes>(`changes?${query}`, undefined, controller.signal);
     const task = (async () => {
-      const next = await api<Changes>(
-        `changes?${new URLSearchParams(sessionFilter ? { session: sessionFilter } : {})}`,
-        undefined,
-        controller.signal,
-      );
+      const next = await versions;
       if (current !== epoch) return;
       const previous = changes,
         changed =
@@ -394,8 +450,7 @@
         !previous ||
         previous.versions.subscribers !== next.versions.subscribers ||
         previous.versions.follows !== next.versions.follows;
-      setServerVersions(profile, next);
-      if (fresh && scopeReady) bumpReadRevision(profile);
+      updateVersions(next, fresh);
       const history = tab === 'sessions' && !comparison.length;
       const calendar = inCalendar();
       const requests = viewRequests(tab as View, sessionFilter, comparison.length > 0);
@@ -411,25 +466,18 @@
                   fresh ||
                   !scopeReady ||
                   (history &&
-                    (historyPending || historyError || secondPageMissing || preferActiveMonthEpoch === current)),
+                    (earlyHistory ||
+                      historyPending ||
+                      historyError ||
+                      secondPageMissing ||
+                      preferActiveMonthEpoch === current)),
             )
             .map(async ([key, path]) => {
               if (history && (key === 'sessions' || key === 'calendar')) {
-                const target = key === 'sessions' ? `sessions?${historyQuery()}` : path;
-                const result = await screenData<HistoryResult | CalendarDay[]>(
-                  target,
-                  historyDomain,
-                  controller.signal,
-                  fresh,
-                  (cached) => {
-                    if (current !== epoch) return;
-                    if (key === 'calendar') calendarDays = cached as CalendarDay[];
-                    else {
-                      applySessions(cached as HistoryResult);
-                      historyPending = false;
-                    }
-                  },
-                ).catch(() => null);
+                const result =
+                  key === 'sessions' && earlyHistory?.domain === historyDomain
+                    ? await earlyHistory.task
+                    : await readHistory(key, path, historyDomain, controller.signal, fresh, current);
                 return [key, result];
               }
               return [
@@ -512,7 +560,7 @@
       if (subscribersChanged || fresh) window.dispatchEvent(new Event('sp:subscribers-refresh'));
       window.dispatchEvent(new Event('sp:clock-refresh'));
     })();
-    refreshTask = { epoch: current, task, controller };
+    refreshTask = { epoch: current, versions, task, controller };
     try {
       await task;
     } finally {
@@ -799,9 +847,9 @@
         if (!alive) return;
         if (profile === authProfile) {
           status = auth;
-          const restoring = epoch;
-          await restoreViewedScreen(() => alive);
-          if (!alive || restoring !== epoch || authorization !== getAuthorizationRevision()) return;
+          void restoreViewedScreen(
+            () => alive && authorization === getAuthorizationRevision() && lastSuccessfulRefresh === null,
+          ).catch(() => {});
           authorized = true;
           loading = false;
         }
@@ -1078,7 +1126,10 @@
         >{/if}
       {#if error}<p role="alert" class="notice error">{error}</p>{/if}
       {#key `${profile}:${tab}:${sessionFilter}:${scopeMount}`}
-        {#if !scopeReady}<div class="panel empty" role="status">Загружаем данные…</div>{:else}
+        {#if !scopeReady && !(tab === 'stream' && sessionFilter && status && (!routeSection || routeSection === 'summary'))}<div
+            class="panel empty"
+            role="status">Загружаем данные…</div
+          >{:else}
           {#if tab === 'people'}<div class="session-picker">
               <PeriodSelect
                 label="Период аналитики"
@@ -1114,6 +1165,9 @@
               connect={() => navigate('connections')}
             />
           {:else if tab === 'stream'}<Overview
+              ready={scopeReady}
+              {reportRevision}
+              {waitForVersion}
               donationConnection={status.donationalerts?.state}
               section={routeSection}
               onSection={sectionChanged}
