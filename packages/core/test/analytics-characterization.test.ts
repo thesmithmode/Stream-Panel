@@ -28,6 +28,17 @@ const stable = (value: unknown) =>
   );
 const hash = (value: unknown) => createHash('sha256').update(stable(value)).digest('hex');
 
+function recordReport(results: Record<string, string>, label: string, value: unknown) {
+  assert.equal(results[label], undefined, label);
+  const report = value as Partial<ReturnType<typeof audienceAnalytics>> | undefined;
+  // Keep the original hashes as proof that only the new clock field changed.
+  if (report?.activityClock?.some((row) => row.partialBotViewerTotal !== undefined)) {
+    const activityClock = report.activityClock.map(({ partialBotViewerTotal: _, ...row }) => row);
+    results[`${label} without partial bot exposure`] = hash({ ...report, activityClock });
+  }
+  results[label] = hash(value);
+}
+
 // Unlike the frozen ingestion facts, the overview is derived. Check every row
 // against the original messages independently of the migration and its triggers.
 function checkOverviewCounts(db: Database.Database) {
@@ -48,6 +59,25 @@ function checkOverviewCounts(db: Database.Database) {
     db.prepare('SELECT * FROM overview_message_counts ORDER BY platform,account_id,actor').all(),
     expected,
   );
+}
+
+function recordTables(reads: Database.Database, run: (label: string, read: () => unknown) => unknown) {
+  // Ingestion: hash the ordered contents of each table in the synthetic profile.
+  for (const { name } of reads
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'analytics_%' AND name<>'overview_message_counts' ORDER BY name",
+    )
+    .all() as { name: string }[]) {
+    // Every column orders the rows, so the dump does not depend on rowids or on the query plan.
+    const columns = reads
+      .prepare(`SELECT * FROM "${name}" LIMIT 0`)
+      .columns()
+      .map((_, i) => i + 1)
+      .join(',');
+    run(`table ${name} (SHA-256 of ordered rows)`, () =>
+      reads.prepare(`SELECT * FROM "${name}" ORDER BY ${columns}`).all(),
+    );
+  }
 }
 
 function checkCharacterization(results: Record<string, string>) {
@@ -85,8 +115,7 @@ test('analytics, insights and ingestion outputs match the recorded characterizat
       } catch (error) {
         value = { error: (error as Error).message };
       }
-      assert.equal(results[label], undefined, label);
-      results[label] = hash(value);
+      recordReport(results, label, value);
       return value;
     };
     const settle = <T>(fn: () => T): T => {
@@ -226,20 +255,7 @@ test('analytics, insights and ingestion outputs match the recorded characterizat
       });
     }
     checkOverviewCounts(reads);
-    // Ingestion: every stored fact, in insertion order.
-    for (const { name } of reads
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'analytics_%' AND name<>'overview_message_counts' ORDER BY name",
-      )
-      .all() as { name: string }[]) {
-      // Every column orders the rows, so the dump does not depend on rowids or on the query plan.
-      const columns = reads
-        .prepare(`SELECT * FROM "${name}" LIMIT 0`)
-        .columns()
-        .map((_, i) => i + 1)
-        .join(',');
-      run(`table ${name}`, () => reads.prepare(`SELECT * FROM "${name}" ORDER BY ${columns}`).all());
-    }
+    recordTables(reads, run);
     checkCharacterization(results);
   } finally {
     store.close();

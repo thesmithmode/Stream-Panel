@@ -181,6 +181,8 @@ test('bot viewer averages use the same partial-sample policy as viewer averages 
     [{ from: base, to: base + minute }],
     'Europe/Moscow',
   );
+  assert.equal(full[0]!.partialBotViewerTotal, undefined);
+  assert.equal(partial[0]!.partialBotViewerTotal, 2 * minute);
   for (const rows of [
     [...full, ...partial],
     mergeClockActivity([...full, ...partial]),

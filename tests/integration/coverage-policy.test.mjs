@@ -271,6 +271,8 @@ test('the measured snapshot and separately measured files pass the no-regression
       // Combined coverage from workflow 51169170997, artifact 17594451923 (49/49, 39/40, 2/2).
       ['apps/web/src/person-option-labels.ts', '97e68000dec2723413d5e8242a1fef8ef858cb26'],
       ...extractedModules,
+      ['packages/core/src/overview-activity.ts', '635aa2967e0ceb08fed678ade43e8a7783dd33b6'],
+      ['packages/core/src/overview-message-schema.ts', '635aa2967e0ceb08fed678ade43e8a7783dd33b6'],
     ],
   );
   assert.equal(baselineMap.files().length - supplemental.length, 200);
