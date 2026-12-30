@@ -71,6 +71,25 @@ for (const kind of ['chat.message_delete', 'chat.clear', 'chat.clear_user_messag
     }
   });
 
+test('clearing chat redacts messages without rewriting overview counts', () => {
+  const store = new StreamStore(':memory:');
+  try {
+    store.ingest(message('first', 60000));
+    store.ingest(message('second', 61000));
+    assert.equal(store.channelOverview().messages, 2);
+    for (const action of ['INSERT', 'UPDATE', 'DELETE'])
+      store['db'].exec(`CREATE TEMP TRIGGER reject_count_${action} BEFORE ${action} ON overview_message_counts
+        BEGIN SELECT RAISE(ABORT, 'unexpected count write'); END;`);
+    store.ingest(moderation('chat.clear', 'clear', 120000, {}));
+    const messages = store.events().filter((row) => row.type === 'chat.message');
+    assert.equal(messages.length, 2);
+    for (const row of messages) assert.equal((row.payload as Record<string, unknown>).redacted, 1);
+    assert.equal(store.channelOverview().messages, 2);
+  } finally {
+    store.close();
+  }
+});
+
 test('checking prior moderation uses a type-indexed lookup without walking message history', () => {
   const db = new Database(':memory:');
   try {

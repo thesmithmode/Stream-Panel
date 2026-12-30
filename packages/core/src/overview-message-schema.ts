@@ -9,16 +9,24 @@ function counts(table: string, platform: string, actor: (row: string) => string,
   const add = `INSERT INTO overview_message_counts
     SELECT '${platform}',NEW.account_id,${actor('NEW')},1 WHERE ${matches('NEW')}
     ON CONFLICT(platform,account_id,actor) DO UPDATE SET n=n+1;`;
-  return `
+  const update = (condition: string) => `CREATE TRIGGER IF NOT EXISTS count_${table}_update AFTER UPDATE ON ${table}
+    WHEN ${condition} BEGIN ${remove} ${add} END;`;
+  const initial = `
     INSERT INTO overview_message_counts
       SELECT '${platform}',m.account_id,${actor('m')},count(*) FROM ${table} m
       WHERE ${matches('m')} GROUP BY m.account_id,${actor('m')};
     CREATE TRIGGER IF NOT EXISTS count_${table}_insert AFTER INSERT ON ${table} BEGIN ${add} END;
-    CREATE TRIGGER IF NOT EXISTS count_${table}_update AFTER UPDATE ON ${table}
-      WHEN (${matches('OLD')}) OR (${matches('NEW')}) BEGIN ${remove} ${add} END;
+    ${update(`(${matches('OLD')}) OR (${matches('NEW')})`)}
     CREATE TRIGGER IF NOT EXISTS count_${table}_delete AFTER DELETE ON ${table}
       WHEN ${matches('OLD')} BEGIN ${remove} END;`;
+  // Redaction changes the payload, but neither the counting rule nor the bucket.
+  const changed = `coalesce((${matches('OLD')}),0) IS NOT coalesce((${matches('NEW')}),0)
+    OR OLD.account_id IS NOT NEW.account_id OR ${actor('OLD')} IS NOT ${actor('NEW')}`;
+  return { initial, refresh: `DROP TRIGGER IF EXISTS count_${table}_update; ${update(changed)}` };
 }
+
+const twitch = counts('events', 'twitch', (row) => `coalesce(${row}.identity_id,'')`, localTwitchMessage);
+const youtube = counts('youtube_messages', 'youtube', (row) => `${row}.author_id`, youtubeChatMessage);
 
 const roleChanged = `UPDATE ui_revisions SET revision=revision+1 WHERE domain IN('activity','analyticsActivity','overviewAttendance');
  UPDATE analytics_fact_versions SET activity=activity+1 WHERE session_id IN
@@ -30,8 +38,8 @@ CREATE TABLE IF NOT EXISTS overview_message_counts (
  PRIMARY KEY(platform,account_id,actor)
 ) WITHOUT ROWID;
 DELETE FROM overview_message_counts;
-${counts('events', 'twitch', (row) => `coalesce(${row}.identity_id,'')`, localTwitchMessage)}
-${counts('youtube_messages', 'youtube', (row) => `${row}.author_id`, youtubeChatMessage)}
+${twitch.initial}
+${youtube.initial}
 CREATE TRIGGER IF NOT EXISTS overview_role_insert AFTER INSERT ON youtube_snapshots
  WHEN NEW.key='collectionRole' BEGIN ${roleChanged} END;
 CREATE TRIGGER IF NOT EXISTS overview_role_update AFTER UPDATE ON youtube_snapshots
@@ -39,3 +47,8 @@ CREATE TRIGGER IF NOT EXISTS overview_role_update AFTER UPDATE ON youtube_snapsh
 CREATE TRIGGER IF NOT EXISTS overview_role_delete AFTER DELETE ON youtube_snapshots
  WHEN OLD.key='collectionRole' BEGIN ${roleChanged.replace('NEW.account_id', 'OLD.account_id')} END;
 PRAGMA user_version=42;`;
+
+export const overviewCountUpdates = `
+${twitch.refresh}
+${youtube.refresh}
+PRAGMA user_version=43;`;
